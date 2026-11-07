@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Porte pre-push — installee par /atelier-init.
+# Un push qui ne fait que supprimer des refs n'envoie aucun code : pas de porte,
+# sauf dans un depot a sous-modules (`.gitmodules` a la racine) : git retire de
+# l'entree les refs rejetees d'avance mais pousse quand meme les commits des
+# sous-modules (reproduit, git 2.55, push --prune --recurse-submodules=on-demand).
+# Git passe alors `(delete) <zeros> <ref> <sha>` (mesure : git 2.55, push --delete).
+# Tout le reste lance la porte : entree vide, push mixte, ligne mal formee,
+# terminal (lancement a la main : `read` y bloque, mesure). Dans le doute, elle tourne.
+racine="$(git rev-parse --show-toplevel)"
+if [ ! -t 0 ] && [ ! -e "$racine/.gitmodules" ]; then
+  suppression='^[^ ]+ (0{40}|0{64}) [^ ]+ ([0-9a-f]{40}|[0-9a-f]{64})$'
+  lignes=0 autres=0
+  # `|| [ -n ... ]` : une derniere ligne sans fin de ligne compte aussi.
+  while IFS= read -r ligne || [ -n "$ligne" ]; do
+    lignes=$((lignes + 1))
+    [[ $ligne =~ $suppression ]] || autres=$((autres + 1))
+  done
+  if [ "$lignes" -gt 0 ] && [ "$autres" -eq 0 ]; then
+    echo "atelier: push de suppression seule, porte pre-push sautee."
+    exit 0
+  fi
+fi
+exec "$racine/.githooks/atelier-gate.sh" --verdict pre-push

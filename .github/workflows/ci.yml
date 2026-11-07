@@ -1,0 +1,83 @@
+name: CI
+
+# La CI execute les portes deterministes du manifeste.
+# Les relectures — normale, hostile, securite — se font dans Claude Code
+# via /atelier-chantier : elles demandent un jugement, pas un exit code.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portes:
+    name: Portes de qualite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lire le manifeste
+        id: m
+        run: |
+          if [ ! -f .claude/project.json ]; then
+            echo "::error::.claude/project.json absent — projet non amorce (/atelier-init)."
+            exit 1
+          fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          m = json.load(open('.claude/project.json'))
+          st = [str(s).lower() for s in m.get('stack', [])]
+          has = lambda *k: 'true' if any(x in st for x in k) else 'false'
+          print('rust='   + has('rust', 'cargo', 'tauri'))
+          print('node='   + has('node', 'npm', 'typescript', 'javascript', 'tauri'))
+          print('python=' + has('python', 'py'))
+          print('tauri='  + has('tauri'))
+          cmds = m.get('commandes') or m.get('commands') or {}
+          print('install=' + ('true' if 'install' in cmds else 'false'))
+          PY
+
+      - name: Dependances systeme Tauri
+        if: steps.m.outputs.tauri == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.m.outputs.rust == 'true'
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.m.outputs.rust == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.m.outputs.node == 'true'
+        with:
+          node-version: lts/*
+
+      - uses: actions/setup-python@v5
+        if: steps.m.outputs.python == 'true'
+        with:
+          python-version: '3.x'
+
+      - uses: astral-sh/setup-uv@v6
+        if: steps.m.outputs.python == 'true'
+        with:
+          # Sans cache uv, l'etape finale de l'action echoue (mesure : lu dans
+          # src/save-cache.ts de setup-uv, non joue sur un runner) ; le cache
+          # n'apporte rien ici.
+          enable-cache: false
+
+      - name: Installer les dependances
+        if: steps.m.outputs.install == 'true'
+        run: ./.githooks/atelier-gate.sh installation
+
+      - name: Executer la porte CI
+        run: ./.githooks/atelier-gate.sh ci

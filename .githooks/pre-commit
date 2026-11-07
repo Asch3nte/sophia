@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Porte pre-commit — installee par /atelier-init.
+# Contourner volontairement : git commit --no-verify (et le dire).
+exec "$(git rev-parse --show-toplevel)/.githooks/atelier-gate.sh" --verdict pre-commit

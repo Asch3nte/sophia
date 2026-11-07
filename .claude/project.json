@@ -1,0 +1,43 @@
+{
+  "nom": "sophia",
+  "stack": ["python"],
+  "racine_tests": "tests",
+  "commandes": {
+    "install": "uv sync",
+    "format": "uv run ruff format .",
+    "format:check": "uv run ruff format --check .",
+    "lint": "uv run ruff check .",
+    "test:delta": "python3 .githooks/atelier-tests.py delta",
+    "test": "python3 .githooks/atelier-tests.py complet"
+  },
+  "portes": {
+    "installation": ["install"],
+    "pre-commit": ["format:check", "lint", "test:delta"],
+    "pre-push": ["test"],
+    "ci": ["format:check", "lint", "test"]
+  },
+  "tests": {
+    "complet": "uv run pytest -q --durations=5",
+    "delta": "uv run pytest -q {cibles}",
+    "sortie": "pytest",
+    "branche_principale": "main",
+    "unites": {
+      "src/sophia/": "tests/",
+      "tests/": "tests/"
+    },
+    "tout_si": ["pyproject.toml", "uv.lock"],
+    "ignorer": ["*.md", "docs/", "reports/", "research_notes/", ".claude/", ".githooks/", ".github/"]
+  },
+  "domaine": "docs/DOMAINE.md",
+  "invariants": [
+    "Aucune couche de valeur ne depend d'un fournisseur de modele : le moteur passe par un adaptateur",
+    "Les garde-fous sont dans le code (hooks, listes d'outils, droits par processus), jamais seulement dans le prompt",
+    "Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur",
+    "Le Lecteur ne renvoie que des champs types, jamais de texte libre",
+    "Paiements : Sophia prepare, l'utilisateur signe. Suppressions et envois : validation humaine, refus par defaut sans reponse",
+    "Rien n'est expose sur Internet : tout passe par le tailnet",
+    "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee",
+    "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur"
+  ],
+  "zones_de_risque": []
+}
