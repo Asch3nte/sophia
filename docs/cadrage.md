@@ -33,7 +33,7 @@ l'enjeu le justifie.
    - Paiements : elle prépare, l'utilisateur signe avec itsme.
    - Suppressions et envois : validation humaine, **refus par défaut** sans
      réponse.
-6. **Rien n'est exposé sur Internet.** Tout passe par le tailnet Tailscale.
+6. **Rien n'est exposé sur Internet.** Tout passe par le tailnet Tailscale. Seule exception, transitoire : Remote Control, en attendant la PWA. Sa connexion est sortante et passe par Anthropic (décision du 2026-11-07).
 7. **Sobriété en tokens.** Un besoin résolu une fois ne se re-résout pas : il
    devient un outil de la bibliothèque (voir §6).
 
@@ -41,7 +41,7 @@ l'enjeu le justifie.
 
 | Couche | Rôle | Remplaçable ? |
 |---|---|---|
-| Accès | Canaux d'entrée : Remote Control et Dispatch en v0 ; PWA, bot Telegram ou Signal et Home Assistant Assist plus tard | oui |
+| Accès | Canaux d'entrée : Remote Control en v0, puis PWA ; bot Telegram ou Signal et Home Assistant Assist plus tard | oui |
 | Moteur | Le modèle et sa boucle agent, derrière un adaptateur | **oui, par conception** |
 | Orchestration | Sophia (agent principal) et ses sous-agents, découpés par périmètre de droits | — |
 | Garde-fous | Permissions, hooks, validations humaines, journal en ajout seul | — |
@@ -65,6 +65,8 @@ Les noms ci-dessous sont indicatifs ; ce qui compte, c'est le tableau des droits
 
 Le Lecteur renvoie **uniquement des champs typés**, jamais de texte libre, vers
 les autres agents.
+
+Les libellés bancaires et les invitations d'agenda sont écrits par des tiers : ils sont traités comme contenu non fiable et passent par le Lecteur dès la v0 (décision du 2026-11-07).
 
 ## 5. Mémoire et anti-complaisance
 
@@ -115,9 +117,9 @@ Graphify n'est **jamais** utilisé pour la mémoire de vie.
 
 | Version | Contenu | Condition pour passer à la suivante |
 |---|---|---|
-| **v0** | Profil Claude Code « Sophia » en interactif : personnalité, mémoire par résumés, contradicteur, garde-fous (hooks), journal, agenda CalDAV, dépenses en lecture seule (Enable Banking vers Firefly III), accès mobile par Remote Control ou Dispatch | utilisée au quotidien pendant 2 semaines, jeu anti-complaisance en place |
+| **v0** | Profil Claude Code « Sophia » en interactif : personnalité, mémoire par résumés, contradicteur, garde-fous (hooks), journal, agenda CalDAV, dépenses en lecture seule (Enable Banking vers Firefly III), accès mobile par Remote Control, puis PWA dans le tailnet | utilisée au quotidien pendant 2 semaines, jeu anti-complaisance en place |
 | **v1** | Bibliothèque d'outils avec quarantaine, catalogue, factures (mail vers Paperless-ngx, rapprochement des domiciliations, alertes) | aucun outil publié sans validation |
-| **v2** | Adaptateur moteur et modèle local sur le PC fixe (GPU NVIDIA), autonomie (tâches planifiées), canal PWA ou bot dans le tailnet | jeu anti-complaisance et tests d'injection passés par le moteur local |
+| **v2** | Adaptateur moteur et modèle local sur le PC fixe (GPU NVIDIA), autonomie (tâches planifiées), bot dans le tailnet | jeu anti-complaisance et tests d'injection passés par le moteur local |
 | **v3** | Parc informatique : veilleur en lecture seule, puis opérateur aux outils bornés (TrueNAS en WebSocket avec compte de service dédié), snapshot ZFS avant toute écriture risquée, validation sur le téléphone | — |
 
 ## 8. Hors périmètre (pour l'instant)
@@ -133,11 +135,11 @@ Graphify n'est **jamais** utilisé pour la mémoire de vie.
 - **Conditions d'Anthropic** pour un usage automatisé de Claude Code sur
   abonnement : à vérifier avant toute tâche planifiée.
 - **Enable Banking** : nombre maximal de comptes liés et durée de consentement
-  pour chaque banque de l'utilisateur. À recenser : lesquelles l'utilisateur
-  utilise réellement.
+  pour cette banque. Banque de l'utilisateur : BNP Paribas Fortis.
 - **Temps réel bancaire** : faut-il passer par bunq, ou relayer les
   notifications de l'appli bancaire ?
 - **Stack** : Python retenu le 2026-11-07 (uv, ruff, pytest), pour la maturité du SDK MCP et des clients
   TrueNAS, Firefly et Paperless.
+- **Voie moteur de la PWA** : canal Claude Code personnalisé ou Agent SDK sur le budget inclus à l'abonnement, sans surcoût. Voir lot V0-10.
 - **Accès SSH actuel au NAS** (docker et midclt, soit l'équivalent de root) :
   le scinder avant la v3.

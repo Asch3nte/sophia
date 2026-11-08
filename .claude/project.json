@@ -35,7 +35,7 @@
     "Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur",
     "Le Lecteur ne renvoie que des champs types, jamais de texte libre",
     "Paiements : Sophia prepare, l'utilisateur signe. Suppressions et envois : validation humaine, refus par defaut sans reponse",
-    "Rien n'est expose sur Internet : tout passe par le tailnet",
+    "Rien n'est expose sur Internet : tout passe par le tailnet, sauf Remote Control, canal transitoire sortant via Anthropic jusqu'a la PWA",
     "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee",
     "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur"
   ],

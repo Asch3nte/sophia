@@ -27,7 +27,7 @@ Les contraintes non negociables, avec leur origine. Un invariant sans son
 | Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur | Documente | `docs/cadrage.md` §2.4 et §4 |
 | Le Lecteur ne renvoie que des champs types, jamais de texte libre | Documente | `docs/cadrage.md` §4 |
 | Paiements : Sophia prepare, l'utilisateur signe avec itsme. Suppressions et envois : validation humaine, refus par defaut sans reponse | Documente | `docs/cadrage.md` §2.5 |
-| Rien n'est expose sur Internet : tout passe par le tailnet | Documente | `docs/cadrage.md` §2.6 |
+| Rien n'est expose sur Internet : tout passe par le tailnet (exception transitoire : Remote Control, connexion sortante via Anthropic, jusqu'a la PWA) | Documente | `docs/cadrage.md` §2.6, decision du 2026-11-07 |
 | Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee | Documente | `docs/cadrage.md` §6 — sinon un mail piege peut s'installer comme porte derobee permanente |
 | Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur | Documente | `docs/cadrage.md` §5 — etude MIST et Jain et al. (CHI 2026) : la complaisance passe de 1,6 % a 40,2 % |
 
