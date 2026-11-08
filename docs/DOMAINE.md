@@ -33,4 +33,43 @@ Les contraintes non negociables, avec leur origine. Un invariant sans son
 
 ## Contraintes externes
 
+Faits de chargement du moteur (Claude Code). Aucun n'est une mesure sur le moteur
+reel a ce jour : M1 a M6 restent a faire (`RESTE_A_FAIRE.md`, V0-1).
+
+- `CLAUDE.md` est charge depuis le repertoire courant **et tous ses parents**.
+  Statut : Documente (documentation officielle de Claude Code, lue le 2026-11-07).
+- `~/.claude/CLAUDE.md` se charge malgre `CLAUDE_CONFIG_DIR`. Statut : Documente
+  (source officielle) ; le mecanisme (remontee d'ancetre) est Suppose, a mesurer
+  (M1). Ce qui a ete « lu dans le binaire 2.1.319 » n'est pas une mesure.
+- `tools` absent dans la definition d'un sous-agent = heritage de tous les outils,
+  MCP compris ; `tools` vide : comportement non documente, d'ou un
+  `disallowedTools` complet rendu aussi. Statut : Documente ; a mesurer (M3).
+- Aucun schema de sortie pour un sous-agent interactif : la validation de la
+  sortie du Lecteur est a notre charge. Statut : Documente.
+- L'auto memory (`memory` en frontmatter, `autoMemoryEnabled`) est contraire au
+  §5 du cadrage (pas d'extraction de faits) : bannie. Statut : Documente.
+- **Propriete du repertoire d'execution** : aucun ancetre ne porte `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md` ni `.claude/`, et il est hors de `/home/aschnt`
+  et du depot. Le lanceur refuse de demarrer sinon. Statut : decision de
+  conception, sa suffisance est Suppose (M1).
+- **Config dir = zone de confiance par frontiere OS** (decision du 2026-11-08) :
+  compte Unix `sophia`, 0700, aucun agent n'y ecrit ; qui y ecrit a deja le
+  compte. Ceinture : le lanceur refuse un `env` non vide dans `.claude.json`
+  (`env: {}` accepte) ; pas de liste fermee des cles. Statut : decision de la
+  personne ; l'effet sur le moteur n'est pas mesure.
+- **Comptes Anthropic** (decision du 2026-11-08) : usage credits plafonnes sur le
+  compte principal, second compte en secours **manuel**, sans bascule
+  automatique, un config dir par compte. Raisons : Remote Control est lie au
+  compte ; les conditions EEE du 8 octobre 2025 encadrent l'acces automatise et le
+  contournement des protections. Statut : Documente (conditions d'Anthropic) ;
+  lecture non juridique, a ne pas tenir pour un avis.
+
 ## Pieges connus
+
+- Le bloc `env` du projet ne peut pas poser `CLAUDE_CONFIG_DIR` : seul le lanceur
+  le fait. `--bare` et `--safe-mode` sont exclus. Statut : Documente.
+- Le deny de permissions s'applique au principal **et** aux sous-agents.
+  Statut : Documente.
+- `~/.claude/CLAUDE.md` et le `CLAUDE.md` de l'atelier peuvent fuir dans Sophia
+  par remontee des parents : verifier la propriete du repertoire d'execution.
+  Statut : voir ci-dessus (M1).

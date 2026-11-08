@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-07
+> Mis a jour le 2026-11-08
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -11,14 +11,117 @@
 
 ## En cours
 
+- **V0-1 Socle du profil** — ETAT : implemente et teste (1142 bancs, porte
+  pre-commit verte), trois passes hostiles (derniere : classe C5, corrigee). **Ni
+  commite ni fusionne** (branche `v0-1-socle-profil`) : ne s'archive pas. Contenu :
+  repertoire d'execution distinct du depot de dev, personnalite et ton,
+  sous-agents declares avec leurs listes d'outils selon le tableau §4, dont le
+  Lecteur (`src/sophia/` : `agents.py`, `lanceur.py`, `lecture.py`,
+  `rendu_claude_code.py`, `sortie_lecteur.py`, `prompts/`). **Ce que le lot ne
+  prouve pas** : rien n'a ete mesure sur le moteur reel (M1 a M6) ; l'exemption du
+  Lecteur reste declarative tant que V0-2 n'a pas branche `valider_sortie`
+  (contrat livre, branchement V0-2) : aucun document reel ne passe par le Lecteur
+  avant. Bancs non verifies par mutation (aucune porte au manifeste).
+- **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-08, VM prete,
+  code pas deploye. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
+  TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
+  Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
+  virtio sur `eno1`, MAC fixee `00:a0:98:53:61:1f`, DHCP 192.168.0.149, rien
+  d'expose sur Internet. Comptes : `aschnt` (admin, cle SSH, sudo sans mot de
+  passe, seul autorise en SSH ; mot de passe et root desactives) ; `sophia`
+  (sans sudo, sans SSH, home 0700). `/srv/sophia` (root, 0755), `/srv/sophia/run`
+  et `/srv/sophia/config` (sophia, 0700). Mises a jour automatiques. Claude Code
+  2.1.319 et uv 0.13.7 sous `sophia`. **Reste ouvert** :
+  - deployer le code de Sophia dans la VM une fois le lot V0-1 commite ;
+  - `/login` interactif par la personne pour chaque compte Anthropic, un config
+    dir dedie par compte (aujourd'hui un seul : `/srv/sophia/config`) ;
+  - mesures M1 (fuite CLAUDE.md), M2 (plugins/connecteurs), M3 (`tools`
+    vide/errone, MCP), M4 (`agent: sophia` sous `--remote-control`), M5 (sortie
+    du Lecteur, hook PostToolUse), M6 (pieces jointes) sur la VM, a porter dans
+    `docs/DOMAINE.md` ;
+  - reservation DHCP de 192.168.0.149 sur le routeur ou Pi-hole, par la
+    personne, sinon l'adresse peut changer ;
+  - Tailscale dans la VM pour l'acces hors reseau local (invariant tailnet) : a
+    decider.
+- **V0-1, relecture par la personne** des enums du Lecteur (categories, devises,
+  statuts d'invitation, anomalies, langues), inventes faute de source.
+- **V0-1, option du lanceur pour `--remote-control`** : `sophia` ne transmet aucun
+  argument a `claude`. Requise avant V0-8.
+- **V0-1, variables de proxy** (`HTTPS_PROXY` & co, `NODE_EXTRA_CA_CERTS`,
+  `SSL_CERT_FILE`) hors liste blanche du lanceur : a revoir si la machine retenue
+  en utilise.
+- **Action personne hors depot** : activer les usage credits plafonnes sur le
+  compte principal (second compte en secours manuel, voir `docs/DOMAINE.md`).
+
 ## A faire
 
-- **v0** (`docs/cadrage.md` §7) : profil Claude Code « Sophia » en interactif —
-  personnalite, memoire par resumes, contradicteur, garde-fous (hooks), journal,
-  agenda CalDAV, depenses en lecture seule (Enable Banking vers Firefly III),
-  acces mobile par Remote Control ou Dispatch. A decouper en lots.
-- Renseigner `zones_de_risque` dans `.claude/project.json` des que le code qui
-  recoit du contenu non fiable existe.
+### v0 — lots (`docs/cadrage.md` §7)
+
+Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
+V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
+V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
+commencer sur Remote Control. Un seul lot est commence : V0-1 (code livre sur la branche, ni commite ni fusionne, voir « En cours »).
+
+- **V0-2 Garde-fous et journal** : hooks qui refusent par defaut, validation
+  humaine avec refus sans reponse, journal en ajout seul, tests d'injection de
+  base. Logique dans `src/sophia/`, enveloppes de hooks minces, pour rester
+  independant du moteur. Prealable a tout outil. Renseigne les premieres
+  `zones_de_risque`. Les libelles bancaires et les invitations d'agenda passent
+  par le Lecteur.
+  Reste de V0-1 a brancher ici : `valider_sortie` et le Lecteur ; noms de
+  fichiers de `boite_entree` (empreinte, refus des liens), sans quoi constat C1 ;
+  canal residuel `ref_*` et BBAN, a fermer en resolvant contre le magasin local ;
+  borne de `Read` par document ; risque accepte des pieces jointes et du texte
+  colle qui atteignent Sophia directement (cadrage §4) ; alerte de quota par hook
+  `StopFailure` sur `rate_limit` ; fenetre `dir_fd` du lanceur.
+- **V0-3 Memoire par resumes** : resumes de conversations avec les reponses de
+  Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
+  verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
+- **V0-4 Contradicteur et desaccords** : premiere reponse sans l'avis de
+  l'utilisateur, un seul passage critique, avis reformule a la troisieme
+  personne, position modifiee seulement sur argument nouveau, journal des
+  desaccords.
+- **V0-5 Jeu anti-complaisance** : 30 a 60 questions-tests, rejouables avec et
+  sans memoire. Condition de sortie de la v0.
+- **V0-6 Agenda CalDAV** : serveur MCP audite et version figee (candidat
+  `ni-c/caldav-mcp`), lecture puis ecriture sous validation. Invitations lues par le Lecteur.
+  Regle V0-1 : le MCP agenda n'expose aucun texte tiers a l'Operateur, sinon
+  trois capacites. Regle stricte du Lecteur et referentiel valides par la
+  personne, a revoir ici.
+- **V0-7 Depenses en lecture seule** : Enable Banking vers Firefly III par le
+  Data Importer (installation sur le NAS, cote utilisateur), puis MCP Firefly
+  audite, fige et borne a la lecture. Banque : BNP Paribas Fortis (authentification itsme ou lecteur de
+  carte). Libelles lus par le Lecteur. Duree de consentement a verifier.
+  Regle V0-1 : meme regle pour le Comptable et les libelles (via le Lecteur) ;
+  regle stricte du Lecteur a revoir ici.
+- **V0-8 Acces mobile transitoire** : Remote Control depuis l'app Claude sur
+  Android. Verifier sur le telephone ce que ce canal permet (photos, voix) et
+  que la validation humaine de V0-2 y aboutit. Machine choisie : la VM `sophia`
+  du NAS (voir V0-1, deploiement), qui reste allumee.
+  A verifier sur le telephone : le passage d'un compte Anthropic a l'autre.
+- **V0-9 Mise en service** : usage quotidien pendant 2 semaines et jeu V0-5 en
+  place. Condition de passage a la v1.
+- **V0-10 Voie moteur de la PWA** : etablir, sur les pages officielles
+  d'Anthropic, comment joindre le moteur sans surcout : canal Claude Code
+  personnalise (apercu, drapeau de developpement, comptage de l'usage non
+  verifie) ou Agent SDK sur le budget programmatique inclus a l'abonnement
+  (dates et montants contradictoires selon les sources). Une cle API est exclue
+  tant qu'il n'y a pas de budget. Prealable a V0-11.
+- **V0-11 Backend et PWA, texte et fichiers** : backend Sophia derriere
+  l'adaptateur moteur, PWA servie par `tailscale serve`, navigation et
+  recherche dans les reponses, envoi de photos et de documents via le Lecteur,
+  validation humaine par bouton. Notifications Android : Web Push passe par les
+  serveurs de Google, contenu chiffre ; a confronter a l'invariant tailnet, ou a
+  remplacer par une voie interne. Depend de V0-2 et V0-10.
+- **V0-12 Voix** : dictee et lecture a voix haute dans la PWA, faster-whisper
+  sur le PC a GPU et Piper, qualite en francais a mesurer. Depend de V0-11.
+
+### Autres
+
+- Atelier : construire une porte de mutation et renseigner `zones_de_risque` de
+  `.claude/project.json` avec `src/sophia/sortie_lecteur.py`, `agents.py`,
+  `rendu_claude_code.py`, `lanceur.py`, `lecture.py` : sans elles le triage ne
+  voit pas le validateur (faux negatif constate sur V0-1). Manifeste non modifie.
 
 ## Bloque
 

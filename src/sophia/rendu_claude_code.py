@@ -1,0 +1,255 @@
+"""Rendu du profil pour Claude Code : seul module qui connait les noms d'outils.
+
+Sauf mention « lu » sur place, ce qui est dit ici du comportement du moteur vient
+de l'avis expert du registre V0-1 (documentation lue, rien execute) : non verifie
+ici, a confirmer par les mesures M1 a M4. « Lu » : source embarquee du binaire
+2.1.319, lue sans l'executer, pas une mesure ; a relire a chaque version.
+"""
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from sophia.agents import (
+    Capacite,
+    DefinitionAgent,
+    DefinitionInvalide,
+    Droit,
+    charger_agents,
+    verifier_definitions,
+    verifier_noms,
+)
+
+_FIABLE: frozenset[Capacite] = frozenset()
+_LECTURE = frozenset({Capacite.CONTENU_NON_FIABLE})
+_SORTANT = frozenset({Capacite.ACTION_EXTERIEURE})
+_ECRITURE = frozenset({Capacite.DONNEES_PRIVEES, Capacite.ACTION_EXTERIEURE})
+_RESEAU = frozenset({Capacite.CONTENU_NON_FIABLE, Capacite.ACTION_EXTERIEURE})
+_DONNEES_TIERCES = frozenset({Capacite.CONTENU_NON_FIABLE, Capacite.DONNEES_PRIVEES})
+_TOUT = frozenset(Capacite)
+
+AGENT_PRINCIPAL = "sophia"
+
+# Les outils connus a la version mesuree, classes par capacite : ce releve ne vaut
+# que pour elle, et aucune liste ne peut se dire complete. Sert aussi de liste
+# d'interdiction : ce qui manque ici reste permis a un agent dont `tools` serait mal
+# interprete. Documentation, completee par les noms lus dans le binaire 2.1.319 ;
+# de Tmux et WebBrowser, seules des references sont lues, activation non verifiee.
+#
+# Read ne porte pas DONNEES_PRIVEES alors que le repertoire d'execution en contient :
+# .claude/agents/sophia.md porte le texte de la personne, et un lancement interrompu
+# en laisse copie dans .profil-*. Ce sont les regles Read de REFUS_PROJET qui les
+# retirent, a tous les agents (seul le Lecteur a Read) ; leur effet n'est pas mesure
+# (M3). Agent porte ACTION_EXTERIEURE : c'est le « demande seulement » de Sophia.
+# Les capacites ne se propagent pas ici par delegation : `verifier_fermeture` s'en
+# charge, sur les definitions.
+CAPACITES_PAR_OUTIL: Mapping[str, frozenset[Capacite]] = {
+    "Agent": _SORTANT,
+    "AskUserQuestion": _FIABLE,
+    "Bash": _TOUT,
+    "CronCreate": _SORTANT,
+    "CronDelete": _SORTANT,
+    "CronList": _FIABLE,
+    "Edit": _ECRITURE,
+    "EnterPlanMode": _FIABLE,
+    "EnterWorktree": _ECRITURE,
+    "ExitPlanMode": _FIABLE,
+    "ExitWorktree": _ECRITURE,
+    "Glob": _LECTURE,
+    "Grep": _LECTURE,
+    "LSP": _LECTURE,
+    "ListAgents": _FIABLE,
+    "ListMcpResourcesTool": _DONNEES_TIERCES,
+    "Monitor": _TOUT,
+    "NotebookEdit": _ECRITURE,
+    "PowerShell": _TOUT,
+    "PushNotification": _SORTANT,
+    "REPL": _TOUT,
+    "Read": _LECTURE,
+    "ReadMcpResourceDirTool": _DONNEES_TIERCES,
+    "ReadMcpResourceTool": _DONNEES_TIERCES,
+    "RemoteTrigger": _TOUT,
+    "ScheduleWakeup": _SORTANT,
+    "SendMessage": _SORTANT,
+    "SendUserMessage": _SORTANT,
+    "Skill": _TOUT,
+    "StructuredOutput": _FIABLE,
+    "TaskCreate": _FIABLE,
+    "TaskGet": _FIABLE,
+    "TaskList": _FIABLE,
+    "TaskOutput": _LECTURE,
+    "TaskStop": _FIABLE,
+    "TaskUpdate": _FIABLE,
+    "TeamCreate": _SORTANT,
+    "TeamDelete": _SORTANT,
+    "Tmux": _TOUT,
+    "TodoWrite": _FIABLE,
+    "ToolSearch": _FIABLE,
+    "WebBrowser": _TOUT,
+    "WebFetch": _RESEAU,
+    "WebSearch": _RESEAU,
+    "Workflow": _TOUT,
+    "Write": _ECRITURE,
+}
+
+# Sans objet dans les `tools` rendus ; couvre le cas ou `agent` ne s'appliquerait pas
+# (M4). Les motifs Read suivent la syntaxe `ignore` du moteur (binaire 2.1.319, extraits
+# `vr()` et `Md()`, lus) : `vr()` reduit `x/**` a `x`, ou a `/x` selon son second
+# argument (`x` ici d'apres la passe 2, non verifie). Racine d'un motif, lue dans
+# `Md()` : `~/...` le home, `//...` la racine `/`, `/...` la racine de la source ; sans
+# prefixe (`.claude/**`, `./.claude/**`, `.profil-*/**`), `root: null`. Le moteur rend
+# `x` en deny (lu). Ce que vaut `root: null` a l'application reste non verifie, comme
+# l'effet (non mesure, M3).
+_REFUS_EXPLICITES = (
+    "Bash",
+    "PowerShell",
+    "Monitor",
+    "Tmux",
+    "REPL",
+    "WebFetch",
+    "WebSearch",
+    "WebBrowser",
+    "RemoteTrigger",
+    "ScheduleWakeup",
+    "SendUserMessage",
+    "ReadMcpResourceDirTool",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Read(.claude/**)",
+    "Read(.profil-*/**)",
+    "Agent(Explore)",
+    "Agent(Plan)",
+    "Agent(general-purpose)",
+    "Agent(fork)",
+)
+
+# Chaque nom de la table est refuse, sauf ceux que Sophia ou le Lecteur utilisent.
+# Ordre stable : les regles explicites, puis les noms de la table par ordre alphabetique.
+_NON_REFUSES = frozenset({"Read", "Agent", "ListAgents", "StructuredOutput"})
+REFUS_PROJET = _REFUS_EXPLICITES + tuple(
+    sorted(CAPACITES_PAR_OUTIL.keys() - _NON_REFUSES - set(_REFUS_EXPLICITES))
+)
+
+
+class OutilNonClasse(ValueError):
+    """Un outil, `mcp__` compris, n'a pas de classement par capacite."""
+
+
+class CapaciteNonDeclaree(ValueError):
+    """Les outils d'un agent lui donnent plus que sa definition."""
+
+
+@dataclass(frozen=True)
+class ProfilRendu:
+    """`fichiers_execution` : chemin sous `.claude/`, relatif au repertoire d'execution."""
+
+    fichiers_execution: Mapping[str, str]
+    settings_utilisateur: str
+
+
+def capacites_des_outils(outils: Iterable[str]) -> frozenset[Capacite]:
+    """Union des capacites de `outils` ; leve `OutilNonClasse` sur un inconnu."""
+    capacites: frozenset[Capacite] = frozenset()
+    for outil in outils:
+        nom = outil.partition("(")[0]
+        if nom not in CAPACITES_PAR_OUTIL:
+            raise OutilNonClasse(outil)
+        capacites |= CAPACITES_PAR_OUTIL[nom]
+    return capacites
+
+
+def outils_de(agent: DefinitionAgent) -> tuple[str, ...]:
+    """Traduit les droits abstraits de `agent` en outils, dans un ordre stable."""
+    outils = []
+    if Droit.LIRE_DOCUMENTS in agent.droits:
+        outils.append("Read")
+    if Droit.DELEGUER in agent.droits:
+        outils.append(f"Agent({', '.join(agent.delegue_a)})")
+    return tuple(outils)
+
+
+def outils_interdits_de(agent: DefinitionAgent) -> tuple[str, ...]:
+    """Tous les outils classes, sauf ceux de `agent`, tries."""
+    permis = {outil.partition("(")[0] for outil in outils_de(agent)}
+    return tuple(sorted(CAPACITES_PAR_OUTIL.keys() - permis))
+
+
+def verifier_capacites(agent: DefinitionAgent) -> None:
+    """Leve `CapaciteNonDeclaree` si les outils depassent les capacites declarees."""
+    if not capacites_des_outils(outils_de(agent)) <= agent.capacites:
+        raise CapaciteNonDeclaree(agent.nom)
+
+
+def _scalaire(valeur: str) -> str:
+    # Le JSON est du YAML : une chaine JSON est un scalaire YAML. Cela ne vaut qu'une
+    # fois le bloc isole, voir `rendre_agent`.
+    return json.dumps(valeur, ensure_ascii=False)
+
+
+def rendre_agent(agent: DefinitionAgent) -> str:
+    """Rend le fichier d'un agent : frontmatter, ligne vide, prompt.
+
+    Un `tools` vide n'est pas documente : `disallowedTools`, qui liste tous les outils
+    connus, le couvre. Chaque ligne du frontmatter est `cle: <chaine JSON>`, sauf
+    `omitClaudeMd: true`.
+
+    `---` est refuse dans le bloc : le motif `pv` du moteur le ferme au premier `---`,
+    meme dans une valeur (lu), et sans `tools`, `E3e` rend undefined, soit a priori
+    tous les outils (lu, effet non mesure). Le prompt, apres le bloc, reste libre.
+    """
+    verifier_noms(agent)
+    verifier_capacites(agent)
+    lignes = [
+        f"name: {_scalaire(agent.nom)}",
+        f"description: {_scalaire(agent.role)}",
+        f"tools: {_scalaire(', '.join(outils_de(agent)))}",
+        f"disallowedTools: {_scalaire(', '.join(outils_interdits_de(agent)))}",
+    ]
+    if agent.contexte_isole:
+        lignes.append("omitClaudeMd: true")
+    bloc = "\n".join(lignes)
+    if "---" in bloc:
+        raise DefinitionInvalide(f"{agent.nom!r} : --- dans le frontmatter")
+    return f"---\n{bloc}\n---\n\n{agent.prompt}"
+
+
+def _json(reglages: Mapping[str, object]) -> str:
+    return json.dumps(reglages, ensure_ascii=False, indent=2) + "\n"
+
+
+def rendre_settings_projet() -> str:
+    return _json(
+        {
+            "agent": AGENT_PRINCIPAL,
+            "autoMemoryEnabled": False,
+            "disableClaudeAiConnectors": True,
+            "permissions": {
+                "blockReadsOutsideWorkingDirectories": True,
+                "disableBypassPermissionsMode": "disable",
+                "defaultMode": "dontAsk",
+                "deny": list(REFUS_PROJET),
+            },
+        }
+    )
+
+
+def rendre_settings_utilisateur() -> str:
+    return _json({"syncClaudeAiSkills": False, "syncClaudeAiPlugins": False})
+
+
+def rendre_profil(agents: Iterable[DefinitionAgent] | None = None) -> ProfilRendu:
+    """Rend tout le profil, de facon deterministe ; refuse un ensemble invalide.
+
+    Sans `agents`, les definitions reelles. Un ensemble sans l'agent principal est
+    refuse : les reglages rendus le designent.
+    """
+    agents = charger_agents() if agents is None else tuple(agents)
+    verifier_definitions(agents)
+    if AGENT_PRINCIPAL not in {agent.nom for agent in agents}:
+        raise DefinitionInvalide(f"agent principal absent : {AGENT_PRINCIPAL}")
+    fichiers = {
+        f".claude/agents/{agent.nom}.md": rendre_agent(agent) for agent in agents
+    }
+    fichiers[".claude/settings.json"] = rendre_settings_projet()
+    return ProfilRendu(fichiers, rendre_settings_utilisateur())

@@ -55,10 +55,10 @@ Les noms ci-dessous sont indicatifs ; ce qui compte, c'est le tableau des droits
 
 | Agent | Contenu non fiable | Données privées | Action extérieure |
 |---|---|---|---|
-| **Sophia** (principale) | non : elle ne reçoit que des données structurées | oui | demande seulement, via les garde-fous |
+| **Sophia** (principale) | non : elle ne reçoit que des données structurées **des agents** ; ce que l'utilisateur colle ou joint lui arrive directement (risque accepté jusqu'à V0-2) | oui | demande seulement, via les garde-fous |
 | **Lecteur** (mails, factures, PDF) | oui | non, juste le document traité | **non**, aucun réseau |
-| **Comptable** (Firefly, rapprochement) | non | oui | non |
-| **Opérateur** (agenda, préparation de virements) | non | oui | oui, avec validation |
+| **Comptable** (Firefly, rapprochement) | non : lecture **filtrée**, sans texte tiers | oui | non |
+| **Opérateur** (agenda, préparation de virements) | non : lecture **filtrée**, sans texte tiers | oui | oui, avec validation |
 | **Veilleur infra** (v3) | non | non | non, lecture seule |
 | **Opérateur infra** (v3) | non | non | oui, outils bornés et validation |
 | **Contradicteur** | non | contexte minimal | non |
