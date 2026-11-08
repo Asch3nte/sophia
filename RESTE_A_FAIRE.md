@@ -11,17 +11,6 @@
 
 ## En cours
 
-- **V0-1 Socle du profil** — ETAT : implemente et teste (1142 bancs, porte
-  pre-commit verte), trois passes hostiles (derniere : classe C5, corrigee). **Ni
-  commite ni fusionne** (branche `v0-1-socle-profil`) : ne s'archive pas. Contenu :
-  repertoire d'execution distinct du depot de dev, personnalite et ton,
-  sous-agents declares avec leurs listes d'outils selon le tableau §4, dont le
-  Lecteur (`src/sophia/` : `agents.py`, `lanceur.py`, `lecture.py`,
-  `rendu_claude_code.py`, `sortie_lecteur.py`, `prompts/`). **Ce que le lot ne
-  prouve pas** : rien n'a ete mesure sur le moteur reel (M1 a M6) ; l'exemption du
-  Lecteur reste declarative tant que V0-2 n'a pas branche `valider_sortie`
-  (contrat livre, branchement V0-2) : aucun document reel ne passe par le Lecteur
-  avant. Bancs non verifies par mutation (aucune porte au manifeste).
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-08, VM prete,
   code pas deploye. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
@@ -32,7 +21,7 @@
   (sans sudo, sans SSH, home 0700). `/srv/sophia` (root, 0755), `/srv/sophia/run`
   et `/srv/sophia/config` (sophia, 0700). Mises a jour automatiques. Claude Code
   2.1.319 et uv 0.13.7 sous `sophia`. **Reste ouvert** :
-  - deployer le code de Sophia dans la VM une fois le lot V0-1 commite ;
+  - deployer le code de Sophia dans la VM (lot V0-1 livre, commit 1bec1c8) ;
   - `/login` interactif par la personne pour chaque compte Anthropic, un config
     dir dedie par compte (aujourd'hui un seul : `/srv/sophia/config`) ;
   - mesures M1 (fuite CLAUDE.md), M2 (plugins/connecteurs), M3 (`tools`
@@ -60,7 +49,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. Un seul lot est commence : V0-1 (code livre sur la branche, ni commite ni fusionne, voir « En cours »).
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2 est le suivant, aucun lot n'est commence. Restes de V0-1 : voir « En cours ».
 
 - **V0-2 Garde-fous et journal** : hooks qui refusent par defaut, validation
   humaine avec refus sans reponse, journal en ajout seul, tests d'injection de
@@ -74,6 +63,13 @@ commencer sur Remote Control. Un seul lot est commence : V0-1 (code livre sur la
   borne de `Read` par document ; risque accepte des pieces jointes et du texte
   colle qui atteignent Sophia directement (cadrage §4) ; alerte de quota par hook
   `StopFailure` sur `rate_limit` ; fenetre `dir_fd` du lanceur.
+- **V0-2, connexion qui expire au bout de quelques jours** : voie retenue,
+  `claude setup-token` (jeton de longue duree pour abonnement ; existence
+  verifiee dans `claude --help` 2.1.319, duree non verifiee). Le lanceur lira le
+  jeton dans un fichier 0600 du config dir et le transmettra (il retire
+  aujourd'hui `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche), avec une alerte par
+  hook `StopFailure` sur `authentication_failed`. Pas de script qui rejoue la
+  connexion interactive.
 - **V0-3 Memoire par resumes** : resumes de conversations avec les reponses de
   Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
   verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
