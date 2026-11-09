@@ -15,13 +15,13 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b (SL1 fait sur branche, non fusionne) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b (SL1 : PR #4 ouverte, 5f851b7, non fusionnee) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
     reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **SL1 Fermer la delegation au Lecteur** : **fait sur la branche
-      `v0-2b2b-sl1`, non commite, non fusionne** (portes vertes, 3070 bancs ; deux
+      `v0-2b2b-sl1` : PR #4 ouverte (5f851b7), non fusionnee** (portes vertes, 3070 bancs ; deux
       passes adverses sur trois, closes ; claude-security non lance, voulu). Contenu :
       `lecteur` retire de `delegue_a` de sophia ; `_sortie_contrainte` retiree (CR1) ;
       `run_in_background` admis au crochet a `false` booleen seul (D1) ; refus de
