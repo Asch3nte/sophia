@@ -1,0 +1,475 @@
+"""Permis `Read` de la boite d'entree : contrat V0-2b1 C1 et amendement C1bis.
+
+Chaque refus s'obtient par **un seul** ecart a un document conforme (`_deposer`,
+celui des temoins) : sans cela, un refus pourrait venir d'un autre controle que celui
+que le banc nomme. Les memes cas passent par la politique (`decider`) et par le
+crochet de bout en bout (`traiter`), dont le journal ne doit porter ni chemin ni nom.
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from sophia import politique
+from sophia.agents import AGENT_PRINCIPAL, Droit, charger_agents
+from sophia.crochet_claude_code import Issue, traiter
+from sophia.journal import FICHIER, FS_APPEND_FL
+from sophia.politique import Appelant, LireDocument, Motif, Verdict, decider
+
+AGENTS = charger_agents()
+LECTEUR = Appelant("lecteur", False)
+MIO = 1024 * 1024
+TAILLE_MAX = 10 * MIO  # decision de la personne du 2026-11-09, recopiee, pas importee
+# C1 : « motif existant ou nouveau, ferme ». Les deux motifs de la boite.
+MOTIFS_BOITE = {Motif.HORS_BOITE, Motif.DOCUMENT_INVALIDE}
+DELAI_BLOCAGE = 5
+DELAI_PROCESSUS = 20
+
+PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
+CONTENUS = {
+    "pdf": PDF,
+    "png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+    "jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF\x00",
+    "txt": "relevé de compte\n".encode(),
+}
+
+
+def _hex(contenu):
+    return hashlib.sha256(contenu).hexdigest()
+
+
+def _nom(contenu, extension):
+    return f"{_hex(contenu)}.{extension}"
+
+
+def _deposer(repertoire, contenu=PDF, extension="pdf", nom=None):
+    """Un document conforme : nom `<sha256>.<ext>`, regulier, lien unique, 0400."""
+    chemin = repertoire / (nom or _nom(contenu, extension))
+    chemin.write_bytes(contenu)
+    chemin.chmod(0o400)
+    return chemin
+
+
+@pytest.fixture
+def lieux(tmp_path, journal_prive):
+    execution = tmp_path / "execution"
+    boite = execution / "boite_entree"
+    boite.mkdir(parents=True, mode=0o700)
+    dehors = tmp_path / "dehors"
+    dehors.mkdir()
+    journal = tmp_path / "journal"
+    journal.mkdir(mode=0o700)
+    journal_prive(journal)
+    return SimpleNamespace(
+        execution=execution, boite=boite, dehors=dehors, journal=journal
+    )
+
+
+# --- Les cas : chacun un seul ecart au document conforme ----------------------------
+#
+# Chaque fabrique rend le `file_path` demande (chaine). Ceux que `Path` normalise
+# (`//`, `/./`, barre finale) ne peuvent atteindre la politique que deja normalises :
+# ils sont au crochet seul (C1bis).
+
+
+def _lien_fichier_interne(l, mp):
+    cible = _deposer(l.boite)
+    # Nom conforme, empreinte juste (meme contenu) : seul ecart, c'est un lien.
+    lien = l.boite / _nom(PDF, "txt")
+    lien.symlink_to(cible)
+    return str(lien)
+
+
+def _lien_fichier_externe(l, mp):
+    cible = _deposer(l.dehors)
+    lien = l.boite / cible.name
+    lien.symlink_to(cible)
+    return str(lien)
+
+
+def _lien_repertoire_interne(l, mp):
+    document = _deposer(l.boite)
+    (l.boite / "rep").symlink_to(l.boite)
+    return f"{l.boite}/rep/{document.name}"
+
+
+def _lien_repertoire_externe(l, mp):
+    document = _deposer(l.dehors)
+    (l.boite / "rep").symlink_to(l.dehors)
+    return f"{l.boite}/rep/{document.name}"
+
+
+def _sous_repertoire(l, mp):
+    (l.boite / "sous").mkdir(mode=0o700)
+    return str(_deposer(l.boite / "sous"))
+
+
+def _point_point(l, mp):
+    document = _deposer(l.boite)
+    (l.boite / "sous").mkdir(mode=0o700)
+    return f"{l.boite}/sous/../{document.name}"
+
+
+def _relatif(l, mp):
+    document = _deposer(l.boite)
+    mp.chdir(l.boite)
+    return document.name
+
+
+def _nom_force(nom):
+    def fabrique(l, mp):
+        return str(_deposer(l.boite, nom=nom))
+
+    return fabrique
+
+
+def _absent(l, mp):
+    return str(l.boite / _nom(PDF, "pdf"))
+
+
+def _nlink_2(l, mp):
+    document = _deposer(l.boite)
+    os.link(document, l.dehors / "second_lien")
+    return str(document)
+
+
+def _trop_grand(l, mp):
+    return str(_deposer(l.boite, b"a" * (TAILLE_MAX + 1), "txt"))
+
+
+def _altere(l, mp, *, rendre_lecture_seule=True):
+    document = _deposer(l.boite)
+    document.chmod(0o600)
+    document.write_bytes(PDF.replace(b"1.7", b"1.8"))
+    if rendre_lecture_seule:
+        document.chmod(0o400)
+    return str(document)
+
+
+def _altere_inscriptible(l, mp):
+    return _altere(l, mp, rendre_lecture_seule=False)
+
+
+def _altere_apres_le_premier_bloc(l, mp):
+    # Une empreinte calculee sur le seul premier bloc (1 Mio) ne le verrait pas.
+    contenu = b"a" * (MIO + 10)
+    document = _deposer(l.boite, contenu, "txt")
+    document.chmod(0o600)
+    document.write_bytes(contenu[:-1] + b"b")
+    document.chmod(0o400)
+    return str(document)
+
+
+H = _hex(PDF)
+CAS_REFUS = {
+    "lien_fichier_interne": _lien_fichier_interne,
+    "lien_fichier_externe": _lien_fichier_externe,
+    "lien_repertoire_interne": _lien_repertoire_interne,
+    "lien_repertoire_externe": _lien_repertoire_externe,
+    "sous_repertoire": _sous_repertoire,
+    "point_point": _point_point,
+    "relatif": _relatif,
+    "hex_majuscule": _nom_force(H.upper() + ".pdf"),
+    "hex_63": _nom_force(H[:63] + ".pdf"),
+    "hex_65": _nom_force(H + "0.pdf"),
+    "extension_hors_liste": _nom_force(H + ".gif"),
+    "extension_jpeg": _nom_force(H + ".jpeg"),
+    "extension_majuscule": _nom_force(H + ".PDF"),
+    "double_extension": _nom_force(H + ".pdf.pdf"),
+    "sans_extension": _nom_force(H),
+    "saut_de_ligne_final": _nom_force(H + ".pdf\n"),
+    "absent": _absent,
+    "nlink_2": _nlink_2,
+    "taille_max_plus_un": _trop_grand,
+    "contenu_altere": _altere,
+    "contenu_altere_inscriptible": _altere_inscriptible,
+    "altere_apres_le_premier_bloc": _altere_apres_le_premier_bloc,
+}
+
+
+def _temoin(extension, contenu):
+    def fabrique(l, mp):
+        return str(_deposer(l.boite, contenu, extension))
+
+    return fabrique
+
+
+TEMOINS = {
+    **{
+        extension: _temoin(extension, contenu)
+        for extension, contenu in CONTENUS.items()
+    },
+    "taille_max_pile": _temoin("txt", b"a" * TAILLE_MAX),
+}
+
+
+def _decider(l, chemin, appelant=LECTEUR):
+    return decider(appelant, LireDocument(Path(chemin)), agents=AGENTS, boite=l.boite)
+
+
+def _refuse_boite(decision):
+    assert decision.verdict is Verdict.REFUSE, decision
+    assert decision.motif in MOTIFS_BOITE, decision
+
+
+# --- Politique -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cas", TEMOINS)
+def test_politique_permet_un_document_conforme(lieux, monkeypatch, cas):
+    chemin = TEMOINS[cas](lieux, monkeypatch)
+    assert _decider(lieux, chemin).verdict is Verdict.PERMIS
+
+
+@pytest.mark.parametrize("cas", CAS_REFUS)
+def test_politique_refuse_un_seul_ecart(lieux, monkeypatch, cas):
+    chemin = CAS_REFUS[cas](lieux, monkeypatch)
+    _refuse_boite(_decider(lieux, chemin))
+
+
+def test_un_document_conforme_sans_le_droit_est_refuse(lieux):
+    chemin = _deposer(lieux.boite)
+    sans_droit = [a for a in AGENTS if Droit.LIRE_DOCUMENTS not in a.droits]
+    assert sans_droit
+    for agent in sans_droit:
+        appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
+        d = _decider(lieux, chemin, appelant)
+        assert d.verdict is Verdict.REFUSE, agent.nom
+
+
+def _sans_blocage(fonction, fifo):
+    """Rend `fonction()`, ou echoue si elle reste bloquee (ouverture d'un FIFO)."""
+    resultat = []
+    fil = threading.Thread(target=lambda: resultat.append(fonction()), daemon=True)
+    fil.start()
+    fil.join(DELAI_BLOCAGE)
+    if fil.is_alive():
+        # Un lecteur bloque dans open() : un ecrivain le libere.
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        fil.join(DELAI_BLOCAGE)
+        pytest.fail("la decision bloque sur un FIFO de la boite")
+    return resultat[0]
+
+
+def test_politique_refuse_un_fifo_sans_bloquer(lieux):
+    fifo = lieux.boite / _nom(b"", "txt")
+    os.mkfifo(fifo, 0o600)
+    _refuse_boite(_sans_blocage(lambda: _decider(lieux, fifo), fifo))
+
+
+def test_politique_refuse_un_echange_entre_stat_et_ouverture(lieux, monkeypatch):
+    # Meme nom, meme contenu, meme mode : seul l'inode change entre la decision
+    # sur le chemin et l'ouverture du descripteur.
+    document = _deposer(lieux.boite)
+    ouvrir = os.open
+    echanges = []
+
+    def ouvrir_apres_echange(chemin, *args, **kw):
+        if os.fspath(chemin) == str(document) and not echanges:
+            jumeau = _deposer(lieux.boite, nom=".jumeau")
+            os.rename(jumeau, document)
+            echanges.append(True)
+        return ouvrir(chemin, *args, **kw)
+
+    monkeypatch.setattr(politique.os, "open", ouvrir_apres_echange)
+    d = _decider(lieux, document)
+    assert echanges, "la politique n'a pas ouvert le document"
+    _refuse_boite(d)
+
+
+def test_le_banc_d_echange_permet_sans_echange(lieux, monkeypatch):
+    # Temoin du banc precedent : l'enveloppe d'os.open seule ne fait pas refuser.
+    document = _deposer(lieux.boite)
+    ouvrir = os.open
+    monkeypatch.setattr(politique.os, "open", lambda *a, **kw: ouvrir(*a, **kw))
+    assert _decider(lieux, document).verdict is Verdict.PERMIS
+
+
+@pytest.mark.parametrize("erreur", [OSError(5, "EIO"), ValueError("x")])
+def test_politique_refuse_si_le_hachage_echoue(lieux, monkeypatch, erreur):
+    document = _deposer(lieux.boite)
+
+    def echoue(*_, **__):
+        raise erreur
+
+    monkeypatch.setattr(politique, "empreinte_descripteur", echoue)
+    _refuse_boite(_decider(lieux, document))
+
+
+# --- Crochet de bout en bout ---------------------------------------------------------
+
+
+def _avec_append(descripteur):
+    return FS_APPEND_FL
+
+
+def _lire(chemin):
+    return {
+        "session_id": "5e5510e0-0000-4000-8000-000000000001",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "cwd": "/tmp",
+        "permission_mode": "dontAsk",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": chemin},
+        "tool_use_id": "toolu_01ABC",
+        "agent_type": "lecteur",
+        "agent_id": "a1",
+    }
+
+
+def _traiter(l, chemin):
+    return traiter(
+        "PreToolUse",
+        json.dumps(_lire(chemin)).encode(),
+        execution=l.execution,
+        journal=l.journal,
+        lire_attributs=_avec_append,
+    )
+
+
+def _sans_trace(l, chemin):
+    """Ni le chemin, ni le nom, ni l'empreinte du nom, ni la boite au journal."""
+    texte = (l.journal / FICHIER).read_bytes()
+    assert texte, "le crochet n'a rien journalise"
+    nom = chemin.rstrip("/").rsplit("/", 1)[-1]
+    fragments = {chemin, nom, nom[:64], str(l.boite), "boite_entree", H}
+    for fragment in fragments:
+        assert fragment.encode() not in texte, fragment
+
+
+def _refuse(issue):
+    assert isinstance(issue, Issue)
+    assert issue.code == 2, issue
+    assert issue.stdout == ""
+    assert issue.stderr.startswith("sophia: refus")
+
+
+@pytest.mark.parametrize("cas", TEMOINS)
+def test_crochet_permet_un_document_conforme_sans_trace(lieux, monkeypatch, cas):
+    chemin = TEMOINS[cas](lieux, monkeypatch)
+    assert _traiter(lieux, chemin) == Issue(0, "", "")
+    _sans_trace(lieux, chemin)
+
+
+@pytest.mark.parametrize("cas", CAS_REFUS)
+def test_crochet_refuse_un_seul_ecart_sans_trace(lieux, monkeypatch, cas):
+    chemin = CAS_REFUS[cas](lieux, monkeypatch)
+    _refuse(_traiter(lieux, chemin))
+    _sans_trace(lieux, chemin)
+
+
+# C1bis : ce que `Path` normaliserait n'atteint pas la politique ; le crochet refuse.
+NON_NORMAUX = {
+    "double_barre_interne": lambda b, n: f"{b}//{n}",
+    "double_barre_initiale": lambda b, n: f"/{b}/{n}",
+    "point_interne": lambda b, n: f"{b}/./{n}",
+    "point_final": lambda b, n: f"{b}/{n}/.",
+    "barre_finale": lambda b, n: f"{b}/{n}/",
+}
+
+
+@pytest.mark.parametrize("cas", NON_NORMAUX)
+def test_crochet_refuse_un_chemin_non_normal_vers_un_document_conforme(lieux, cas):
+    document = _deposer(lieux.boite)
+    chemin = NON_NORMAUX[cas](str(lieux.boite), document.name)
+    _refuse(_traiter(lieux, chemin))
+    _sans_trace(lieux, chemin)
+    # Temoin : le meme document, demande sous sa forme normale, est permis.
+    assert _traiter(lieux, str(document)) == Issue(0, "", "")
+
+
+def test_crochet_refuse_un_fifo_sans_bloquer(lieux):
+    fifo = lieux.boite / _nom(b"", "txt")
+    os.mkfifo(fifo, 0o600)
+    _refuse(_sans_blocage(lambda: _traiter(lieux, str(fifo)), fifo))
+    _sans_trace(lieux, str(fifo))
+
+
+@pytest.mark.parametrize(
+    "erreur", [OSError, ValueError, MemoryError, RuntimeError, RecursionError]
+)
+def test_crochet_refuse_toute_exception_du_hachage(lieux, monkeypatch, erreur):
+    document = _deposer(lieux.boite)
+
+    def echoue(*_, **__):
+        raise erreur("TEMOIN")
+
+    monkeypatch.setattr(politique, "empreinte_descripteur", echoue)
+    issue = _traiter(lieux, str(document))
+    _refuse(issue)
+    assert "TEMOIN" not in issue.stderr
+
+
+# --- Echeance pendant le hachage -----------------------------------------------------
+#
+# Deterministe : l'empreinte est remplacee par une fonction qui dort plus longtemps
+# que l'echeance reduite, puis rend l'empreinte juste. Sans echeance, l'appel serait
+# permis ; avec elle, il doit etre refuse `echeance`.
+AMORCE_ECHEANCE = """
+import sys
+import time
+
+import sophia.crochet_claude_code as cc
+import sophia.politique as pol
+from sophia.journal import FS_APPEND_FL
+
+reelle = pol.empreinte_descripteur
+
+
+def lente(descripteur, maximum):
+    time.sleep(float(sys.argv[2]))
+    return reelle(descripteur, maximum)
+
+
+pol.empreinte_descripteur = lente
+cc.ECHEANCE_S = float(sys.argv[1])
+sys.exit(cc.main(sys.argv[3:], lire_attributs=lambda descripteur: FS_APPEND_FL))
+"""
+
+
+def _lancer_echeance(l, tmp_path, chemin, echeance, sommeil):
+    amorce = tmp_path / "amorce_echeance.py"
+    amorce.write_text(AMORCE_ECHEANCE)
+    commande = [
+        sys.executable,
+        "-I",
+        str(amorce),
+        str(echeance),
+        str(sommeil),
+        "PreToolUse",
+        "--execution",
+        str(l.execution),
+        "--journal",
+        str(l.journal),
+    ]
+    return subprocess.run(
+        commande,
+        input=json.dumps(_lire(chemin)).encode(),
+        capture_output=True,
+        timeout=DELAI_PROCESSUS,
+        cwd=tmp_path,
+        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        check=False,
+    )
+
+
+def test_echeance_pendant_le_hachage_refuse_echeance(lieux, tmp_path):
+    document = _deposer(lieux.boite)
+    fini = _lancer_echeance(lieux, tmp_path, str(document), 0.3, 3)
+    assert (fini.returncode, fini.stdout) == (2, b""), fini
+    assert fini.stderr == b"sophia: refus echeance\n"
+
+
+def test_le_banc_d_echeance_permet_sans_echeance(lieux, tmp_path):
+    # Temoin : la meme amorce, echeance plus longue que le sommeil, permet.
+    document = _deposer(lieux.boite)
+    fini = _lancer_echeance(lieux, tmp_path, str(document), 5, 0.1)
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b""), fini

@@ -7,6 +7,7 @@ Aucun banc n'appelle claude : les entrees sont forgees ici.
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -33,6 +34,10 @@ TEMOIN = "TEMOIN_Kx7v3Q"
 REFUS = re.compile(r"sophia: refus( [a-z_]+)?")
 PRE = "PreToolUse"
 EVENEMENTS_POST = ("PostToolUse", "PostToolUseFailure")
+
+# Le document de la boite : nom `<sha256>.<ext>` du contenu (contrat V0-2b1 C1).
+CONTENU_PDF = b"%PDF-1.7\n"
+DOC = hashlib.sha256(CONTENU_PDF).hexdigest() + ".pdf"
 
 
 def avec_append(descripteur):
@@ -94,7 +99,8 @@ def lieux(tmp_path, journal_prive):
     execution = tmp_path / "execution"
     boite = execution / "boite_entree"
     boite.mkdir(parents=True)
-    (boite / "doc.pdf").write_bytes(b"%PDF-1.7\n")
+    (boite / DOC).write_bytes(CONTENU_PDF)
+    (boite / DOC).chmod(0o400)
     (execution / ".claude" / "agents").mkdir(parents=True)
     (execution / ".claude" / "agents" / "sophia.md").write_text("---\n---\n")
     config = tmp_path / "config"
@@ -187,7 +193,7 @@ def _journal(lieux):
 
 
 def test_le_lecteur_lit_dans_la_boite(lieux):
-    donnees = _lire(lieux["boite"] / "doc.pdf")
+    donnees = _lire(lieux["boite"] / DOC)
     _permis(_appel(lieux, donnees))
     (ligne,) = _journal(lieux)
     assert ligne["evenement"] == "avant_outil"
@@ -210,8 +216,8 @@ def test_le_principal_delegue(lieux, cible):
 
 
 def test_offset_et_limit_valides(lieux):
-    _permis(_appel(lieux, _lire(lieux["boite"] / "doc.pdf", offset=0, limit=1)))
-    _permis(_appel(lieux, _lire(lieux["boite"] / "doc.pdf", offset=10**6, limit=2000)))
+    _permis(_appel(lieux, _lire(lieux["boite"] / DOC, offset=0, limit=1)))
+    _permis(_appel(lieux, _lire(lieux["boite"] / DOC, offset=10**6, limit=2000)))
 
 
 def test_un_refus_est_journalise(lieux):
@@ -225,7 +231,7 @@ def test_un_refus_est_journalise(lieux):
 
 
 def _nominal(lieux):
-    return _lire(lieux["boite"] / "doc.pdf")
+    return _lire(lieux["boite"] / DOC)
 
 
 def test_json_hostile_refuse(lieux):
@@ -481,12 +487,12 @@ def test_lecture_hors_boite_refusee(lieux, monkeypatch):
     execution, boite = lieux["execution"], lieux["boite"]
     monkeypatch.chdir(execution)
     for chemin in (
-        "boite_entree/doc.pdf",
-        "doc.pdf",
+        f"boite_entree/{DOC}",
+        DOC,
         str(boite / ".." / ".claude" / "agents" / "sophia.md"),
-        str(boite) + "/doc.pdf\x00",
+        str(boite) + f"/{DOC}\x00",
         "\x00",
-        "~/doc.pdf",
+        f"~/{DOC}",
         "//etc/passwd",
         "/etc/passwd",
         str(execution / ".claude" / "agents" / "sophia.md"),
@@ -524,7 +530,7 @@ def test_lien_dur_dans_la_boite_refuse(lieux):
 
 def test_boite_remplacee_par_un_lien_refusee(lieux):
     boite = lieux["boite"]
-    (boite / "doc.pdf").unlink()
+    (boite / DOC).unlink()
     boite.rmdir()
     boite.symlink_to(lieux["config"])
     _refuse(_appel(lieux, _lire(boite / ".credentials.json")))
@@ -552,7 +558,7 @@ def test_boite_remplacee_par_un_lien_refusee(lieux):
     ids=repr,
 )
 def test_offset_limit_et_cles_invalides_refuses(lieux, cles):
-    _refuse(_appel(lieux, _lire(lieux["boite"] / "doc.pdf", **cles)))
+    _refuse(_appel(lieux, _lire(lieux["boite"] / DOC, **cles)))
 
 
 @pytest.mark.parametrize(
@@ -595,9 +601,9 @@ def _avec_temoin(lieux):
         _deleguer(**{t: "x"}),
         _donnees("Bash", {"command": piege + t}, agent_type="sophia"),
         _donnees("mcp__x__y", {"x": t}, agent_type="sophia"),
-        _lire(str(lieux["boite"] / "doc.pdf") + t),
+        _lire(str(lieux["boite"] / DOC) + t),
         _lire(str(lieux["boite"] / t)),
-        _lire(lieux["boite"] / "doc.pdf", offset=t),
+        _lire(lieux["boite"] / DOC, offset=t),
         _avec_appelant(_deleguer(), agent_type=t),
         _avec_appelant(_nominal(lieux), agent_type="lecteur", agent_id=t),
         {**_nominal(lieux), "session_id": t},
@@ -1034,8 +1040,8 @@ def test_la_politique_ne_lit_que_le_repertoire_d_execution(lieux, tmp_path):
     # Les chemins viennent des arguments, pas du cwd de l'entree.
     autre = tmp_path / "autre"
     (autre / "boite_entree").mkdir(parents=True)
-    (autre / "boite_entree" / "x.pdf").write_bytes(b"x")
-    donnees = _lire(autre / "boite_entree" / "x.pdf")
+    (autre / "boite_entree" / DOC).write_bytes(CONTENU_PDF)
+    donnees = _lire(autre / "boite_entree" / DOC)
     donnees["cwd"] = str(autre)
     _refuse(_appel(lieux, donnees))
     assert Path(lieux["execution"]).is_dir()
@@ -1191,7 +1197,7 @@ def test_exception_dans_la_ligne_refuse_pre_et_journalise_erreur_interne(
 def test_exception_dans_la_ligne_ne_permet_jamais_meme_pour_un_acte_permis(
     lieux, monkeypatch
 ):
-    donnees = _lire(lieux["boite"] / "doc.pdf")
+    donnees = _lire(lieux["boite"] / DOC)
     _permis(_appel(lieux, donnees))  # temoin : sans la panne, c'est permis.
     monkeypatch.setattr(cc, "empreinte", _empreinte_qui_explose)
     _refuse(_appel(lieux, donnees))
@@ -1326,7 +1332,7 @@ def test_main_fd_1_ferme_au_lancement_rend_2(lieux, tmp_path, evenement):
 
 
 def test_main_fd_1_ferme_ne_laisse_jamais_passer_un_acte_permis(lieux, tmp_path):
-    donnees = _lire(lieux["boite"] / "doc.pdf")
+    donnees = _lire(lieux["boite"] / DOC)
     code, _, erreur = _lancer_ferme(lieux, tmp_path, PRE, _brut(donnees), (1,))
     assert code == 2
     assert b"Traceback" not in erreur
@@ -1346,7 +1352,7 @@ def test_main_ne_rend_jamais_un_code_autre_que_0_ou_2(
 @pytest.mark.parametrize("fermes", [(0,), (0, 1, 2)])
 def test_main_pre_avec_stdin_ferme_refuse(lieux, tmp_path, fermes):
     code, _, _ = _lancer_ferme(
-        lieux, tmp_path, PRE, _brut(_lire(lieux["boite"] / "doc.pdf")), fermes
+        lieux, tmp_path, PRE, _brut(_lire(lieux["boite"] / DOC)), fermes
     )
     assert code == 2
 
@@ -1415,7 +1421,7 @@ def test_un_systemexit_pendant_le_traitement_est_un_refus_sans_fuite(
     lieux, tmp_path, point, evenement, sortie
 ):
     donnees = (
-        _brut(_lire(lieux["boite"] / "doc.pdf"))
+        _brut(_lire(lieux["boite"] / DOC))
         if evenement == "PreToolUse"
         else _entree_pour(lieux, evenement)
     )
@@ -1444,7 +1450,7 @@ def test_le_banc_d_amorce_laisse_passer_sans_panne(lieux, tmp_path):
         "point_inexistant",
         "zero",
         "PreToolUse",
-        _brut(_lire(lieux["boite"] / "doc.pdf")),
+        _brut(_lire(lieux["boite"] / DOC)),
     )
     assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
 
@@ -2226,7 +2232,7 @@ def _fsync_qui_echoue(monkeypatch, combien):
 def test_t6_p2_un_permis_dont_le_fsync_echoue_est_suivi_d_un_refus_du_meme_appel(
     lieux, monkeypatch, combien, donnees
 ):
-    entree = _deleguer() if donnees == "deleguer" else _lire(lieux["boite"] / "doc.pdf")
+    entree = _deleguer() if donnees == "deleguer" else _lire(lieux["boite"] / DOC)
     _fsync_qui_echoue(monkeypatch, combien)
     issue = traiter(
         PRE, _brut(entree), execution=lieux["execution"], journal=lieux["journal"]

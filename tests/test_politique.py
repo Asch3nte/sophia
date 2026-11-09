@@ -5,6 +5,7 @@ nominaux passent par les definitions reelles, les bancs de classes par des
 definitions synthetiques qui isolent la capacite en jeu.
 """
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -38,14 +39,19 @@ PRINCIPAL = Appelant(AGENT_PRINCIPAL, True)
 LECTEUR = Appelant("lecteur", False)
 EMPREINTE = "ab" * 32
 
+# Le document de la boite : nom `<sha256>.<ext>` du contenu (contrat V0-2b1 C1).
+CONTENU_PDF = b"%PDF-1.7\n"
+DOC = hashlib.sha256(CONTENU_PDF).hexdigest() + ".pdf"
+
 
 @pytest.fixture
 def boite(tmp_path):
     racine = tmp_path / "execution" / "boite_entree"
     racine.mkdir(parents=True)
-    (racine / "doc.pdf").write_bytes(b"%PDF-1.7\n")
+    (racine / DOC).write_bytes(CONTENU_PDF)
+    (racine / DOC).chmod(0o400)
     (racine / "sous").mkdir()
-    (racine / "sous" / "releve.csv").write_text("a;b\n")
+    (racine / "sous" / DOC).write_bytes(CONTENU_PDF)
     dehors = tmp_path / "config"
     dehors.mkdir()
     (dehors / "secret").write_text("secret\n")
@@ -154,7 +160,7 @@ def test_un_principal_qui_n_est_pas_sophia_ne_delegue_pas(appelant, boite):
 
 @pytest.mark.parametrize("nom", [None, "inconnu", "general-purpose", "Sophia"])
 def test_appelant_inconnu_refuse(nom, boite):
-    for operation in (Deleguer("lecteur"), LireDocument(boite / "doc.pdf")):
+    for operation in (Deleguer("lecteur"), LireDocument(boite / DOC)):
         d = decider(Appelant(nom, False), operation, agents=AGENTS, boite=boite)
         _refuse(d, Motif.APPELANT_INCONNU)
 
@@ -165,7 +171,7 @@ def test_noms_en_double_refusent_tout_appel(boite):
         decider(PRINCIPAL, Deleguer("lecteur"), agents=doublon, boite=boite),
         Motif.APPELANT_INCONNU,
     )
-    _refuse(_lire(LECTEUR, boite / "doc.pdf", boite, doublon), Motif.APPELANT_INCONNU)
+    _refuse(_lire(LECTEUR, boite / DOC, boite, doublon), Motif.APPELANT_INCONNU)
 
 
 def test_un_agent_defini_mais_hors_delegue_a_n_appelle_pas(boite):
@@ -178,7 +184,7 @@ def test_un_agent_defini_mais_hors_delegue_a_n_appelle_pas(boite):
         droits=frozenset({Droit.LIRE_DOCUMENTS}),
         prompt="banc",
     )
-    d = _lire(Appelant("intrus", False), boite / "doc.pdf", boite, (*AGENTS, intrus))
+    d = _lire(Appelant("intrus", False), boite / DOC, boite, (*AGENTS, intrus))
     _refuse(d)
 
 
@@ -186,21 +192,27 @@ def test_un_agent_defini_mais_hors_delegue_a_n_appelle_pas(boite):
 
 
 def test_le_lecteur_lit_un_fichier_regulier_de_la_boite(boite):
-    for chemin in (boite / "doc.pdf", boite / "sous" / "releve.csv"):
-        d = _lire(LECTEUR, chemin, boite)
-        assert d == Decision(Verdict.PERMIS, ClasseAction.LECTURE, None)
+    d = _lire(LECTEUR, boite / DOC, boite)
+    assert d == Decision(Verdict.PERMIS, ClasseAction.LECTURE, None)
+
+
+def test_un_document_d_un_sous_repertoire_n_est_plus_lisible(boite):
+    # V0-2b1 C1 : parent == boite exactement. Avant le lot, ce chemin etait permis.
+    _refuse(_lire(LECTEUR, boite / "sous" / DOC, boite), Motif.HORS_BOITE)
 
 
 def test_la_boite_se_compare_resolue(tmp_path, boite):
-    # La boite passee sous un chemin non canonique : la politique la resout.
+    # `Path` normalise deja « . » : `detour` est le meme chemin que `boite`. Ce banc
+    # prouve seulement qu'une boite passee en `Path` equivalent reste reconnue ; la
+    # resolution des liens (realpath) n'est pas exercee ici.
     detour = boite.parent / "." / "boite_entree"
-    assert _lire(LECTEUR, boite / "doc.pdf", detour).verdict is Verdict.PERMIS
+    assert _lire(LECTEUR, boite / DOC, detour).verdict is Verdict.PERMIS
 
 
 @pytest.mark.parametrize("nom", ["sophia", "contradicteur", "comptable", "operateur"])
 def test_lire_sans_le_droit_refuse(nom, boite):
     principal = nom == AGENT_PRINCIPAL
-    d = _lire(Appelant(nom, principal), boite / "doc.pdf", boite)
+    d = _lire(Appelant(nom, principal), boite / DOC, boite)
     _refuse(d)
     assert d.classe is ClasseAction.LECTURE
 
@@ -209,7 +221,7 @@ def test_seul_le_lecteur_peut_lire(boite):
     # Garde l'invariant sur toutes les definitions reelles, pas sur une liste fixe.
     for agent in AGENTS:
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        d = _lire(appelant, boite / "doc.pdf", boite)
+        d = _lire(appelant, boite / DOC, boite)
         attendu = Droit.LIRE_DOCUMENTS in agent.droits
         assert (d.verdict is Verdict.PERMIS) is attendu, agent.nom
 
@@ -217,10 +229,10 @@ def test_seul_le_lecteur_peut_lire(boite):
 @pytest.mark.parametrize(
     "chemin",
     [
-        "doc.pdf",
-        "boite_entree/doc.pdf",
-        "~/doc.pdf",
-        "./doc.pdf",
+        DOC,
+        f"boite_entree/{DOC}",
+        f"~/{DOC}",
+        f"./{DOC}",
     ],
 )
 def test_lecture_par_chemin_relatif_refusee(chemin, boite, monkeypatch):
@@ -237,7 +249,7 @@ def test_lecture_hors_boite_refusee(tmp_path, boite):
         Path("/etc/passwd"),
         Path("//etc/passwd"),
         Path("/proc/self/root/etc/passwd"),
-        boite.parent / "boite_entree_bis" / "doc.pdf",
+        boite.parent / "boite_entree_bis" / DOC,
     ):
         _refuse(_lire(LECTEUR, chemin, boite))
 
@@ -245,8 +257,8 @@ def test_lecture_hors_boite_refusee(tmp_path, boite):
 def test_un_prefixe_de_nom_n_est_pas_la_boite(tmp_path, boite):
     soeur = boite.parent / "boite_entree_bis"
     soeur.mkdir()
-    (soeur / "doc.pdf").write_bytes(b"x")
-    _refuse(_lire(LECTEUR, soeur / "doc.pdf", boite))
+    (soeur / DOC).write_bytes(CONTENU_PDF)
+    _refuse(_lire(LECTEUR, soeur / DOC, boite))
 
 
 def test_la_boite_elle_meme_n_est_pas_lisible(boite):
@@ -303,10 +315,10 @@ def test_chemins_pathologiques_refuses_sans_exception(chemin, boite):
 def test_fichier_illisible_par_droits_reste_une_decision(tmp_path, boite):
     ferme = boite / "ferme"
     ferme.mkdir()
-    (ferme / "doc.pdf").write_bytes(b"x")
+    (ferme / DOC).write_bytes(CONTENU_PDF)
     ferme.chmod(0o000)
     try:
-        d = _lire(LECTEUR, ferme / "doc.pdf", boite)
+        d = _lire(LECTEUR, ferme / DOC, boite)
     finally:
         ferme.chmod(0o700)
     assert isinstance(d, Decision)
@@ -316,7 +328,7 @@ def test_fichier_illisible_par_droits_reste_une_decision(tmp_path, boite):
 
 def test_decider_ne_cree_rien(tmp_path, boite):
     avant = sorted(p for p in tmp_path.rglob("*"))
-    _lire(LECTEUR, boite / "absent" / "x.pdf", boite)
+    _lire(LECTEUR, boite / "absent" / DOC, boite)
     decider(PRINCIPAL, Deleguer("lecteur"), agents=AGENTS, boite=tmp_path / "nulle")
     assert sorted(p for p in tmp_path.rglob("*")) == avant
 
@@ -399,6 +411,6 @@ def test_operation_inconnue_refusee(boite):
 def test_aucune_decision_a_valider_pour_lire_ou_deleguer(boite):
     for agent in AGENTS:
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        for op in (Deleguer("lecteur"), LireDocument(boite / "doc.pdf")):
+        for op in (Deleguer("lecteur"), LireDocument(boite / DOC)):
             d = decider(appelant, op, agents=AGENTS, boite=boite)
             assert d.verdict is not Verdict.A_VALIDER
