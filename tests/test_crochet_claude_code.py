@@ -2847,7 +2847,6 @@ def _octets_du_journal(lieux):
 
 
 ARGV_SANS_PRINCIPAL = {
-    "absent": lambda c: c[:-2],
     "sans_valeur": lambda c: c[:-1],
     "drapeau_seul_en_tete": lambda c: [*c[:-6], "--principal", "sophia", *c[-6:-2]],
     "drapeau_mal_ecrit": lambda c: [*c[:-2], "--Principal", "sophia"],
@@ -2867,6 +2866,228 @@ def test_main_sans_principal_bien_forme_refuse_tout_evenement_sans_ligne(
     fini = _main(lieux, tmp_path, _brut(donnees), commande)
     _sans_decision(fini, evenement)
     assert _octets_du_journal(lieux) == b""
+
+
+# --- SL2c : `--principal` absent dans la forme d'avant SL2b ---------------------
+# Decision du 2026-11-09 : `<evenement> --execution <rep> --journal <chemin>` (cinq
+# elements) est refuse comme avant ET laisse une ligne `erreur_interne`, sans rien lire.
+
+EVENEMENT_JOURNAL = {
+    PRE: "avant_outil",
+    "PermissionRequest": "demande_permission",
+    "PostToolUse": "apres_outil",
+    "PostToolUseFailure": "echec_outil",
+    "ConfigChange": "changement_config",
+}
+CHAMPS_ABSENTS = ("session", "appelant", "outil", "mode", "empreinte_entree")
+
+
+def _commande_cinq(lieux, evenement, journal=None):
+    """La forme rendue avant `--principal`, derriere l'amorce des bancs."""
+    return [
+        *_commande(lieux, evenement)[:4],
+        evenement,
+        "--execution",
+        str(lieux["execution"]),
+        "--journal",
+        str(journal or lieux["journal"]),
+    ]
+
+
+def test_les_cinq_evenements_du_banc_sont_ceux_du_crochet():
+    assert set(EVENEMENT_JOURNAL) == set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS)
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_main_sans_principal_forme_d_avant_refuse_et_journalise_erreur_interne(
+    lieux, tmp_path, journal_prive, evenement
+):
+    donnees = {**_deleguer(prompt=TEMOIN), "hook_event_name": evenement}
+    fini = _main(lieux, tmp_path, _brut(donnees), _commande_cinq(lieux, evenement))
+    _sans_decision(fini, evenement)  # issue inchangee, propre a l'evenement
+    assert TEMOIN.encode() not in fini.stdout + fini.stderr
+    (ligne,) = _journal(lieux)  # exactement une ligne, chaine valide a la relecture
+    assert ligne["evenement"] == EVENEMENT_JOURNAL[evenement]
+    assert ligne["principal"] == "-"
+    assert all(ligne[champ] == "-" for champ in CHAMPS_ABSENTS)
+    assert ligne["tool_use_id"] == "-"
+    assert ligne["motif"] == "erreur_interne"
+    if evenement in EVENEMENTS_POST:
+        assert (ligne["verdict"], ligne["classe"]) == ("constate", "sans_objet")
+    else:
+        assert (ligne["verdict"], ligne["classe"]) == ("refuse", "inconnue")
+    assert TEMOIN.encode() not in _octets_du_journal(lieux)
+    # Forme v2 : la meme que celle d'une erreur interne a sept elements.
+    (reference,) = _journal_de_reference(lieux, tmp_path, journal_prive, evenement)
+    assert set(ligne) == set(reference)
+    assert {k: v for k, v in ligne.items() if k not in ("t", "prec", "hash")} == {
+        k: v for k, v in reference.items() if k not in ("t", "prec", "hash")
+    }
+
+
+def _journal_de_reference(lieux, tmp_path, journal_prive, evenement):
+    """La ligne d'une erreur interne a sept elements (principal hors ensemble)."""
+    ailleurs = {**lieux, "journal": tmp_path / "ref"}
+    ailleurs["journal"].mkdir(mode=0o700)
+    journal_prive(ailleurs["journal"])
+    _main(
+        ailleurs,
+        tmp_path,
+        _brut(_deleguer()),
+        _commande(ailleurs, evenement, "comptable"),
+    )
+    return _journal(ailleurs)
+
+
+class _StdinEspion:
+    """Une entree standard qui note qu'on l'a touchee, sous quelque forme que ce soit."""
+
+    def __init__(self):
+        self.touche = []
+
+    def __getattr__(self, nom):
+        self.touche.append(nom)
+        raise AssertionError(f"stdin touche : {nom}")
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_sans_principal_forme_d_avant_ne_lit_pas_stdin(
+    lieux, monkeypatch, capsys, evenement
+):
+    espion = _StdinEspion()
+    monkeypatch.setattr(sys, "stdin", espion)
+    code = cc.main(_commande_cinq(lieux, evenement)[4:], lire_attributs=avec_append)
+    capsys.readouterr()
+    assert espion.touche == []
+    assert code == (0 if evenement in (*EVENEMENTS_POST, "PermissionRequest") else 2)
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+
+
+@pytest.mark.parametrize("evenement", ["", "pretooluse", "Stop", "PreToolUse ", "-"])
+def test_main_sans_principal_forme_d_avant_hors_enumeration_refuse_sans_ligne(
+    lieux, tmp_path, evenement
+):
+    fini = _main(lieux, tmp_path, _brut(_deleguer()), _commande_cinq(lieux, evenement))
+    _refuse_processus(fini)
+    assert _octets_du_journal(lieux) == b""
+
+
+def _tail(lieux):
+    return ["--execution", str(lieux["execution"]), "--journal", str(lieux["journal"])]
+
+
+FORMES_VOISINES = {
+    "execution_mal_ecrit": lambda e, t: [e, "--Execution", *t[1:]],
+    "journal_mal_ecrit": lambda e, t: [e, *t[:2], "--Journal", t[3]],
+    "execution_egal": lambda e, t: [e, f"--execution={t[1]}", *t[2:]],
+    "journal_egal": lambda e, t: [e, *t[:2], f"--journal={t[3]}"],
+    "six_elements_valeur_en_plus": lambda e, t: [e, *t, "x"],
+    "six_elements_drapeau_seul": lambda e, t: [e, *t, "--principal"],
+    "journal_avant_execution": lambda e, t: [e, t[2], t[3], t[0], t[1]],
+    "journal_en_dernier_sans_execution": lambda e, t: [e, "--x", "y", t[2], t[3]],
+    "journal_sans_valeur": lambda e, t: [e, *t[:3]],
+    "execution_seule": lambda e, t: [e, *t[:2]],
+    "evenement_seul": lambda e, t: [e],
+}
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+@pytest.mark.parametrize("forme", FORMES_VOISINES)
+def test_main_formes_voisines_sans_principal_refusent_sans_ligne(
+    lieux, tmp_path, forme, evenement
+):
+    argv = FORMES_VOISINES[forme](evenement, _tail(lieux))
+    fini = _main(lieux, tmp_path, _brut(_deleguer()), [*_commande(lieux)[:4], *argv])
+    _sans_decision(fini, evenement)
+    assert _octets_du_journal(lieux) == b""
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+@pytest.mark.parametrize("cible", ["absent", "fichier", "sans_droit"])
+def test_main_sans_principal_forme_d_avant_journal_inaccessible_refuse_inchange(
+    lieux, tmp_path, evenement, cible
+):
+    if cible == "sans_droit" and os.geteuid() == 0:
+        pytest.skip("root passe outre les droits : le cas n'est pas atteignable")
+    chemin = tmp_path / "ailleurs"
+    if cible == "fichier":
+        chemin.write_text("pas un repertoire")
+    elif cible == "sans_droit":
+        chemin.mkdir(mode=0o500)
+    avant = None if cible == "absent" else chemin.stat()
+    try:
+        fini = _main(
+            lieux,
+            tmp_path,
+            _brut(_deleguer()),
+            _commande_cinq(lieux, evenement, chemin),
+        )
+        _sans_decision(fini, evenement)
+        # La CIBLE elle-meme, pas le journal nominal.
+        if cible == "absent":
+            assert not chemin.exists() and not chemin.is_symlink()
+        elif cible == "fichier":
+            assert chemin.is_file() and chemin.read_text() == "pas un repertoire"
+        else:
+            assert chemin.is_dir() and list(chemin.iterdir()) == []
+        if avant is not None:
+            apres = chemin.stat()
+            assert (apres.st_mtime_ns, apres.st_mode, apres.st_size) == (
+                avant.st_mtime_ns,
+                avant.st_mode,
+                avant.st_size,
+            )
+        assert _octets_du_journal(lieux) == b""
+    finally:
+        if cible == "sans_droit":
+            chemin.chmod(0o700)
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_sans_principal_forme_d_avant_ecriture_qui_leve_refuse_sans_exception(
+    lieux, monkeypatch, capsys, evenement
+):
+    appels = []
+
+    def leve(*args, **cles):
+        appels.append((args, cles))
+        raise RuntimeError(TEMOIN)
+
+    monkeypatch.setattr(cc, "ecrire", leve)
+    code = cc.main(_commande_cinq(lieux, evenement)[4:], lire_attributs=avec_append)
+    sortie = capsys.readouterr()
+    assert code == (0 if evenement in (*EVENEMENTS_POST, "PermissionRequest") else 2)
+    assert TEMOIN not in sortie.out + sortie.err
+    assert "Traceback" not in sortie.err
+    assert _octets_du_journal(lieux) == b""
+    # L'ecriture est bien tentee : une fois, vers le journal de l'argv, en erreur interne.
+    ((args, _cles),) = appels
+    assert args[0] == lieux["journal"]
+    assert args[1].evenement.value == EVENEMENT_JOURNAL[evenement]
+    assert args[1].motif.value == "erreur_interne"
+    assert args[1].principal == "-"
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_main_sans_principal_forme_d_avant_prolonge_la_chaine_v2(
+    lieux, tmp_path, evenement
+):
+    # Une ligne v2 deja la (une decision ordinaire), puis la ligne d'erreur interne.
+    _permis(_appel(lieux, _nominal_reel(lieux)))
+    avant = _octets_du_journal(lieux)
+    assert len(_journal(lieux)) == 1
+    fini = _main(lieux, tmp_path, _brut(_deleguer()), _commande_cinq(lieux, evenement))
+    _sans_decision(fini, evenement)
+    apres = _octets_du_journal(lieux)
+    assert apres.startswith(avant)  # rien de reecrit, seulement ajoute
+    assert verifier_chaine(lieux["journal"] / FICHIER) == 2
+    premiere, derniere = _journal(lieux)
+    assert premiere["principal"] == "sophia"
+    assert derniere["motif"] == "erreur_interne"
+    assert derniere["principal"] == "-"
+    # `prec` = empreinte de la premiere ligne, fin de ligne exclue.
+    assert derniere["prec"] == hashlib.sha256(avant.rstrip(b"\n")).hexdigest()
 
 
 PRINCIPAUX_HORS_ENSEMBLE = [

@@ -2,8 +2,9 @@
 
 > Mis a jour le 2026-11-09
 >
-> Etat present : V0-2b2b SL1 et SL2a (profils rendus) fusionnes (PR #4, PR #5,
-> 3fecf2d) ; SL2b fait sur la branche `v0-2b2b-sl2b`, PR #6 ouverte (754f743), non fusionnee.
+> Etat present : V0-2b2b SL1, SL2a et SL2b fusionnes (PR #4, PR #5, PR #6, merge
+> 372d065) ; SL2c (`--principal` absent -> ligne `erreur_interne`) sur la branche
+> `v0-2b2b-sl2c`, en PR, non fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -18,7 +19,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b fait sur `v0-2b2b-sl2b` (PR #6 ouverte (754f743), non fusionnee) ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c en PR, non fusionnee ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
@@ -47,20 +48,7 @@
     - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
-      - **SL2b Reconnaissance du principal et StructuredOutput** — **FAIT sur la
-        branche `v0-2b2b-sl2b`, PR #6 OUVERTE (754f743), NON FUSIONNEE** (2026-11-09). Porte verte
-        (delta 3576 verts), relectures et passe adverse 1/3 (classe max C5), mutations
-        6/6 tuees. Reste pour clore : fusion (pre-push PASS, suite complete 3576 tests),
-        puis archivage de l'entree. (argv du crochet et `rendre_hooks` changent.)
-        Livre : `--principal` rendu (`rendre_hooks`) et exige au crochet ; politique
-        et crochet comparent au principal attendu ; `StructuredOutput` (classe
-        `sortie`) permis au seul principal lecteur (derive de `contrat_sortie`, non
-        du nom), `tool_input` en empreinte ; **D8** : journal v2 (cle `principal`),
-        v1 relues, v1 apres v2 et v1 de classe `sortie` = `JournalAltere`. Docs :
-        `docs/EXPLOITATION.md` (§2.2, §2.4, consignes de deploiement et de retour
-        arriere) ; `docs/DOMAINE.md` ne decrit pas la grammaire du journal, rien a y
-        mettre.
-        Restes sortis du lot, **ouverts** :
+      - **SL2b (fusionnee, PR #6, 372d065, archivee)** : restes ouverts, sortis du lot :
         - **P1 (C3 latent, anterieur)** : un sous-agent d'`agent_type` « principal »
           (`agent_id` present) s'ecrit au journal comme le fil principal
           (`"appelant":"principal"`, lignes Post et Permission). Non atteint
@@ -72,9 +60,6 @@
           HMAC a cle hors journal ; a trancher par la personne.
         - **P3** : M7 non mesure sous `agent: lecteur` (`agent_type` du fil principal) ;
           une valeur autre ne donne que des refus.
-        - **question ouverte** : `--principal` absent (settings rendu avant le
-          deploiement) = refus **sans ligne de journal** (`_arguments` None) ; voulu,
-          ou ligne `erreur_interne` (chemin `--journal` connu en 4e position) ? A trancher.
         - `traiter` sans `principal` leve `TypeError` hors du `try` (appel Python
           seulement, `main` protege) ; `_journaliser_erreur` avale toute exception
           (au mieux), couvert par les bancs tant qu'ils restent.
@@ -82,12 +67,13 @@
         - **a faire savoir a la personne** : apres la premiere ligne v2, un retour
           arriere du code arrete tout (`journal_indisponible`) et impose un journal
           neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
-      - **dettes SL1 recouvrees en SL2b** : **faites sur la branche, non fusionnees**.
-        Bancs `Read` de la boite prouves de bout en bout par `main` sous definitions
-        reelles (`test_le_principal_lecteur_lit_personne_d_autre`) ;
-        `tests/definitions_banc.py` supprime dans 754f743, PR #6, non fusionnee au profit du principal reel.
+      - **SL2c `--principal` absent : ligne `erreur_interne`** (decision personne
+        2026-11-09 : « ligne erreur_interne oui ») — **en PR, non fusionnee** (branche
+        `v0-2b2b-sl2c`, non fusionnee). Passe adverse 1/3, classe max C5 (K2, doc), cout K2
+        accepte (« garder + consigne »), consigne dans `docs/EXPLOITATION.md` §2.2 et
+        §2.4. Reste : fusion, puis archivage de cette entree.
       - **(b) `StructuredOutput` pour le Lecteur** : autorisation faite en SL2b
-        (branche, non fusionnee). Le rendu SL2a le donne deja au Lecteur
+        (fusionnee, PR #6). Le rendu SL2a le donne deja au Lecteur
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
         reste a mesurer avant SL4b. **Reste pour SL3/SL4** : traiter l'absence de
         `structured_output` comme un echec (SL3) ; preuve de crochet (SL4b).
