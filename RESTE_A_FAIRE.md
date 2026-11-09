@@ -3,7 +3,7 @@
 > Mis a jour le 2026-11-09
 >
 > Etat present : V0-2b2b SL1 et SL2a (profils rendus) fusionnes (PR #4, PR #5,
-> 3fecf2d) ; SL2b fait sur la branche `v0-2b2b-sl2b`, non commite, non fusionne.
+> 3fecf2d) ; SL2b fait sur la branche `v0-2b2b-sl2b`, PR #6 ouverte (754f743), non fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -18,7 +18,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b fait sur `v0-2b2b-sl2b` (non commite, non fusionne) ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b fait sur `v0-2b2b-sl2b` (PR #6 ouverte (754f743), non fusionnee) ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
@@ -48,10 +48,10 @@
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
       - **SL2b Reconnaissance du principal et StructuredOutput** — **FAIT sur la
-        branche `v0-2b2b-sl2b`, NON COMMITE, NON FUSIONNE** (2026-11-09). Porte verte
+        branche `v0-2b2b-sl2b`, PR #6 OUVERTE (754f743), NON FUSIONNEE** (2026-11-09). Porte verte
         (delta 3576 verts), relectures et passe adverse 1/3 (classe max C5), mutations
-        6/6 tuees. Reste pour clore : commit, PR, fusion, jalon pre-push complet
-        (argv du crochet et `rendre_hooks` changent), puis archivage de l'entree.
+        6/6 tuees. Reste pour clore : fusion (pre-push PASS, suite complete 3576 tests),
+        puis archivage de l'entree. (argv du crochet et `rendre_hooks` changent.)
         Livre : `--principal` rendu (`rendre_hooks`) et exige au crochet ; politique
         et crochet comparent au principal attendu ; `StructuredOutput` (classe
         `sortie`) permis au seul principal lecteur (derive de `contrat_sortie`, non
@@ -85,7 +85,7 @@
       - **dettes SL1 recouvrees en SL2b** : **faites sur la branche, non fusionnees**.
         Bancs `Read` de la boite prouves de bout en bout par `main` sous definitions
         reelles (`test_le_principal_lecteur_lit_personne_d_autre`) ;
-        `tests/definitions_banc.py` supprime (non commite) au profit du principal reel.
+        `tests/definitions_banc.py` supprime dans 754f743, PR #6, non fusionnee au profit du principal reel.
       - **(b) `StructuredOutput` pour le Lecteur** : autorisation faite en SL2b
         (branche, non fusionnee). Le rendu SL2a le donne deja au Lecteur
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
