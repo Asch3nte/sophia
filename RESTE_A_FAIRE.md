@@ -48,7 +48,7 @@
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
       - **SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, **PR #5 ouverte (dbd62dd),
-        non fusionne**. Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
+        non fusionnee**. Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
         ferme `PRINCIPAUX` (`rendu_claude_code.agents_du_profil`, `rendre_profil`) ;
         profil sophia sans `lecteur.md`, `Read` et `StructuredOutput` refuses ; profil
         lecteur : `lecteur.md` seul, `StructuredOutput` dans `tools` hors
