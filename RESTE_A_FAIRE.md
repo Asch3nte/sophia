@@ -40,7 +40,7 @@
     `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche) ; alertes par hook `StopFailure`
     sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
     Pas de script qui rejoue la connexion interactive.
-- **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-08, VM prete,
+- **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
   code pas deploye. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
   Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
@@ -51,8 +51,10 @@
   et `/srv/sophia/config` (sophia, 0700). Mises a jour automatiques. Claude Code
   2.1.319 et uv 0.13.7 sous `sophia`. **Reste ouvert** :
   - deployer le code de Sophia dans la VM (lot V0-1 livre, commit 1bec1c8) ;
-  - `/login` interactif par la personne pour chaque compte Anthropic, un config
-    dir dedie par compte (aujourd'hui un seul : `/srv/sophia/config`) ;
+  - second compte Anthropic, si la personne le veut : `/login` interactif dans
+    un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
+    constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
+    `.claude.json`, `sessions/`, `settings.json`) ;
   - mesures M1 (fuite CLAUDE.md), M2 (plugins/connecteurs), M3 (`tools`
     vide/errone, MCP), M4 (`agent: sophia` sous `--remote-control`), M5 (sortie
     du Lecteur, hook PostToolUse), M6 (pieces jointes) sur la VM, a porter dans
