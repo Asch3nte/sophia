@@ -6,3 +6,7 @@
 ### En cours — V0-2 — archive le 2026-11-09
 
 - ~~**V0-2a Noyau des garde-fous** : politique de refus par defaut (`politique.py`), validation humaine a canal absent (`validation.py`), journal chaine en ajout seul (`journal.py`), crochet en echec ferme (`crochet_claude_code.py`), hooks rendus (`rendre_hooks`), reglages geres (`rendre_settings_managed`, rendu seul), lanceur (`--journal`, `exiger_journal_protege`, version moteur >= 2.1.295), `zones_de_risque` de `.claude/project.json`.~~ ✅ **fait** (2026-11-09) — PR #1 (`v0-2a-garde-fous`) fusionnee le 2026-11-09, commit de fusion 0468f8a (255713d + correctif du banc bc5a09d) ; CI verte au run 42552140010.
+
+### En cours — archive le 2026-11-09
+
+- ~~**V0-2b1 Boite d'entree** — noms par empreinte sha256 (`.pdf .png .jpg .txt`, type deduit du contenu), refus des liens et sous-repertoires, reverification de l'empreinte au crochet, 10 Mio, commande `sophia-deposer` (`src/sophia/depot.py`, `document.py`), residu TOCTOU inscrit `docs/EXPLOITATION.md` §1. Valide (passes adverses 1 a 3, budget epuise, cloture decidee par la personne). Restes nes du lot : inscrits dans « A faire ».~~ ✅ **fait** (2026-11-09) — PR #2, merge 2d4b80b, commit du lot c82137d

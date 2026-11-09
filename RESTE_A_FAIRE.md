@@ -14,21 +14,35 @@
 - **V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots. Prealable a
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
-    ouverts dans « A faire ». V0-2b1 livre sur sa branche (non fusionne) ; restent V0-2b2 et V0-2c.
-  - **V0-2b1 Boite d'entree** — LIVRE SUR LA BRANCHE `v0-2b1-boite-entree`,
-    NON FUSIONNE (ni commite au 2026-11-09 ; a archiver une fois fusionne).
-    Valide sur la branche (passes adverses 1 a 3, budget epuise, cloture decidee
-    par la personne). Contenu : noms par empreinte sha256 (`.pdf .png .jpg
-    .txt`, type deduit du contenu), refus des liens et sous-repertoires,
-    reverification de l'empreinte au crochet, 10 Mio, commande
-    `sophia-deposer` (`src/sophia/depot.py`, `document.py`), residu TOCTOU
-    inscrit `docs/EXPLOITATION.md` §1. Restes nes du lot : « A faire ».
-  - **V0-2b2 Branchement du Lecteur** (a faire) : `valider_sortie` et le Lecteur ;
-    PostToolUse ne bloque pas, donc le filtrage de la sortie du Lecteur ne peut
-    pas reposer sur lui seul ; canal residuel `ref_*` et BBAN, a fermer en
-    resolvant contre le magasin local ; risque accepte des pieces jointes et du
-    texte colle qui atteignent Sophia directement (cadrage §4). Les libelles
-    bancaires et les invitations d'agenda passent par le Lecteur.
+    ouverts dans « A faire ». V0-2b1 **livre**
+    (PR #2, 2d4b80b) ; restent V0-2b2a (non fusionne), V0-2b2b et V0-2c.
+  - **V0-2b2a Deux schemas et magasin** — LIVRE SUR LA BRANCHE
+    `v0-2b2-branchement-lecteur`, NON COMMITE, NON FUSIONNE (2026-11-09) ; a
+    archiver une fois valide et fusionne. Architecture C decidee par la personne :
+    Lecteur hors de la boucle de Sophia (session `-p` lancee par notre code).
+    Schema d'entree a textes bornes (`SCHEMA_SORTIE` cote Sophia : references
+    aleatoires `ref_*` attribuees par notre code, jamais de texte) ; magasin
+    0400 sans reecriture (`src/sophia/magasin.py`, `ranger_sortie`). IBAN connu
+    → identifiant local, inconnu → reference + anomalie `iban_inconnu` ;
+    confrontation des textes au `.txt` source ; horodatages UTC / date civile.
+    3 passes adverses (budget predit 2), plus grave C1 corrige.
+  - **V0-2b2b Branchement du Lecteur au moteur** (a faire) ; budget de passes
+    predit 3 ; claude-security a lancer ici. Apres mesures VM. Contenu : branchement
+    `-p`, retrait de `delegue_a`, lecture du magasin par Sophia, declenchement
+    au depot. Restes :
+    - prompt du Lecteur (CR4) ;
+    - exemption `_sortie_contrainte` a retirer ou recibler (CR1, regle de deux non tenue) ;
+    - garde contre la lecture des textes du magasin par un modele (CR2) ;
+    - emplacement et creation du magasin par le lanceur ;
+    - module neutre pour les helpers de repertoire (CR8) ;
+    - banc FIFO de `lire` (CR6) ;
+    - selecteurs de variation (Mn) dans les textes ;
+    - faux rejets F1 a mesurer sur vrais exports (IBAN coupe par saut de ligne, communication sans `+++`, CSV/CODA) ;
+    - fin `23:59:59` et fin exclusive iCalendar d'une journee entiere a mesurer ;
+    - grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans source, a confirmer ;
+    - raffinement « IBAN inconnu pour emetteur connu » (lien emetteur→IBAN absent du domaine) ;
+    - mesures VM (schema de sortie `-p`, agent_id des agents internes) ;
+    - refus du mode auto.
   - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
     (jeton de longue duree pour abonnement ; existence verifiee dans
     `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
@@ -74,7 +88,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b et V0-2c restent en cours (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre sur sa branche, non fusionne ; V0-2b2b et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -174,8 +188,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
   manuels de correctif par T6 et par le testeur de V0-2b1). Les `zones_de_risque` sont
-  portees par V0-2a (neuf modules, validees par la personne le 2026-11-08), non
-  fusionnees.
+  portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
+  fusionnees dans `main` (PR #1).
 
 ## Bloque
 

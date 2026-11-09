@@ -48,6 +48,7 @@
     {"chemins": ["src/sophia/crochet_claude_code.py"], "signaux": ["entree-tierce", "invariant", "temps", "ressource"], "niveau": 2, "raison": "crochet en echec ferme : stdin du moteur, echeance, refus par defaut (avis expert V0-2a §6, valide le 2026-11-08)"},
     {"chemins": ["src/sophia/politique.py"], "signaux": ["invariant"], "niveau": 2, "raison": "politique de refus par defaut, derivee des definitions (avis expert V0-2a §6, valide le 2026-11-08)"},
     {"chemins": ["src/sophia/validation.py"], "signaux": ["temps", "invariant"], "niveau": 2, "raison": "validation humaine : refus sans reponse ou a echeance (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/magasin.py"], "signaux": ["etat-externe", "entree-tierce"], "niveau": 2, "raison": "magasin des textes du Lecteur : ecrit sur disque des textes tiers, sans ecrasement, references tirees par notre code (registre V0-2b2, contrat C3, 2026-11-09)"},
     {"chemins": ["src/sophia/journal.py"], "signaux": ["etat-externe", "concurrence", "invariant"], "niveau": 2, "raison": "journal en ajout seul et chaine, ecrivains simultanes (avis expert V0-2a §6, valide le 2026-11-08)"}
   ]
 }

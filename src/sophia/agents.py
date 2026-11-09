@@ -79,6 +79,12 @@ def verifier_noms(agent: DefinitionAgent) -> None:
 def _sortie_contrainte(agent: DefinitionAgent) -> bool:
     """Exemption du Lecteur : sa sortie ne remonte que par le schema ferme.
 
+    Fausse au fond tant que le Lecteur est dans un `delegue_a` : `SCHEMA_LECTEUR`
+    porte desormais des textes (~4,7 k caracteres, V0-2b2a), et la sortie brute
+    atteint Sophia ; l'exemption retire alors `CONTENU_NON_FIABLE` sans que la regle
+    de deux tienne (`docs/EXPLOITATION.md` §1). Retrait du Lecteur de `delegue_a`
+    et de cette exemption : V0-2b2b. Le code n'est pas change ici.
+
     Se lit sur le contrat que porte la definition, jamais sur son nom. Un agent qui
     delegue ou qui agit vers l'exterieur la perd : le contrat borne ce qu'il rend,
     pas ce qu'il transmet ni ce qu'il fait de la consigne qu'on lui passe.
@@ -117,7 +123,10 @@ def verifier_fermeture(agents: Iterable[DefinitionAgent]) -> None:
     Commander un agent, c'est disposer de ses capacites, et recevoir sa reponse,
     c'est recevoir son contenu non fiable. Seule `_sortie_contrainte` coupe ce
     dernier. Declarative tant que V0-2 n'a pas branche `valider_sortie` entre le
-    Lecteur et Sophia : aucun appel hors de `sortie_lecteur.py` a ce jour.
+    Lecteur et Sophia : seul `magasin.ranger_sortie` l'appelle, et rien n'appelle
+    encore celui-ci (branchement en V0-2b2b). `SCHEMA_LECTEUR` porte des textes
+    bornes, destines au magasin : la sortie brute du Lecteur qui atteint Sophia
+    aujourd'hui n'est pas celle de `SCHEMA_SORTIE`.
     """
     agents = tuple(agents)
     par_nom = {agent.nom: agent for agent in agents}
