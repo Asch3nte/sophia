@@ -2,8 +2,8 @@
 
 > Mis a jour le 2026-11-09
 >
-> Etat present : V0-2b2b SL1 fusionne ; SL2a (profils rendus) en cours sur
-> `v0-2b2b-sl2a`, PR #5 ouverte (dbd62dd), non fusionnee ; SL2b a faire.
+> Etat present : V0-2b2b SL1 et SL2a (profils rendus) fusionnes (PR #4, PR #5,
+> 3fecf2d) ; SL2b fait sur la branche `v0-2b2b-sl2b`, non commite, non fusionne.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -18,7 +18,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a en cours sur `v0-2b2b-sl2a` (PR #5 ouverte, dbd62dd, non fusionnee), SL2b a faire ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b fait sur `v0-2b2b-sl2b` (non commite, non fusionne) ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
@@ -47,35 +47,50 @@
     - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
-      - **SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, **PR #5 ouverte (dbd62dd),
-        non fusionnee**. Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
-        ferme `PRINCIPAUX` (`rendu_claude_code.agents_du_profil`, `rendre_profil`) ;
-        profil sophia sans `lecteur.md`, `Read` et `StructuredOutput` refuses ; profil
-        lecteur : `lecteur.md` seul, `StructuredOutput` dans `tools` hors
-        `disallowedTools` (cause o4 levee) ; refus derive par profil
-        (`refus_du_profil`), `REFUS_PROJET` et `_NON_REFUSES` supprimes ; le lanceur
-        n'ecrit que le profil sophia. Portes vertes (delta 3161), relecture normale
-        (max C4 corrigee), passe adverse 1/3 sans constat, close par la regle d'arret.
-      - **SL2b Reconnaissance du principal et StructuredOutput** — a faire, session
-        neuve. Argument « principal attendu » du hook rendu ET accepte au crochet (tout
-        entier ici) ; politique et crochet comparent au principal attendu (cas du
-        contrat, point 2) ; `StructuredOutput` permis au seul principal lecteur (b),
-        `tool_input` au journal en empreinte ; **D8 : attribution du principal au
-        journal, en SL2b**, compatible avec `verifier_chaine` des lignes existantes ;
-        dettes SL1 ci-dessous ; voisin : nouvelle `ClasseAction`/motif et grammaire de
-        `journal._relire`. (e) avant le premier usage reel.
-      - **dettes SL1 a recouvrer en SL2b** : bancs `Read` de la boite d'entree prouves
-        de bout en bout par `main` sous definitions reelles (aujourd'hui non
-        prouvables : aucun appelant autorise ; `test_seul_le_lecteur_peut_lire`
-        prouve « personne ne lit ») ; `tests/definitions_banc.py` (jeu de banc, non
-        suivi) a retirer au profit du principal reel ;
-      - **(b) `StructuredOutput` pour le Lecteur** : M5 mesure que `--json-schema` en
-        `-p` exige l'outil `StructuredOutput`, sinon le schema est ignore en silence
-        (`subtype: success`, texte libre). Aujourd'hui il est dans le
-        `disallowedTools` rendu du Lecteur, et `politique.decider` ne permet que
-        `Agent` et `Read` au crochet. A faire : l'autoriser au seul principal lecteur,
-        traiter l'absence de `structured_output` comme un echec (SL3),
-        `tool_input` de `StructuredOutput` au journal en empreinte seulement.
+      - **SL2b Reconnaissance du principal et StructuredOutput** — **FAIT sur la
+        branche `v0-2b2b-sl2b`, NON COMMITE, NON FUSIONNE** (2026-11-09). Porte verte
+        (delta 3576 verts), relectures et passe adverse 1/3 (classe max C5), mutations
+        6/6 tuees. Reste pour clore : commit, PR, fusion, jalon pre-push complet
+        (argv du crochet et `rendre_hooks` changent), puis archivage de l'entree.
+        Livre : `--principal` rendu (`rendre_hooks`) et exige au crochet ; politique
+        et crochet comparent au principal attendu ; `StructuredOutput` (classe
+        `sortie`) permis au seul principal lecteur (derive de `contrat_sortie`, non
+        du nom), `tool_input` en empreinte ; **D8** : journal v2 (cle `principal`),
+        v1 relues, v1 apres v2 et v1 de classe `sortie` = `JournalAltere`. Docs :
+        `docs/EXPLOITATION.md` (§2.2, §2.4, consignes de deploiement et de retour
+        arriere) ; `docs/DOMAINE.md` ne decrit pas la grammaire du journal, rien a y
+        mettre.
+        Restes sortis du lot, **ouverts** :
+        - **P1 (C3 latent, anterieur)** : un sous-agent d'`agent_type` « principal »
+          (`agent_id` present) s'ecrit au journal comme le fil principal
+          (`"appelant":"principal"`, lignes Post et Permission). Non atteint
+          aujourd'hui (Pre refuse). Correctif : hacher un `agent_type` egal a
+          `APPELANT_PRINCIPAL`, ou interdire ce nom a `verifier_definitions`. A trancher.
+        - **P2** : `empreinte_entree` de `StructuredOutput` = sha256 sans sel ; une
+          sortie sans texte se retrouve depuis le journal (49 930 essais, 0,28 s).
+          Sans gain aujourd'hui (journal 0600, compte sophia). Correctif possible :
+          HMAC a cle hors journal ; a trancher par la personne.
+        - **P3** : M7 non mesure sous `agent: lecteur` (`agent_type` du fil principal) ;
+          une valeur autre ne donne que des refus.
+        - **question ouverte** : `--principal` absent (settings rendu avant le
+          deploiement) = refus **sans ligne de journal** (`_arguments` None) ; voulu,
+          ou ligne `erreur_interne` (chemin `--journal` connu en 4e position) ? A trancher.
+        - `traiter` sans `principal` leve `TypeError` hors du `try` (appel Python
+          seulement, `main` protege) ; `_journaliser_erreur` avale toute exception
+          (au mieux), couvert par les bancs tant qu'ils restent.
+        - flaky `test_f1` : voir « Autres ».
+        - **a faire savoir a la personne** : apres la premiere ligne v2, un retour
+          arriere du code arrete tout (`journal_indisponible`) et impose un journal
+          neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
+      - **dettes SL1 recouvrees en SL2b** : **faites sur la branche, non fusionnees**.
+        Bancs `Read` de la boite prouves de bout en bout par `main` sous definitions
+        reelles (`test_le_principal_lecteur_lit_personne_d_autre`) ;
+        `tests/definitions_banc.py` supprime (non commite) au profit du principal reel.
+      - **(b) `StructuredOutput` pour le Lecteur** : autorisation faite en SL2b
+        (branche, non fusionnee). Le rendu SL2a le donne deja au Lecteur
+        (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
+        reste a mesurer avant SL4b. **Reste pour SL3/SL4** : traiter l'absence de
+        `structured_output` comme un echec (SL3) ; preuve de crochet (SL4b).
     - **SL3 Contrat de sortie `-p`** (pur, adaptateur) : schema JSON depuis
       `SCHEMA_LECTEUR` pour `--json-schema` ; lecteur d'enveloppe (succes = `subtype`
       success + `structured_output` present, sinon echec ; l'enveloppe porte
@@ -223,7 +238,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2 a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -342,8 +357,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   fusionnees dans `main` (PR #1).
 
 - **Banc instable** : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire[auto]`
-  rouge 1 fois sur 3 (assert sur la ligne de journal ; champ horodate suppose, non
-  verifie). Hors SL2a.
+  rouge 1 fois sur 3 (assert sur la ligne de journal). Cause probable (testeur SL2b,
+  non verifiee) : il compare deux lignes sans exclure `t`, rouge si les deux appels
+  chevauchent un changement de seconde. Correctif probable : exclure `t`. Hors SL2.
 
 ## Bloque
 

@@ -18,3 +18,14 @@
 ### En cours / V0-2 / V0-2b2b — archive le 2026-11-09
 
 - ~~**SL1 Fermer la delegation au Lecteur** : `lecteur` retire de `delegue_a` de sophia ; `_sortie_contrainte` retiree (CR1) ; `run_in_background` admis au crochet a `false` booleen seul (D1) ; refus de `permission_mode == "auto"` (D4, motif `mode_refuse`) ; borne de profondeur 64 dans `decoder_strict` ; regle « un droit implique sa capacite » (`agents.CAPACITES_PAR_DROIT`, `verifier_droits`). Portes vertes, 3070 bancs, deux passes adverses sur trois, claude-security non lance (voulu).~~ ✅ **fait** (2026-11-09) — PR #4 fusionnee dans main (9f81ec8, contenu 5f851b7). Restes ouverts laisses au fichier actif (verification humaine, dettes -> SL2, residus, observation outillage).
+
+### V0-2 / V0-2b2b / SL2 — archive le 2026-11-09
+
+- ~~**SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, PR #5 (dbd62dd), fusionnee (3fecf2d). Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
+        ferme `PRINCIPAUX` (`rendu_claude_code.agents_du_profil`, `rendre_profil`) ;
+        profil sophia sans `lecteur.md`, `Read` et `StructuredOutput` refuses ; profil
+        lecteur : `lecteur.md` seul, `StructuredOutput` dans `tools` hors
+        `disallowedTools` (cause o4 levee) ; refus derive par profil
+        (`refus_du_profil`), `REFUS_PROJET` et `_NON_REFUSES` supprimes ; le lanceur
+        n'ecrit que le profil sophia. Portes vertes (delta 3161), relecture normale
+        (max C4 corrigee), passe adverse 1/3 sans constat, close par la regle d'arret.~~ ✅ **fait** (2026-11-09) — PR #5, fusion 3fecf2d
