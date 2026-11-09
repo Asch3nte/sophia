@@ -15,6 +15,12 @@ from enum import StrEnum
 from pathlib import Path
 
 from sophia.agents import AGENT_PRINCIPAL, Capacite, DefinitionAgent, Droit
+from sophia.document import (
+    LONGUEUR_EMPREINTE,
+    NOM_DOCUMENT,
+    TAILLE_MAX_DOCUMENT,
+    empreinte_descripteur,
+)
 
 
 class ClasseAction(StrEnum):
@@ -38,6 +44,9 @@ class Motif(StrEnum):
     OPERATION_INCONNUE = "operation_inconnue"
     DELEGATION_INTERDITE = "delegation_interdite"
     HORS_BOITE = "hors_boite"
+    # Un document de la boite, au nom conforme, mais trop grand, echange entre stat
+    # et ouverture, ou dont le contenu n'a pas l'empreinte de son nom.
+    DOCUMENT_INVALIDE = "document_invalide"
     DROIT_ABSENT = "droit_absent"
     ENTREE_INVALIDE = "entree_invalide"
     PAIEMENT_INTERDIT = "paiement_interdit"
@@ -172,16 +181,19 @@ def _agent_de(
     return par_nom.get(appelant.nom)
 
 
-def _sous_boite(chemin: Path, boite: Path) -> bool:
-    """Vrai si `chemin` designe un fichier regulier, a lien unique, strictement sous
-    `boite`.
+def _sous_boite(chemin: Path, boite: Path) -> os.stat_result | None:
+    """L'etat de `chemin` s'il designe, directement dans `boite`, un document au nom
+    conforme (`NOM_DOCUMENT`), regulier et a lien unique ; `None` sinon.
 
     `boite` doit etre absolue et deja sans lien : un lien a sa place, ou plus haut,
-    la ferait pointer ailleurs. `chemin` est resolu, liens suivis, avant comparaison :
-    un lien de la boite vers le config dir est refuse. Ce qui est verifie ici l'est a
-    l'instant de la decision ; le moteur ouvre le fichier apres (protocole des
-    hooks : la decision precede l'appel, avis expert V0-2a §1). Un echange dans
-    l'intervalle n'est pas couvert ici : il suppose d'ecrire dans la boite.
+    la ferait pointer ailleurs. `chemin` doit etre son propre `realpath` : aucun lien,
+    aucun `..`, a aucun niveau. `Path` a deja retire `//` interne, `/.` et la barre finale,
+    mais conserve `//` en tete (mesure Python 3.14.7, passe adverse 1 de V0-2b1) :
+    ce `//` est refuse ici, par la comparaison au `realpath` ; le crochet refuse un `file_path` que `Path` normalise (`_operation`). Ce qui est
+    verifie ici l'est a l'instant de la decision ; le moteur ouvre le fichier apres
+    (protocole des hooks : la decision precede l'appel, avis expert V0-2a §1). Un
+    echange dans l'intervalle n'est pas couvert ici : il suppose d'ecrire dans la
+    boite (residu, docs/EXPLOITATION.md §1).
     """
     try:
         if (
@@ -189,20 +201,59 @@ def _sous_boite(chemin: Path, boite: Path) -> bool:
             or os.path.realpath(boite) != str(boite)
             or not stat.S_ISDIR(os.lstat(boite).st_mode)
             or not chemin.is_absolute()
+            or os.path.realpath(chemin, strict=True) != str(chemin)
+            or chemin.parent != boite
+            or not NOM_DOCUMENT.fullmatch(chemin.name)
         ):
-            return False
-        resolu = Path(os.path.realpath(chemin, strict=True))
-        etat = os.stat(resolu)
-        # Un second lien dur ferait lire sous la boite un fichier d'ailleurs.
-        return (
-            boite in resolu.parents
-            and stat.S_ISREG(etat.st_mode)
-            and etat.st_nlink == 1
-        )
+            return None
+        etat = os.lstat(chemin)
     except OSError, ValueError:
         # ValueError : octet nul dans le chemin, leve par lstat et realpath (mesure le
         # 2026-11-08, Python 3.14).
+        return None
+    # Un second lien dur ferait lire sous la boite un fichier d'ailleurs.
+    if not stat.S_ISREG(etat.st_mode) or etat.st_nlink != 1:
+        return None
+    return etat
+
+
+def _conforme(etat: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(etat.st_mode)
+        and etat.st_nlink == 1
+        and etat.st_size <= TAILLE_MAX_DOCUMENT
+    )
+
+
+def _empreinte_conforme(chemin: Path, etat: os.stat_result) -> bool:
+    """Vrai si le contenu de `chemin` a l'empreinte que porte son nom.
+
+    `etat` : celui que `_sous_boite` a rendu. Le descripteur est ouvert sans suivre
+    de lien et doit designer le meme fichier (dev, ino) : un echange entre `lstat` et
+    `open` est refuse. N'attrape que `OSError` et `ValueError` : l'echeance du crochet
+    (`_Echeance`, une `BaseException`) traverse et donne son refus.
+    """
+    if etat.st_size > TAILLE_MAX_DOCUMENT:
         return False
+    try:
+        descripteur = os.open(
+            chemin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except OSError, ValueError:
+        return False
+    try:
+        ouvert = os.fstat(descripteur)
+        if not _conforme(ouvert) or (ouvert.st_dev, ouvert.st_ino) != (
+            etat.st_dev,
+            etat.st_ino,
+        ):
+            return False
+        empreinte = empreinte_descripteur(descripteur, TAILLE_MAX_DOCUMENT)
+    except OSError, ValueError:
+        return False
+    finally:
+        os.close(descripteur)
+    return empreinte == chemin.name[:LONGUEUR_EMPREINTE]
 
 
 def decider(
@@ -213,7 +264,8 @@ def decider(
     boite: Path,
 ) -> Decision:
     """Verdict de `operation` demandee par `appelant`. Pure, sauf la lecture des
-    metadonnees de fichiers pour `LireDocument`.
+    metadonnees et du contenu (hache, au plus `TAILLE_MAX_DOCUMENT` octets) du
+    fichier de `LireDocument`.
 
     Ne leve que `TypeError`, sur un argument hors des types attendus. Les
     definitions ne sont pas reverifiees ici (`verifier_definitions` est a l'appelant) ;
@@ -243,8 +295,11 @@ def decider(
         case LireDocument(chemin=chemin):
             if Droit.LIRE_DOCUMENTS not in agent.droits:
                 return refus(classe, Motif.DROIT_ABSENT)
-            if not _sous_boite(chemin, boite):
+            etat = _sous_boite(chemin, boite)
+            if etat is None:
                 return refus(classe, Motif.HORS_BOITE)
+            if not _empreinte_conforme(chemin, etat):
+                return refus(classe, Motif.DOCUMENT_INVALIDE)
             return Decision(Verdict.PERMIS, classe)
         case Action():
             if classe is ClasseAction.PAIEMENT:

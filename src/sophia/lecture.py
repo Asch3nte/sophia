@@ -1,16 +1,17 @@
-"""Lecture bornee d'un fichier regulier, partagee par le lanceur et les definitions."""
+"""Lecture bornee d'un fichier regulier, partagee par le lanceur, les definitions et
+le depot."""
 
 import os
 import stat
 from pathlib import Path
 
 
-def lire_regulier(fichier: Path, maximum: int) -> str:
-    """Contenu de `fichier`, regulier et d'au plus `maximum` octets.
+def lire_octets_regulier(fichier: Path, maximum: int) -> bytes:
+    """Octets de `fichier`, regulier et d'au plus `maximum` octets.
 
-    Leve `OSError`, `ValueError` (decodage compris) ou `MemoryError`. Un lien vers un
-    fichier regulier passe. `O_NONBLOCK` : sans lui, ouvrir un FIFO sans ecrivain
-    bloque (mesure le 2026-11-07).
+    Leve `OSError`, `ValueError` ou `MemoryError`. Un lien vers un fichier regulier
+    passe. `O_NONBLOCK` : sans lui, ouvrir un FIFO sans ecrivain bloque (mesure le
+    2026-11-07).
     """
     descripteur = os.open(fichier, os.O_RDONLY | os.O_NONBLOCK)
     try:
@@ -22,4 +23,9 @@ def lire_regulier(fichier: Path, maximum: int) -> str:
         os.close(descripteur)
     if len(contenu) > maximum:
         raise ValueError(f"fichier trop grand : {fichier}")
-    return contenu.decode("utf-8")
+    return contenu
+
+
+def lire_regulier(fichier: Path, maximum: int) -> str:
+    """`lire_octets_regulier` decode en UTF-8. Leve aussi sur un decodage en echec."""
+    return lire_octets_regulier(fichier, maximum).decode("utf-8")

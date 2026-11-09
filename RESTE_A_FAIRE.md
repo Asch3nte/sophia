@@ -14,16 +14,21 @@
 - **V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots. Prealable a
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
-    ouverts dans « A faire ». Restent V0-2b et V0-2c.
-  - **V0-2b Branchement du Lecteur** (a faire) : `valider_sortie` et le Lecteur ;
-    noms de fichiers de `boite_entree` (empreinte, refus des liens), sans quoi
-    constat C1 ; fenetre TOCTOU de `boite_entree` entre la decision du crochet et
-    l'ouverture par le moteur ; PostToolUse ne bloque pas, donc le filtrage de la
-    sortie du Lecteur ne peut pas reposer sur lui seul ; canal residuel `ref_*`
-    et BBAN, a fermer en resolvant contre le magasin local ; borne de `Read` par
-    document ; risque accepte des pieces jointes et du texte colle qui atteignent
-    Sophia directement (cadrage §4). Les libelles bancaires et les invitations
-    d'agenda passent par le Lecteur.
+    ouverts dans « A faire ». V0-2b1 livre sur sa branche (non fusionne) ; restent V0-2b2 et V0-2c.
+  - **V0-2b1 Boite d'entree** — LIVRE SUR LA BRANCHE `v0-2b1-boite-entree`,
+    NON FUSIONNE (ni commite au 2026-11-09 ; a archiver une fois fusionne).
+    Valide sur la branche (passes adverses 1 a 3, budget epuise, cloture decidee
+    par la personne). Contenu : noms par empreinte sha256 (`.pdf .png .jpg
+    .txt`, type deduit du contenu), refus des liens et sous-repertoires,
+    reverification de l'empreinte au crochet, 10 Mio, commande
+    `sophia-deposer` (`src/sophia/depot.py`, `document.py`), residu TOCTOU
+    inscrit `docs/EXPLOITATION.md` §1. Restes nes du lot : « A faire ».
+  - **V0-2b2 Branchement du Lecteur** (a faire) : `valider_sortie` et le Lecteur ;
+    PostToolUse ne bloque pas, donc le filtrage de la sortie du Lecteur ne peut
+    pas reposer sur lui seul ; canal residuel `ref_*` et BBAN, a fermer en
+    resolvant contre le magasin local ; risque accepte des pieces jointes et du
+    texte colle qui atteignent Sophia directement (cadrage §4). Les libelles
+    bancaires et les invitations d'agenda passent par le Lecteur.
   - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
     (jeton de longue duree pour abonnement ; existence verifiee dans
     `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
@@ -86,6 +91,26 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   crochet (§3.7) ; dette de test : le banc root `+a` reel
   (`test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque`) saute
   sans root, a executer sur la VM.
+- **Restriction du Lecteur au seul document traite** (V0-2b1, cadrage §4) :
+  demande un etat Agent->Read que le crochet ne porte pas aujourd'hui.
+- **Retention de la boite d'entree** : aucune, rien ne la vide
+  (`docs/EXPLOITATION.md` §4 y renvoie). Politique a decider.
+- **Parametre `pages` de `Read` pour les PDF > 10 pages** : refuses aujourd'hui
+  (decision de la personne, 2026-11-09) ; ouverture a decider.
+- **Mesures VM du depot** (V0-2b1, `docs/EXPLOITATION.md` §5, ligne « depot »,
+  a ajouter aux M7-M11) : `O_TMPFILE` sur le FS de `/srv/sophia/run` (sinon
+  `sophia-deposer` refuse, `EOPNOTSUPP`) ; duree du hachage de 10 Mio sous
+  l'echeance de 2 s du crochet (~8 ms en memoire sur le poste seulement).
+- **A valider par la personne (V0-2b1)** : ajouter `src/sophia/depot.py` et
+  `src/sophia/document.py` aux `zones_de_risque` du manifeste (signal
+  entree-tierce ; C1 de la passe 1 trouve hors zone). Non fait.
+- **A confirmer par la personne (V0-2b1)**, defauts retenus par l'orchestrateur :
+  nom d'origine du document non conserve ; reverification de l'empreinte au
+  crochet.
+- **Residus non corriges de `sophia-deposer`** (C3, passe 3 close sans 4e passe) :
+  SIGINT deja recu a l'instant du masque dans `point_d_entree` (fenetre de
+  quelques octets de bytecode, banc deterministe impossible) ; nom ecrit sur un
+  fd 1 rouvert par un `open` (aucun tel descripteur aujourd'hui).
 - **Mesures M7 a M11 sur la VM** (+ effet de `claude --version` sur le config
   dir et sa duree, `O_RDWR|O_APPEND` sous `chattr +a`, lecture des reglages
   geres) : liste dans `docs/EXPLOITATION.md` §5, resultats a porter dans
@@ -147,8 +172,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 ### Autres
 
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ;
-  les bancs de V0-2a ne sont pas verifies par mutation, hors deux retraits manuels
-  de correctif par T6). Les `zones_de_risque` sont
+  les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
+  manuels de correctif par T6 et par le testeur de V0-2b1). Les `zones_de_risque` sont
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08), non
   fusionnees.
 

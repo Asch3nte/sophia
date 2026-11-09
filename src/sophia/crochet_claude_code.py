@@ -164,6 +164,12 @@ def _operation(outil: str, entree: Mapping[str, object]) -> Operation | None:
         if (
             not entree.keys() <= CLES_LIRE
             or type(chemin) is not str
+            # `Path` retire `//` interne, `/.` et la barre finale, mais conserve
+            # `//` en tete (mesure Python 3.14.7, passe adverse 1 de V0-2b1) : la
+            # politique, qui compare le chemin a son `realpath`, ne verrait plus
+            # les premiers ; `//` en tete est refuse par cette comparaison. Le `file_path` recu doit donc etre deja normal
+            # (contrat V0-2b1 C1 : `realpath(file_path) == file_path`).
+            or str(Path(chemin)) != chemin
             or not _entier_positif(entree, "offset", 0)
             or not _entier_positif(entree, "limit", 1)
         ):
