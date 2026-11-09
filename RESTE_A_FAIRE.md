@@ -3,7 +3,7 @@
 > Mis a jour le 2026-11-09
 >
 > Etat present : V0-2b2b SL1 fusionne ; SL2a (profils rendus) en cours sur
-> `v0-2b2b-sl2a`, non commite, non fusionne ; SL2b a faire.
+> `v0-2b2b-sl2a`, PR #5 ouverte (dbd62dd), non fusionnee ; SL2b a faire.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -18,7 +18,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a en cours sur `v0-2b2b-sl2a` (non commite, non fusionne), SL2b a faire ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a en cours sur `v0-2b2b-sl2a` (PR #5 ouverte, dbd62dd, non fusionnee), SL2b a faire ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
@@ -43,11 +43,11 @@
       - **observation outillage** : `delta == complet (3069)` sur ce lot, le delta
         s'escalade en complet ; verifier `tests.unites` du manifeste (fichier non
         rattache ?) ; `atelier-tests.py delta -- crochet` prend le filtre pour un
-        chemin.
+        chemin. De nouveau le cas sur SL2a : delta = complet = 3161.
     - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
-      - **SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, **non commite,
+      - **SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, **PR #5 ouverte (dbd62dd),
         non fusionne**. Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
         ferme `PRINCIPAUX` (`rendu_claude_code.agents_du_profil`, `rendre_profil`) ;
         profil sophia sans `lecteur.md`, `Read` et `StructuredOutput` refuses ; profil
