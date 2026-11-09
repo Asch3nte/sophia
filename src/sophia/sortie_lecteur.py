@@ -37,7 +37,7 @@ class CodeRejet(StrEnum):
 
 
 class SortieRejetee(ValueError):
-    """Sortie refusee. `code` et `chemin` ne contiennent que du vocabulaire du schema."""
+    """Sortie refusee. `code` et `chemin` ne tiennent que du vocabulaire du schema."""
 
     def __init__(self, code: CodeRejet, chemin: str) -> None:
         super().__init__(f"sortie rejetee : {code} ({chemin})")
@@ -256,8 +256,12 @@ def _nombre_interdit(_: str) -> NoReturn:
     raise _JsonRefuse(CodeRejet.NOMBRE_INTERDIT)
 
 
-def _decoder(brut: str | bytes) -> object:
-    """Decode le JSON strict.
+def decoder_strict(brut: str | bytes, maximum: int) -> object:
+    """Decode le JSON strict d'au plus `maximum` caracteres ou octets.
+
+    Cle dupliquee, flottant, NaN et Infinity refuses ; octets decodes en UTF-8
+    seulement. Leve `SortieRejetee` au chemin `$`. Partage avec le crochet et le
+    journal : la meme discipline vaut pour toute entree tierce.
 
     Chaque `raise` est hors de son `except` : leve dedans, le rejet garderait dans
     `__context__` une exception qui porte l'entree (`JSONDecodeError.doc`,
@@ -266,7 +270,7 @@ def _decoder(brut: str | bytes) -> object:
     """
     if type(brut) not in (str, bytes):
         raise SortieRejetee(CodeRejet.ENTREE, "$")
-    if len(brut) > TAILLE_MAX:
+    if len(brut) > maximum:
         raise SortieRejetee(CodeRejet.TAILLE, "$")
     code = None
     donnees = None
@@ -391,7 +395,7 @@ def _rebatir(objet: Objet, valeur: Mapping[str, object]) -> dict[str, object]:
 def valider_sortie(
     brut: str | bytes, *, emetteurs: Collection[str] = frozenset()
 ) -> dict[str, object]:
-    """Rend l'objet valide, rebati par le schema, ou leve `SortieRejetee`. Fonction pure.
+    """Rend l'objet valide, rebati par le schema, ou leve `SortieRejetee`. Pure.
 
     `emetteurs` est le referentiel local des identifiants : vide, tout identifiant
     non null est refuse. Une chaine ou des octets sont rejetes (`ENTREE`) : `in` y
@@ -400,7 +404,7 @@ def valider_sortie(
     """
     if isinstance(emetteurs, (str, bytes)):
         raise SortieRejetee(CodeRejet.ENTREE, "$")
-    donnees = _decoder(brut)
+    donnees = decoder_strict(brut, TAILLE_MAX)
     _valider_objet(SCHEMA_LECTEUR, donnees, "$", emetteurs)
     _verifier_coherence(donnees)
     return _rebatir(SCHEMA_LECTEUR, donnees)

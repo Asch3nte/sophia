@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-08
+> Mis a jour le 2026-11-09
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -11,6 +11,32 @@
 
 ## En cours
 
+- **V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots. Prealable a
+  tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
+  - **V0-2a Noyau des garde-fous** : code ecrit, portes vertes, **ni commite ni
+    fusionne** (branche `v0-2a-garde-fous`). Politique de refus par defaut
+    (`politique.py`), validation humaine a canal absent (`validation.py`),
+    journal chaine en ajout seul (`journal.py`), crochet en echec ferme
+    (`crochet_claude_code.py`), hooks rendus (`rendre_hooks`), reglages geres
+    (`rendre_settings_managed`, rendu seul), lanceur (`--journal`,
+    `exiger_journal_protege`, version moteur >= 2.1.295), `zones_de_risque` de
+    `.claude/project.json`. Reste : commit, fusion.
+  - **V0-2b Branchement du Lecteur** (a faire) : `valider_sortie` et le Lecteur ;
+    noms de fichiers de `boite_entree` (empreinte, refus des liens), sans quoi
+    constat C1 ; fenetre TOCTOU de `boite_entree` entre la decision du crochet et
+    l'ouverture par le moteur ; PostToolUse ne bloque pas, donc le filtrage de la
+    sortie du Lecteur ne peut pas reposer sur lui seul ; canal residuel `ref_*`
+    et BBAN, a fermer en resolvant contre le magasin local ; borne de `Read` par
+    document ; risque accepte des pieces jointes et du texte colle qui atteignent
+    Sophia directement (cadrage §4). Les libelles bancaires et les invitations
+    d'agenda passent par le Lecteur.
+  - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
+    (jeton de longue duree pour abonnement ; existence verifiee dans
+    `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
+    un fichier 0600 du config dir et le transmettra (il retire aujourd'hui
+    `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche) ; alertes par hook `StopFailure`
+    sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
+    Pas de script qui rejoue la connexion interactive.
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-08, VM prete,
   code pas deploye. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
@@ -49,27 +75,33 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2 est le suivant, aucun lot n'est commence. Restes de V0-1 : voir « En cours ».
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2 est en cours (voir « En cours »), avec les restes de V0-1.
 
-- **V0-2 Garde-fous et journal** : hooks qui refusent par defaut, validation
-  humaine avec refus sans reponse, journal en ajout seul, tests d'injection de
-  base. Logique dans `src/sophia/`, enveloppes de hooks minces, pour rester
-  independant du moteur. Prealable a tout outil. Renseigne les premieres
-  `zones_de_risque`. Les libelles bancaires et les invitations d'agenda passent
-  par le Lecteur.
-  Reste de V0-1 a brancher ici : `valider_sortie` et le Lecteur ; noms de
-  fichiers de `boite_entree` (empreinte, refus des liens), sans quoi constat C1 ;
-  canal residuel `ref_*` et BBAN, a fermer en resolvant contre le magasin local ;
-  borne de `Read` par document ; risque accepte des pieces jointes et du texte
-  colle qui atteignent Sophia directement (cadrage §4) ; alerte de quota par hook
-  `StopFailure` sur `rate_limit` ; fenetre `dir_fd` du lanceur.
-- **V0-2, connexion qui expire au bout de quelques jours** : voie retenue,
-  `claude setup-token` (jeton de longue duree pour abonnement ; existence
-  verifiee dans `claude --help` 2.1.319, duree non verifiee). Le lanceur lira le
-  jeton dans un fichier 0600 du config dir et le transmettra (il retire
-  aujourd'hui `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche), avec une alerte par
-  hook `StopFailure` sur `authentication_failed`. Pas de script qui rejoue la
-  connexion interactive.
+- **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
+  forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
+  la frontiere du 2026-11-09 exclut le code arbitraire sous le compte `sophia`
+  (journal substituable, FUSE, ptrace ; `docs/EXPLOITATION.md` §1).
+- **Gestes root du deploiement** (personne, a valider puis executer sur la VM) :
+  paquet sous `/opt`, reglages geres `/etc/claude-code/managed-settings.json`,
+  `/srv/sophia/journal` + `journal.jsonl` pre-cree avec `chattr +a`, retrait de
+  FUSE au compte `sophia`, `kernel.yama.ptrace_scope >= 1`, confiance du dossier.
+  Commandes : `docs/EXPLOITATION.md` §3. Depend de la fusion de V0-2a.
+- **Mesures M7 a M11 sur la VM** (+ effet de `claude --version` sur le config
+  dir et sa duree, `O_RDWR|O_APPEND` sous `chattr +a`, lecture des reglages
+  geres) : liste dans `docs/EXPLOITATION.md` §5, resultats a porter dans
+  `docs/DOMAINE.md`.
+- **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
+  nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
+  refusee (`CanalAbsent`).
+- **Confiance du dossier et plugins du config dir** (non decides) : le lanceur
+  doit-il verifier `hasTrustDialogAccepted` (sans ecrire) et refuser sinon, et
+  qui l'accepte la premiere fois ; refus des plugins du config dir (attend M2).
+- **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
+  `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
+  precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
+- **Mise a jour automatique du moteur** (a decider) : le moteur est installe sous
+  le compte `sophia`, le lanceur ne la maitrise pas ; les cles lues dans 2.1.319
+  sont a revoir a chaque version.
 - **V0-3 Memoire par resumes** : resumes de conversations avec les reponses de
   Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
   verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
@@ -114,10 +146,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- Atelier : construire une porte de mutation et renseigner `zones_de_risque` de
-  `.claude/project.json` avec `src/sophia/sortie_lecteur.py`, `agents.py`,
-  `rendu_claude_code.py`, `lanceur.py`, `lecture.py` : sans elles le triage ne
-  voit pas le validateur (faux negatif constate sur V0-1). Manifeste non modifie.
+- Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ;
+  les bancs de V0-2a ne sont pas verifies par mutation, hors deux retraits manuels
+  de correctif par T6). Les `zones_de_risque` sont
+  portees par V0-2a (neuf modules, validees par la personne le 2026-11-08), non
+  fusionnees.
 
 ## Bloque
 

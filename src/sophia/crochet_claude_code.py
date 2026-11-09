@@ -1,0 +1,526 @@
+"""Crochet de Claude Code : traduit un evenement de hook pour la politique, ferme.
+
+Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks`,
+en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
+<rep>`. Sauf mention « lu » ou « mesure », ce qui est dit ici du protocole vient de
+l'avis expert du registre V0-2a §1 (documentation lue, rien execute) : non verifie
+ici, a confirmer par les mesures M7 a M11.
+
+Protocole retenu : code 2 bloque l'appel et montre stderr au modele ; code 0 sans
+sortie ne decide rien, les regles du moteur s'appliquent ensuite. Le crochet ne
+rend donc jamais `allow` : il ne peut que restreindre. Ce qu'il ecrit sur stderr est
+fixe, `sophia: refus <motif>`, sans rien de l'entree : stderr revient au modele.
+
+Frontiere : ces garde-fous protegent contre le modele et contre les tiers ; ils ne
+protegent pas contre du code arbitraire execute sous le compte de Sophia
+(substitution, FUSE, ptrace). Le durcissement de deploiement et un ecrivain separe
+sont hors de ce module.
+"""
+
+import os
+import re
+import signal
+import sys
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import FrameType
+from typing import TextIO
+
+from sophia.agents import (
+    AGENT_PRINCIPAL,
+    NOM_AGENT,
+    DefinitionAgent,
+    charger_agents,
+    verifier_definitions,
+)
+from sophia.journal import (
+    ABSENT,
+    APPELANT_PRINCIPAL,
+    IDENTIFIANT,
+    OUTIL,
+    SESSION,
+    Constat,
+    Entree,
+    Evenement,
+    JournalIndisponible,
+    LireAttributs,
+    MotifInterne,
+    SansObjet,
+    borner,
+    ecrire,
+    empreinte,
+    lire_attributs_fd,
+)
+from sophia.lanceur import BOITE_ENTREE
+from sophia.politique import (
+    Appelant,
+    ClasseAction,
+    Decision,
+    Deleguer,
+    Inconnue,
+    LireDocument,
+    Motif,
+    Operation,
+    Verdict,
+    decider,
+    refus,
+)
+from sophia.sortie_lecteur import SortieRejetee, decoder_strict
+from sophia.validation import CanalAbsent, valider
+
+AVANT_OUTIL = "PreToolUse"
+DEMANDE_PERMISSION = "PermissionRequest"
+APRES_OUTIL = "PostToolUse"
+ECHEC_OUTIL = "PostToolUseFailure"
+CHANGEMENT_CONFIG = "ConfigChange"
+EVENEMENTS: Mapping[str, Evenement] = {
+    AVANT_OUTIL: Evenement.AVANT_OUTIL,
+    DEMANDE_PERMISSION: Evenement.DEMANDE_PERMISSION,
+    APRES_OUTIL: Evenement.APRES_OUTIL,
+    ECHEC_OUTIL: Evenement.ECHEC_OUTIL,
+    CHANGEMENT_CONFIG: Evenement.CHANGEMENT_CONFIG,
+}
+
+TAILLE_MAX_ENTREE = 2**20
+# Sous le timeout rendu (10 s) : le refus vient d'ici avant que le moteur abandonne.
+ECHEANCE_S = 2.0
+# Sans effet tant que le canal est absent ; borne basse de `valider`.
+DELAI_VALIDATION_S = 1.0
+
+# `permission_mode` connus (avis expert V0-2a §1, non verifie) ; un autre s'empreinte.
+MODES = frozenset(
+    {"default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"}
+)
+# Cles admises dans `tool_input` : un ensemble ferme, une cle de plus est refusee.
+# Agent : avis expert §5, a confirmer par M11. Read : schema documente, non verifie.
+CLES_LIRE = frozenset({"file_path", "offset", "limit"})
+CLES_DELEGUER = frozenset({"description", "prompt", "subagent_type"})
+
+REFUS = "sophia: refus"
+# PermissionRequest n'honore pas le code 2 : le refus passe par la decision JSON.
+REFUS_PERMISSION = (
+    '{"hookSpecificOutput":{"hookEventName":"PermissionRequest",'
+    '"decision":{"behavior":"deny","message":"sophia: refus"}}}'
+)
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: int
+    stdout: str
+    stderr: str
+
+
+PERMIS = Issue(0, "", "")
+
+
+def _refus(motif: Motif | MotifInterne | None) -> Issue:
+    return Issue(2, "", REFUS if motif is None else f"{REFUS} {motif.value}")
+
+
+def _issue_en_echec(evenement: str, motif: Motif | None = None) -> Issue:
+    """Ce que rend un echec interne : le refus propre a l'evenement."""
+    if evenement == DEMANDE_PERMISSION:
+        return Issue(0, REFUS_PERMISSION, "")
+    if evenement in (APRES_OUTIL, ECHEC_OUTIL):
+        return PERMIS
+    return _refus(motif)
+
+
+def _appelant(donnees: Mapping[str, object]) -> Appelant:
+    """Le fil principal n'a pas d'`agent_id` ; un sous-agent a les deux champs.
+
+    Que le fil principal porte `agent_type` « sophia » sous le reglage `agent` est
+    suppose (avis expert §1, M7) : sinon tout appel du principal est refuse.
+    """
+    agent_type = donnees.get("agent_type")
+    if type(agent_type) is not str:
+        return Appelant(None, False)
+    if "agent_id" not in donnees:
+        if agent_type == AGENT_PRINCIPAL:
+            return Appelant(agent_type, True)
+        return Appelant(None, False)
+    agent_id = donnees["agent_id"]
+    if type(agent_id) is not str or not agent_id:
+        return Appelant(None, False)
+    return Appelant(agent_type, False)
+
+
+def _entier_positif(entree: Mapping[str, object], cle: str, minimum: int) -> bool:
+    valeur = entree.get(cle, minimum)
+    return type(valeur) is int and valeur >= minimum
+
+
+def _operation(outil: str, entree: Mapping[str, object]) -> Operation | None:
+    """L'operation que demande `outil`, `None` si son entree est invalide.
+
+    Seuls Read et Agent ont une traduction ; tout autre nom, a la casse ou au blanc
+    pres, est une operation inconnue.
+    """
+    if outil == "Read":
+        chemin = entree.get("file_path")
+        if (
+            not entree.keys() <= CLES_LIRE
+            or type(chemin) is not str
+            or not _entier_positif(entree, "offset", 0)
+            or not _entier_positif(entree, "limit", 1)
+        ):
+            return None
+        return LireDocument(Path(chemin))
+    if outil == "Agent":
+        if (
+            not entree.keys() <= CLES_DELEGUER
+            or not all(type(valeur) is str for valeur in entree.values())
+            or "subagent_type" not in entree
+        ):
+            return None
+        return Deleguer(entree["subagent_type"])
+    return Inconnue(empreinte(outil))
+
+
+def _nom_journal(appelant: Appelant) -> str:
+    if appelant.principal:
+        return APPELANT_PRINCIPAL
+    return borner(appelant.nom, NOM_AGENT) if appelant.nom is not None else ABSENT
+
+
+def _champ(donnees: Mapping[str, object], cle: str, grammaire: re.Pattern[str]) -> str:
+    return borner(donnees[cle], grammaire) if cle in donnees else ABSENT
+
+
+def _mode(donnees: Mapping[str, object]) -> str:
+    if "permission_mode" not in donnees:
+        return ABSENT
+    mode = donnees["permission_mode"]
+    return mode if mode in MODES else f"h:{empreinte(mode)}"
+
+
+# Verdict, classe et motif d'une ligne : une `Decision`, un constat ou un refus fixe.
+Consigne = tuple[
+    Verdict | Constat, ClasseAction | SansObjet, Motif | MotifInterne | None
+]
+CONSTAT: Consigne = (Constat.CONSTATE, SansObjet.SANS_OBJET, None)
+REFUS_FIXE: Consigne = (Verdict.REFUSE, SansObjet.SANS_OBJET, MotifInterne.REGLE_FIXE)
+
+
+def _consigne(decision: Decision) -> Consigne:
+    return decision.verdict, decision.classe, decision.motif
+
+
+def _entree_journal(
+    evenement: Evenement,
+    donnees: Mapping[str, object],
+    appelant: Appelant,
+    consigne: Consigne,
+) -> Entree:
+    outil_brut = donnees.get("tool_input", ABSENT)
+    verdict, classe, motif = consigne
+    return Entree(
+        evenement=evenement,
+        session=_champ(donnees, "session_id", SESSION),
+        appelant=_nom_journal(appelant),
+        outil=_champ(donnees, "tool_name", OUTIL),
+        classe=classe,
+        verdict=verdict,
+        motif=motif,
+        mode=_mode(donnees),
+        empreinte_entree=ABSENT if outil_brut is ABSENT else empreinte(outil_brut),
+        tool_use_id=_champ(donnees, "tool_use_id", IDENTIFIANT),
+    )
+
+
+def _journaliser(journal: Path, entree: Entree, lire_attributs: LireAttributs) -> bool:
+    try:
+        ecrire(journal, entree, lire_attributs=lire_attributs)
+    except JournalIndisponible:
+        return False
+    return True
+
+
+def _journaliser_erreur(
+    journal: Path, evenement: str, lire_attributs: LireAttributs
+) -> None:
+    """Au mieux, la ligne qui dit qu'une ligne manque : enumerations fixes, rien recu.
+
+    Aucun champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
+    peut pas faire echouer celle-ci.
+    """
+    if evenement not in EVENEMENTS:
+        return
+    if evenement in (APRES_OUTIL, ECHEC_OUTIL):
+        verdict, classe = Constat.CONSTATE, SansObjet.SANS_OBJET
+    else:
+        verdict, classe = Verdict.REFUSE, ClasseAction.INCONNUE
+    try:
+        ecrire(
+            journal,
+            Entree(
+                evenement=EVENEMENTS[evenement],
+                session=ABSENT,
+                appelant=ABSENT,
+                outil=ABSENT,
+                classe=classe,
+                verdict=verdict,
+                motif=MotifInterne.ERREUR_INTERNE,
+                mode=ABSENT,
+                empreinte_entree=ABSENT,
+                tool_use_id=ABSENT,
+            ),
+            lire_attributs=lire_attributs,
+        )
+    except Exception:  # noqa: BLE001, S110 - au mieux : l'issue est deja fixee.
+        pass
+
+
+def _decider(
+    donnees: Mapping[str, object],
+    *,
+    execution: Path,
+    agents: tuple[DefinitionAgent, ...],
+) -> tuple[Appelant, Decision]:
+    appelant = _appelant(donnees)
+    outil = donnees.get("tool_name")
+    entree = donnees.get("tool_input")
+    if type(outil) is not str or not outil or type(entree) is not dict:
+        return appelant, refus(ClasseAction.INCONNUE, Motif.ENTREE_INVALIDE)
+    operation = _operation(outil, entree)
+    if operation is None:
+        return appelant, refus(ClasseAction.INCONNUE, Motif.ENTREE_INVALIDE)
+    decision = decider(
+        appelant, operation, agents=agents, boite=execution / BOITE_ENTREE
+    )
+    if decision.verdict is Verdict.A_VALIDER:
+        identifiant = donnees.get("tool_use_id")
+        decision = valider(
+            identifiant if type(identifiant) is str else "",
+            decision.classe,
+            CanalAbsent(),
+            delai_s=DELAI_VALIDATION_S,
+            horloge=time.monotonic,
+        )
+    return appelant, decision
+
+
+def traiter(
+    evenement: str,
+    entree: bytes,
+    *,
+    execution: Path,
+    journal: Path,
+    agents: Iterable[DefinitionAgent] | None = None,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+) -> Issue:
+    """L'issue de l'evenement `evenement` recu sur `entree`. Ne leve jamais.
+
+    PreToolUse : permis seulement si la politique permet et que le journal a pris la
+    decision, en ajout seul (`journal.ecrire`, `lire_attributs` : la lecture reelle,
+    remplacable pour les bancs) ; tout autre cas est un refus, journalise au mieux.
+    Un permis que le journal n'a pas pris est suivi, au mieux, d'un refus du meme
+    appel (`JOURNAL_INDISPONIBLE`, meme `tool_use_id`) : un `fsync` qui echoue laisse
+    la ligne `permis` ecrite. Une ligne `permis` dit que la politique a permis et que
+    la ligne s'est ecrite, pas que le moteur a execute l'appel : une echeance apres le
+    `write`, une sortie impossible ou un signal qui tue le crochet la laissent seule,
+    pour un appel que le code 2 (ou `onFailure`) bloque. Le journal peut donc compter
+    un permis de trop ; il ne compte pas de refus pour un appel que le crochet a
+    rendu permis. PermissionRequest :
+    refus constant, journalise au mieux. ConfigChange : refus, la configuration ne
+    change pas en cours de session. PostToolUse et PostToolUseFailure : constat
+    journalise au mieux, rien ne se decide (l'outil a deja tourne). Une erreur
+    interne donne le refus de l'evenement et, au mieux, une ligne `ERREUR_INTERNE`.
+    `execution` est le repertoire d'execution resolu.
+    """
+    try:
+        return _traiter(evenement, entree, execution, journal, agents, lire_attributs)
+    except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
+        _journaliser_erreur(journal, evenement, lire_attributs)
+        return _issue_en_echec(evenement)
+
+
+def _cle_de_controle(donnees: object) -> bool:
+    """Vrai si une cle, a n'importe quel niveau, porte un caractere de controle."""
+    pile = [donnees]
+    while pile:
+        courant = pile.pop()
+        if type(courant) is dict:
+            if any(not cle.isprintable() for cle in courant):
+                return True
+            pile.extend(courant.values())
+        elif type(courant) is list:
+            pile.extend(courant)
+    return False
+
+
+def _traiter(
+    evenement: str,
+    entree: bytes,
+    execution: Path,
+    journal: Path,
+    agents: Iterable[DefinitionAgent] | None,
+    lire_attributs: LireAttributs,
+) -> Issue:
+    if evenement not in EVENEMENTS:
+        return _refus(Motif.ENTREE_INVALIDE)
+    apres_coup = evenement in (APRES_OUTIL, ECHEC_OUTIL)
+    try:
+        donnees = decoder_strict(entree, TAILLE_MAX_ENTREE)
+    except SortieRejetee:
+        donnees = None
+    if (
+        type(donnees) is not dict
+        or donnees.get("hook_event_name") != evenement
+        or _cle_de_controle(donnees)
+    ):
+        # Rien de l'entree n'est retenu : elle n'est meme pas un evenement valide.
+        donnees = {}
+        appelant = Appelant(None, False)
+        if apres_coup:
+            consigne = (Constat.CONSTATE, SansObjet.SANS_OBJET, Motif.ENTREE_INVALIDE)
+        else:
+            consigne = _consigne(refus(ClasseAction.INCONNUE, Motif.ENTREE_INVALIDE))
+    elif evenement == AVANT_OUTIL:
+        # Charge ici seulement : seul PreToolUse decide d'apres les definitions.
+        agents = charger_agents() if agents is None else tuple(agents)
+        verifier_definitions(agents)
+        appelant, decision = _decider(donnees, execution=execution, agents=agents)
+        consigne = _consigne(decision)
+    else:
+        appelant = _appelant(donnees)
+        consigne = CONSTAT if apres_coup else REFUS_FIXE
+    consigne_prise = _journaliser(
+        journal,
+        _entree_journal(EVENEMENTS[evenement], donnees, appelant, consigne),
+        lire_attributs,
+    )
+    if evenement == DEMANDE_PERMISSION:
+        return Issue(0, REFUS_PERMISSION, "")
+    if apres_coup:
+        return PERMIS
+    verdict, classe, motif = consigne
+    if verdict is not Verdict.PERMIS:
+        return _refus(motif)
+    if not consigne_prise:
+        # `ecrire` a pu laisser la ligne `permis` entiere (`fsync` en echec, voir sa
+        # docstring) : le refus qui suit la corrige, au mieux, sous la meme echeance.
+        refus_journal = (Verdict.REFUSE, classe, Motif.JOURNAL_INDISPONIBLE)
+        _journaliser(
+            journal,
+            _entree_journal(EVENEMENTS[evenement], donnees, appelant, refus_journal),
+            lire_attributs,
+        )
+        return _refus(Motif.JOURNAL_INDISPONIBLE)
+    return PERMIS
+
+
+class _Echeance(BaseException):
+    """Levee par l'alarme : `BaseException`, pour traverser les `except Exception`."""
+
+
+def _alarme(numero: int, cadre: FrameType | None) -> None:
+    raise _Echeance
+
+
+def _arguments(argv: Sequence[str]) -> tuple[str, Path, Path] | None:
+    if len(argv) != 5 or argv[1] != "--execution" or argv[3] != "--journal":
+        return None
+    return argv[0], Path(argv[2]), Path(argv[4])
+
+
+def _sortir(issue: Issue) -> int:
+    sys.stdout.write(issue.stdout)
+    sys.stdout.flush()
+    if issue.stderr:
+        sys.stderr.write(issue.stderr + "\n")
+        sys.stderr.flush()
+    return issue.code
+
+
+def _flux_perdu(flux: TextIO | None) -> None:
+    """Detourne le descripteur de `flux` vers `os.devnull` : le flush final ne leve pas.
+
+    Sans cela, un tampon non vide sur un tube ferme fait dire a l'interpreteur
+    « Exception ignored » et sortir en 120 (mesure du banc K5 pour stdout, repro
+    /tmp/hostile1/stderr_ferme.py de la passe hostile 1 pour stderr, registre V0-2a).
+    `flux` vaut `None` si le descripteur etait ferme au lancement (rapport
+    silent-failure-hunter K9, registre V0-2a ; non mesure ici) : rien a detourner.
+    """
+    try:
+        sortie = flux.fileno()
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sortie)
+        finally:
+            if devnull != sortie:
+                os.close(devnull)
+    except Exception:  # noqa: BLE001, S110 - au mieux : le code de sortie est 2.
+        pass
+
+
+def _stdout_perdu() -> None:
+    """Detourne stdout et stderr : l'un ou l'autre peut avoir perdu son lecteur."""
+    _flux_perdu(sys.stdout)
+    _flux_perdu(sys.stderr)
+
+
+def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
+    """L'issue de `argv`, sous l'echeance de `ECHEANCE_S`. Leve ce que l'alarme leve."""
+    signal.signal(signal.SIGALRM, _alarme)
+    signal.setitimer(signal.ITIMER_REAL, ECHEANCE_S)
+    try:
+        arguments = _arguments(argv)
+        if arguments is None:
+            return _issue_en_echec(argv[0] if argv else "")
+        evenement, execution, journal = arguments
+        entree = sys.stdin.buffer.read(TAILLE_MAX_ENTREE + 1)
+        return traiter(
+            evenement,
+            entree,
+            execution=execution,
+            journal=journal,
+            lire_attributs=lire_attributs,
+        )
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+) -> int:
+    """Lit stdin, au plus `TAILLE_MAX_ENTREE` octets, et rend l'issue en `ECHEANCE_S`.
+
+    L'alarme interrompt une lecture de stdin jamais fermee (mesure le 2026-11-08) ;
+    pour un verrou de journal tenu, c'est la regle de la PEP 475 (un gestionnaire qui
+    leve interrompt l'appel systeme), non mesuree ici. Toute exception, `SystemExit`
+    et `KeyboardInterrupt` compris, donne le refus de l'evenement, sans trace : un
+    `SystemExit(0)` venu d'un module importe ne vaut pas permis, et son texte ne sort
+    pas. Si la sortie elle-meme echoue, le code est 2 et rien d'autre ne s'ecrit :
+    sur un tube sans lecteur (stdout ou stderr), les deux descripteurs sont detournes
+    vers `os.devnull`, pour que le flush final ne leve pas ; sur un descripteur 1 ou 2
+    ferme au lancement, le flux Python vaut `None` (non verifie ici) et il n'y a rien
+    a detourner. Le code rendu est donc celui de l'issue (0 : permis, constat ou refus
+    en JSON ; 2 : refus), ou 2. `lire_attributs` (lecture reelle de l'attribut
+    append-only du journal) n'a ni option ni variable d'environnement : seul un
+    appel en Python le remplace, pour les bancs.
+    SIGXFSZ est ignore par CPython au demarrage (mesure le 2026-11-08, Python
+    3.14) : un fichier trop grand fait echouer `write`, il ne tue pas.
+    """
+    argv = sys.argv[1:] if argv is None else list(argv)
+    evenement = argv[0] if argv else ""
+    try:
+        issue = _calculer(argv, lire_attributs)
+    except _Echeance:
+        issue = _issue_en_echec(evenement, Motif.ECHEANCE)
+    except BaseException:  # noqa: BLE001 - echec ferme : refus, sans trace.
+        issue = _issue_en_echec(evenement)
+    try:
+        return _sortir(issue)
+    except BaseException:  # noqa: BLE001 - sortie perdue : reste le code de refus.
+        _stdout_perdu()
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

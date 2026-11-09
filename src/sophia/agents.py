@@ -17,6 +17,8 @@ from sophia.sortie_lecteur import SCHEMA_LECTEUR, Objet
 
 # Un nom devient un chemin de fichier et entre dans `Agent(...)` au rendu.
 NOM_AGENT = re.compile(r"[a-z][a-z0-9-]{0,31}", re.ASCII)
+# L'agent du fil principal : celui que le moteur lance, et le seul qui delegue.
+AGENT_PRINCIPAL = "sophia"
 
 
 class Capacite(StrEnum):
@@ -39,7 +41,7 @@ class RegleDeDeuxViolee(ValueError):
 
 
 class DefinitionInvalide(ValueError):
-    """Definition inutilisable : ensemble incoherent, valeur irrendable, prompt illisible."""
+    """Definition inutilisable : ensemble incoherent, valeur ou prompt inutilisable."""
 
 
 @dataclass(frozen=True)
@@ -155,8 +157,8 @@ def _lire_prompt(nom: str) -> str:
 
     Un FIFO ou un lien vers /dev/zero a sa place est refuse, sans blocage ni lecture
     sans fin (`lire_regulier`). Le message garde le motif de refus de `lire_regulier`
-    (`ValueError` : taille, type), jamais le contenu du fichier. Chargement depuis un zip
-    non pris en charge : deploiement prevu en installation dans un venv.
+    (`ValueError` : taille, type), jamais le contenu du fichier. Chargement depuis un
+    zip non pris en charge : deploiement prevu en installation dans un venv.
     """
     try:
         return lire_regulier(PROMPTS / f"{nom}.md", TAILLE_MAX_PROMPT)

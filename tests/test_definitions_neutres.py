@@ -111,12 +111,60 @@ def test_le_rendu_connait_bien_les_noms_d_outils_sinon_la_garde_ne_garde_rien():
     )
 
 
-@pytest.mark.parametrize(
-    "module", [p for p in sorted(SRC.glob("*.py")) if p.name != "rendu_claude_code.py"]
-)
+# Decision de la personne (g) : tout module `*_claude_code.py` est un adaptateur et
+# peut nommer les outils ; aucun autre. La liste des neutres est ecrite a la main.
+ADAPTATEURS = sorted(SRC.glob("*_claude_code.py"))
+NEUTRES = [p for p in sorted(SRC.glob("*.py")) if p not in ADAPTATEURS]
+NEUTRES_DU_LOT = ["politique.py", "validation.py", "journal.py"]
+
+
+def test_les_adaptateurs_sont_exactement_le_rendu_et_le_crochet():
+    assert [p.name for p in ADAPTATEURS] == [
+        "crochet_claude_code.py",
+        "rendu_claude_code.py",
+    ]
+
+
+def test_le_crochet_connait_bien_les_noms_d_outils_sinon_l_exemption_est_vaine():
+    assert any(
+        nomme_un_outil(c) for c in constantes_chaine(SRC / "crochet_claude_code.py")
+    )
+
+
+@pytest.mark.parametrize("module", NEUTRES, ids=lambda p: p.name)
 def test_aucun_autre_module_ne_nomme_un_outil(module):
     fautifs = [c for c in constantes_chaine(module) if nomme_un_outil(c)]
     assert fautifs == []
+
+
+@pytest.mark.parametrize("nom", NEUTRES_DU_LOT)
+def test_les_modules_neutres_du_lot_sont_couverts_par_la_garde(nom):
+    assert SRC / nom in NEUTRES
+
+
+@pytest.mark.parametrize("nom", NEUTRES_DU_LOT)
+def test_politique_validation_journal_sans_outil_ni_mcp_ni_moteur(nom):
+    """Meme les commentaires et docstrings : ces modules ne savent pas quel moteur
+    les appelle."""
+    texte = (SRC / nom).read_text(encoding="utf-8")
+    assert MOTIF_OUTIL.search(texte) is None, nom
+    assert "mcp__" not in texte.lower(), nom
+    assert "claude" not in texte.lower(), nom
+
+
+@pytest.mark.parametrize("module", NEUTRES, ids=lambda p: p.name)
+def test_un_module_neutre_n_importe_aucun_adaptateur(module):
+    arbre = ast.parse(module.read_text(encoding="utf-8"))
+    for noeud in ast.walk(arbre):
+        noms = []
+        if isinstance(noeud, ast.ImportFrom):
+            noms = [noeud.module or ""]
+        elif isinstance(noeud, ast.Import):
+            noms = [a.name for a in noeud.names]
+        for nom in noms:
+            if module.name == "lanceur.py":  # le lanceur compose le rendu (V0-1)
+                continue
+            assert "_claude_code" not in nom, (module.name, nom)
 
 
 def test_les_definitions_neutres_n_importent_pas_le_rendu():

@@ -8,6 +8,8 @@ ne visent que des programmes ecrits par le banc, sous un PATH sans entree reelle
 
 import contextlib
 import errno
+import fcntl
+import json
 import os
 import pwd
 import re
@@ -16,28 +18,41 @@ import select
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
 import pytest
 
+from sophia import crochet_claude_code as cc
 from sophia import lanceur
 from sophia.agents import DefinitionInvalide, RegleDeDeuxViolee
+from sophia.journal import verifier_chaine
 from sophia.lanceur import (
+    FS_APPEND_FL,
+    FS_IOC_GETFLAGS,
+    VERSION_MOTEUR_MIN,
     LancementRefuse,
+    commande_crochet,
     construire_commande,
     construire_environnement,
     ecrire_profil,
     executer,
+    exiger_journal_protege,
+    lire_attributs_fs,
     main,
     prendre_verrou,
     preparer_lancement,
     verifier_config_dir,
+    verifier_journal,
     verifier_repertoire_execution,
+    verifier_version_moteur,
 )
-from sophia.rendu_claude_code import ProfilRendu, rendre_profil
+from sophia.rendu_claude_code import ProfilRendu
+from sophia.rendu_claude_code import rendre_profil as rendre_profil_pour
 
 MARQUEURS = [
     "CLAUDE.md",
@@ -49,7 +64,71 @@ MARQUEURS = [
 ]
 TOUS_MARQUEURS = set(MARQUEURS)
 BASE = {"PATH": "/usr/bin", "LANG": "C", "HOME": "/home/quelquun"}
-FAUX_MOTEUR = "#!/bin/sh\nexit 99\n"
+# Repond a --version (le lanceur l'interroge sous le verrou) puis, pour toute autre
+# invocation, sort en 99 : ce qui prouvait le banc reste identique.
+VERSION_VALIDE = "2.1.319 (Claude Code)"
+FAUX_MOTEUR = f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; exit 0; fi\nexit 99\n'
+
+
+def rendre_profil(
+    agents=None,
+    *,
+    execution=Path("/srv/sophia/run"),
+    journal=Path("/srv/sophia/journal"),
+):
+    """Le profil que rendrait le lanceur, avec les chemins donnes. Sans chemins, des
+    chemins fixes : suffit a un banc qui ne compare pas avec ce qui est ecrit."""
+    return rendre_profil_pour(
+        agents,
+        commande_crochet=commande_crochet(),
+        execution=execution,
+        journal=journal,
+    )
+
+
+# Le banc ne peut pas obtenir ce que le lanceur exige du poste reel : un journal en
+# ajout seul (chattr +a, root) dans un parent qui n'est pas au compte (tmp_path
+# appartient toujours au compte du banc). Les deux lecteurs s'injectent : la fausse
+# protection remplace ceux par defaut (attribut present, parent « a root ») et laisse
+# passer ceux qu'un banc donne. Les bancs des lecteurs reels sont dans « H1 » et « T6 ».
+PROTECTION_FACTICE = """
+from sophia import lanceur as _lanceur
+_protege = _lanceur.exiger_journal_protege
+_lanceur.exiger_journal_protege = lambda j, **k: _protege(
+    j,
+    lire_attributs=(
+        (lambda f: _lanceur.FS_APPEND_FL)
+        if k["lire_attributs"] is _lanceur.lire_attributs_fs
+        else k["lire_attributs"]
+    ),
+    parent_modifiable=(
+        (lambda p: False)
+        if k["parent_modifiable"] is _lanceur.modifiable_par_le_compte
+        else k["parent_modifiable"]
+    ),
+)
+"""
+
+
+def installer_protection_factice(monkeypatch):
+    reel_protege = lanceur.exiger_journal_protege
+
+    def protege(journal, **kw):
+        return reel_protege(
+            journal,
+            lire_attributs=(
+                (lambda fichier: lanceur.FS_APPEND_FL)
+                if kw["lire_attributs"] is lanceur.lire_attributs_fs
+                else kw["lire_attributs"]
+            ),
+            parent_modifiable=(
+                (lambda parent: False)
+                if kw["parent_modifiable"] is lanceur.modifiable_par_le_compte
+                else kw["parent_modifiable"]
+            ),
+        )
+
+    monkeypatch.setattr(lanceur, "exiger_journal_protege", protege)
 
 
 class Monde:
@@ -60,9 +139,13 @@ class Monde:
         self.srv = racine / "srv"
         self.execution = self.srv / "run"
         self.config = self.srv / "config"
+        self.journal = self.srv / "journal"
         self.verrous: list[tuple[int, os.stat_result]] = []
         for d in (self.home, self.depot, self.srv):
             d.mkdir(parents=True)
+        # Le repertoire du journal, tel que root le pose (0700, au compte) : le lanceur
+        # ne le cree plus (P5, registre V0-2a).
+        self.journal.mkdir(mode=0o700)
         # Seul moteur atteignable : PATH absolu, jamais herite de la machine.
         self.outils = racine / "outils"
         self.moteur = self.outils / "claude"
@@ -77,10 +160,15 @@ class Monde:
         lancement = preparer_lancement(
             args.pop("execution", self.execution),
             args.pop("config", self.config),
+            args.pop("journal", self.journal),
             **args,
         )
         self.verrous.append((lancement.verrou, os.fstat(lancement.verrou)))
         return lancement
+
+    def profil(self):
+        """Le profil tel que le lanceur l'ecrit pour ce monde."""
+        return rendre_profil(execution=self.execution, journal=self.journal)
 
     def preparer_puis_liberer(self, **kw):
         """Un lancement complet dont la session est aussitot finie."""
@@ -130,6 +218,7 @@ def monde(tmp_path, monkeypatch):
         return reel_lstat(chemin, *a, **kw)
 
     monkeypatch.setattr(os, "lstat", lstat)
+    installer_protection_factice(monkeypatch)
     m = Monde(racine)
     yield m
     m.fermer_verrous()
@@ -533,7 +622,7 @@ def test_la_commande_est_claude_en_absolu_sans_argument(monde):
 
 def test_le_lancement_ecrit_le_profil_complet_et_la_boite_d_entree(monde):
     lancement = monde.preparer()
-    profil = rendre_profil()
+    profil = monde.profil()
     for relatif, contenu in profil.fichiers_execution.items():
         assert (monde.execution / relatif).read_text(encoding="utf-8") == contenu
     assert (monde.execution / "boite_entree").is_dir()
@@ -558,7 +647,7 @@ def test_le_lancement_depose_aucun_fichier_hors_execution_et_config(monde):
     avant = monde.arbre(monde.depot, monde.home)
     monde.preparer()
     assert monde.arbre(monde.depot, monde.home) == avant
-    assert {p.name for p in monde.srv.iterdir()} == {"run", "config"}
+    assert {p.name for p in monde.srv.iterdir()} == {"run", "config", "journal"}
 
 
 def test_le_config_dir_cree_est_prive(monde):
@@ -724,6 +813,7 @@ def arguments(monde, **modif):
     base = {
         "--repertoire-execution": str(monde.execution),
         "--config-dir": str(monde.config),
+        "--journal": str(monde.journal),
     }
     base.update(modif)
     return [x for paire in base.items() for x in paire]
@@ -746,7 +836,13 @@ def test_main_prepare_puis_cede_a_claude(monde, faux_moteur, depot_et_home_facti
 
 def test_main_sans_option_obligatoire_sort_en_erreur_d_usage(monde, faux_moteur):
     for args in ([], ["--repertoire-execution", str(monde.execution)],
-                 ["--config-dir", str(monde.config)]):  # fmt: skip
+                 ["--config-dir", str(monde.config)],
+                 ["--journal", str(monde.journal)],
+                 ["--repertoire-execution", str(monde.execution),
+                  "--config-dir", str(monde.config)],
+                 ["--config-dir", str(monde.config), "--journal", str(monde.journal)],
+                 ["--repertoire-execution", str(monde.execution),
+                  "--journal", str(monde.journal)]):  # fmt: skip
         with pytest.raises(SystemExit) as info:
             main(args)
         assert info.value.code == 2
@@ -813,11 +909,14 @@ def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(faux_moteur, ca
                 str(interdit),
                 "--config-dir",
                 str(interdit.parent / "cfg_sophia_banc"),
+                "--journal",
+                str(interdit.parent / "jrn_sophia_banc"),
             ]
         )
         assert code == 1
         assert interdit.exists() == avant
         assert not (interdit.parent / "cfg_sophia_banc").exists()
+        assert not (interdit.parent / "jrn_sophia_banc").exists()
     assert faux_moteur["exec"] == []
 
 
@@ -1183,7 +1282,7 @@ def test_main_rend_1_si_le_home_est_introuvable(
 def test_main_rend_1_sur_une_erreur_de_rendu_sans_trace(
     monde, faux_moteur, depot_et_home_factices, monkeypatch, capsys, erreur
 ):
-    def panne(*a):
+    def panne(*a, **kw):
         raise erreur("profil impossible")
 
     monkeypatch.setattr(lanceur, "rendre_profil", panne)
@@ -1431,7 +1530,12 @@ def test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare(
         exiger_settings_entier(config, nouveau)
 
         monde.preparer_puis_liberer(execution=execution, config=config)
-        exiger_propre(monde, execution, config, nouveau)
+        exiger_propre(
+            monde,
+            execution,
+            config,
+            rendre_profil(execution=execution, journal=monde.journal),
+        )
 
 
 def test_aucun_temporaire_ne_reste_apres_succes(monde):
@@ -1454,7 +1558,7 @@ def test_aucun_temporaire_ne_reste_apres_succes(monde):
 def test_un_temporaire_laisse_par_une_interruption_est_nettoye(
     monde, residus, sans_claude
 ):
-    nouveau = rendre_profil()
+    nouveau = monde.profil()
     ecrire_profil(monde.execution, monde.config, profil_ancien())
     if sans_claude:
         shutil.rmtree(monde.execution / ".claude")
@@ -1515,7 +1619,7 @@ GROS = "x" * 8192
 
 
 def test_une_ecriture_tronquee_du_profil_laisse_l_ancien_entier_et_se_repare(monde):
-    ancien, nouveau = profil_ancien(), rendre_profil()
+    ancien, nouveau = profil_ancien(), monde.profil()
     ecrire_profil(monde.execution, monde.config, ancien)
     tronque = profil_de(
         {".claude/settings.json": "{}", ".claude/agents/gros.md": GROS},
@@ -1543,7 +1647,7 @@ def test_une_ecriture_tronquee_du_settings_conserve_l_ancien_intact(monde):
 
 
 def test_un_echec_d_ecriture_du_settings_se_repare_au_lancement_suivant(monde):
-    nouveau = rendre_profil()
+    nouveau = monde.profil()
     profil = profil_de({".claude/settings.json": "{}"}, GROS)
     assert ecrire_borne(monde.execution, monde.config, profil) == 7
     monde.preparer_puis_liberer()
@@ -1559,6 +1663,7 @@ VERROU = ".sophia-verrou"
 
 TENIR = """
 import sys
+import time
 from pathlib import Path
 from sophia.lanceur import LancementRefuse, prendre_verrou
 try:
@@ -1572,6 +1677,7 @@ sys.stdin.read()
 
 COURIR = """
 import sys
+import time
 from pathlib import Path
 from sophia.lanceur import LancementRefuse, prendre_verrou
 print("pret", flush=True)
@@ -1588,6 +1694,7 @@ sys.stdin.read()
 # PATH vide et chemin absolu : rien d'autre que ce programme ne peut etre execute.
 EXECUTER = """
 import sys
+import time
 from pathlib import Path
 from sophia.lanceur import Lancement, executer, prendre_verrou
 repertoire = Path(sys.argv[1])
@@ -2058,7 +2165,7 @@ def mode(chemin: Path) -> int:
 
 
 def preexistant(chemin: Path, droits: int) -> Path:
-    chemin.mkdir()
+    chemin.mkdir(exist_ok=True)  # le journal de `monde` existe deja (pose par root)
     chemin.chmod(droits)
     return chemin
 
@@ -2161,6 +2268,7 @@ DELAI_COURT = 5.0
 
 VERIFIER_CONFIG = """
 import sys
+import time
 from pathlib import Path
 from sophia.lanceur import LancementRefuse, verifier_config_dir
 config, execution, depot = map(Path, sys.argv[1:4])
@@ -2176,9 +2284,10 @@ else:
 MEMOIRE_BORNEE = """
 import resource
 import sys
+import time
 from pathlib import Path
 from sophia import lanceur
-execution, config, depot, home = sys.argv[1:5]
+execution, config, depot, home, journal = sys.argv[1:6]
 lanceur._depot = lambda: Path(depot)
 lanceur._home = lambda: Path(home)
 with open("/proc/self/statm") as statm:
@@ -2186,7 +2295,13 @@ with open("/proc/self/statm") as statm:
 limite = utilise + 8 * 2**20
 resource.setrlimit(resource.RLIMIT_AS, (limite, limite))
 sys.exit(
-    lanceur.main(["--repertoire-execution", execution, "--config-dir", config])
+    lanceur.main(
+        [
+            "--repertoire-execution", execution,
+            "--config-dir", config,
+            "--journal", journal,
+        ]
+    )
 )
 """
 
@@ -2269,6 +2384,7 @@ def test_le_manque_de_memoire_rend_1_sans_trace(monde, config_existant):
             monde.config,
             monde.depot,
             monde.home,
+            monde.journal,
         ],
         env={**os.environ, "PATH": monde.base["PATH"]},
         check=False,
@@ -2298,14 +2414,23 @@ def test_main_rend_1_sur_memory_error_sans_trace(
 
 # --- constat 8 : prompts ------------------------------------------------
 
-LANCER_MAIN = """
+LANCER_MAIN = (
+    PROTECTION_FACTICE
+    + """
 import sys
+import time
 from sophia.lanceur import main
-sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3]]))
+sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4]]))
 """
+)
 
-MOTEUR_TEMOIN = '#!/bin/sh\necho moteur\necho execute > "$SOPHIA_TEMOIN"\n'
-MOTEUR_MUET = "#!/bin/sh\necho moteur\n"
+REPONSE_VERSION = (
+    f'if [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; exit 0; fi\n'
+)
+MOTEUR_TEMOIN = (
+    "#!/bin/sh\n" + REPONSE_VERSION + 'echo moteur\necho execute > "$SOPHIA_TEMOIN"\n'
+)
+MOTEUR_MUET = "#!/bin/sh\n" + REPONSE_VERSION + "echo moteur\n"
 
 
 def casser_prompt(copie, nom, panne):
@@ -2331,8 +2456,13 @@ def test_main_sur_la_copie_intacte_va_jusqu_au_moteur_ecrit_par_le_banc(
     copie, tmp_path
 ):
     outils = banc_moteur(tmp_path)
+    (tmp_path / "jrn").mkdir(mode=0o700)  # pose par root (P5)
     sortie = copie.lancer(
-        LANCER_MAIN, tmp_path / "run", tmp_path / "cfg", chemin=str(outils)
+        LANCER_MAIN,
+        tmp_path / "run",
+        tmp_path / "cfg",
+        tmp_path / "jrn",
+        chemin=str(outils),
     )
     assert (sortie.returncode, sortie.stdout) == (0, "moteur\n"), sortie.stderr
 
@@ -2353,7 +2483,11 @@ def test_un_prompt_casse_sort_proprement_de_main(copie, tmp_path, nom, panne):
     outils = banc_moteur(tmp_path)
     casser_prompt(copie, nom, panne)
     sortie = copie.lancer(
-        LANCER_MAIN, tmp_path / "run", tmp_path / "cfg", chemin=str(outils)
+        LANCER_MAIN,
+        tmp_path / "run",
+        tmp_path / "cfg",
+        tmp_path / "jrn",
+        chemin=str(outils),
     )
     assert sortie.returncode == 1, sortie.stderr
     assert sortie.stderr.startswith("sophia : ")
@@ -2469,7 +2603,11 @@ def test_un_path_a_entree_vide_n_execute_pas_le_faux_moteur_de_l_execution(
     temoin = tmp_path / "temoin"
     faux_moteur_ici(execution, temoin)
     sortie = copie.lancer(
-        LANCER_MAIN, execution, tmp_path / "cfg", chemin=":/nonexistent"
+        LANCER_MAIN,
+        execution,
+        tmp_path / "cfg",
+        tmp_path / "jrn",
+        chemin=":/nonexistent",
     )
     exiger_jamais_execute(sortie, temoin)
 
@@ -2482,7 +2620,11 @@ def test_un_path_relatif_n_execute_pas_le_faux_moteur_de_la_boite(copie, tmp_pat
     temoin = tmp_path / "temoin"
     faux_moteur_ici(boite, temoin)
     sortie = copie.lancer(
-        LANCER_MAIN, execution, tmp_path / "cfg", chemin="boite_entree"
+        LANCER_MAIN,
+        execution,
+        tmp_path / "cfg",
+        tmp_path / "jrn",
+        chemin="boite_entree",
     )
     exiger_jamais_execute(sortie, temoin)
     assert (boite / "claude").exists()
@@ -2495,7 +2637,10 @@ def test_le_moteur_absolu_gagne_sur_le_faux_de_la_boite(copie, tmp_path):
     temoin = tmp_path / "temoin"
     faux_moteur_ici(boite, temoin)
     outils = banc_moteur(tmp_path)
-    sortie = copie.lancer(LANCER_MAIN, execution, tmp_path / "cfg", chemin=str(outils))
+    (tmp_path / "jrn").mkdir(mode=0o700)  # pose par root (P5)
+    sortie = copie.lancer(
+        LANCER_MAIN, execution, tmp_path / "cfg", tmp_path / "jrn", chemin=str(outils)
+    )
     assert (sortie.returncode, sortie.stdout) == (0, "moteur\n"), sortie.stderr
     assert not temoin.exists()
 
@@ -2503,13 +2648,16 @@ def test_le_moteur_absolu_gagne_sur_le_faux_de_la_boite(copie, tmp_path):
 # --- constat 10 : echange entre verification et verrou ------------------
 
 # Le tube arrete l'enfant au point voulu : le parent echange, puis le libere.
-ECHANGE = """
+ECHANGE = (
+    PROTECTION_FACTICE
+    + """
 import os
 import sys
+import time
 from pathlib import Path
 from sophia import lanceur
 
-execution, config, depot, home, moment, chemin = sys.argv[1:7]
+execution, config, journal, depot, home, moment, chemin = sys.argv[1:8]
 reel = lanceur.prendre_verrou
 
 
@@ -2532,6 +2680,7 @@ try:
     lancement = lanceur.preparer_lancement(
         Path(execution),
         Path(config),
+        Path(journal),
         depot=Path(depot),
         home=Path(home),
         base={"PATH": chemin},
@@ -2542,6 +2691,7 @@ else:
     os.close(lancement.verrou)
     print("accepte", len(os.listdir("/proc/self/fd")), flush=True)
 """
+)
 
 
 def lancer_echange(monde, enfants, moment) -> Enfant:
@@ -2549,6 +2699,7 @@ def lancer_echange(monde, enfants, moment) -> Enfant:
         ECHANGE,
         monde.execution,
         monde.config,
+        monde.journal,
         monde.depot,
         monde.home,
         moment,
@@ -2751,3 +2902,1305 @@ def test_main_traite_une_recursion_trop_profonde_comme_un_refus(
     err = capsys.readouterr().err
     assert err.startswith("sophia :")
     assert "Traceback" not in err
+
+
+# --- V0-2a : le journal --------------------------------------------------
+
+
+def verifier_le_journal(monde, journal):
+    return verifier_journal(
+        journal,
+        execution=monde.execution,
+        config=monde.config,
+        depot=monde.depot,
+        home=monde.home,
+    )
+
+
+def test_un_journal_distinct_et_inexistant_passe_la_verification_sans_rien_creer(
+    monde,
+):
+    monde.journal.rmdir()
+    assert verifier_le_journal(monde, monde.journal) == monde.journal
+    assert not monde.journal.exists()
+
+
+def test_un_repertoire_du_journal_absent_est_refuse_par_le_geste_root_sans_rien_creer(
+    monde,
+):
+    # P5 : le lanceur ne cree plus le repertoire du journal ; il nomme le geste root.
+    assert os.umask(0o022) == 0o022
+    monde.journal.rmdir()
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse, match="root") as exc:
+        monde.preparer()
+    assert "repertoire du journal absent" in str(exc.value)
+    assert "0700" in str(exc.value)
+    assert not monde.journal.exists()
+    autorises = {str(monde.execution), str(monde.config)}
+    nouveaux = set(monde.arbre(monde.racine)) - set(avant)
+    assert not {n for n in nouveaux if "journal" in Path(n).name}
+    assert not [n for n in nouveaux if not any(n.startswith(a) for a in autorises)], (
+        nouveaux
+    )
+
+
+def endroits_interdits(monde):
+    """Chaque chemin recoupe execution, config, depot ou home : egal, parent, enfant."""
+    return {
+        "egal_execution": monde.execution,
+        "enfant_execution": monde.execution / "journal",
+        "petit_enfant_execution": monde.execution / "a" / "b",
+        "parent_execution": monde.srv,
+        "grand_parent_execution": monde.racine,
+        "egal_config": monde.config,
+        "enfant_config": monde.config / "journal",
+        "egal_depot": monde.depot,
+        "enfant_depot": monde.depot / "journal",
+        "egal_home": monde.home,
+        "enfant_home": monde.home / "journal",
+        "parent_du_home": monde.home.parent,
+        "parent_du_depot": monde.depot.parent,
+    }
+
+
+@pytest.mark.parametrize(
+    "cas",
+    [
+        "egal_execution", "enfant_execution", "petit_enfant_execution",
+        "parent_execution", "grand_parent_execution", "egal_config",
+        "enfant_config", "egal_depot", "enfant_depot", "egal_home", "enfant_home",
+        "parent_du_home", "parent_du_depot",
+    ],
+)  # fmt: skip
+def test_un_journal_qui_recoupe_execution_config_depot_ou_home_est_refuse(monde, cas):
+    journal = endroits_interdits(monde)[cas]
+    with pytest.raises(LancementRefuse):
+        verifier_le_journal(monde, journal)
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse):
+        monde.preparer(journal=journal)
+    assert monde.arbre(monde.racine) == avant
+
+
+@pytest.mark.parametrize("cible", ["execution", "depot", "home", "config"])
+def test_un_journal_lien_vers_un_endroit_interdit_est_refuse_sans_rien_ecrire(
+    monde, cible
+):
+    vers = {
+        "execution": monde.execution,
+        "depot": monde.depot,
+        "home": monde.home,
+        "config": monde.config,
+    }[cible]
+    vers.mkdir(parents=True, exist_ok=True)
+    lien = monde.srv / "lien-journal"
+    lien.symlink_to(vers)
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse):
+        monde.preparer(journal=lien)
+    assert monde.arbre(monde.racine) == avant
+
+
+def test_un_journal_dont_un_parent_est_un_lien_vers_le_depot_est_refuse(monde):
+    (monde.srv / "lien").symlink_to(monde.depot)
+    with pytest.raises(LancementRefuse):
+        monde.preparer(journal=monde.srv / "lien" / "journal")
+    assert not (monde.depot / "journal").exists()
+
+
+def test_un_journal_en_lien_vers_un_repertoire_sain_est_resolu_comme_le_config(monde):
+    reel = monde.srv / "reel"
+    reel.mkdir()
+    reel.chmod(0o700)
+    lien = monde.srv / "lien-journal"
+    lien.symlink_to(reel)
+    assert verifier_le_journal(monde, lien) == reel
+    lancement = monde.preparer(journal=lien)
+    reglages = (monde.execution / ".claude" / "settings.json").read_text()
+    assert str(reel) in reglages
+    assert str(lien) not in reglages
+    assert lancement.verrou >= 0
+
+
+@pytest.mark.parametrize("forme", ["fichier", "fifo"])
+def test_un_journal_qui_n_est_pas_un_repertoire_est_refuse(monde, forme):
+    monde.journal.rmdir()
+    if forme == "fichier":
+        monde.journal.write_text("x")
+    else:
+        os.mkfifo(monde.journal)
+    with pytest.raises(LancementRefuse):
+        verifier_le_journal(monde, monde.journal)
+    avant = monde.arbre(monde.srv)
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    assert monde.arbre(monde.srv) == avant
+
+
+@pytest.mark.parametrize("droits", [0o720, 0o702, 0o722, 0o770, 0o777], ids=oct)
+def test_un_journal_inscriptible_par_un_tiers_est_refuse(monde, droits):
+    preexistant(monde.journal, droits)
+    with pytest.raises(LancementRefuse):
+        verifier_le_journal(monde, monde.journal)
+    avant = monde.arbre(monde.execution, monde.config)
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    assert monde.arbre(monde.execution, monde.config) == avant
+    assert mode(monde.journal) == droits
+
+
+def test_le_repertoire_du_journal_pose_par_root_reste_0700_et_vide_sous_umask_022(
+    monde,
+):
+    assert os.umask(0o022) == 0o022
+    monde.preparer()
+    assert mode(monde.journal) == 0o700
+    assert monde.journal.is_dir() and not monde.journal.is_symlink()
+    assert list(monde.journal.iterdir()) == []
+
+
+def test_un_journal_aux_parents_manquants_est_refuse_sans_rien_creer(monde):
+    # P5 : plus de creation des parents manquants (ancien banc « prives aussi »).
+    journal = monde.srv / "a" / "b" / "journal"
+    with pytest.raises(LancementRefuse, match="root"):
+        monde.preparer(journal=journal)
+    assert not (monde.srv / "a").exists()
+
+
+@pytest.mark.parametrize("droits", [0o755, 0o750, 0o705], ids=oct)
+def test_un_journal_lisible_par_un_tiers_est_ferme_en_0700(monde, droits):
+    preexistant(monde.journal, droits)
+    assert verifier_le_journal(monde, monde.journal) == monde.journal
+    assert mode(monde.journal) == droits  # la verification n'ecrit rien
+    monde.preparer_puis_liberer()
+    assert mode(monde.journal) == 0o700
+
+
+def test_un_journal_existant_garde_son_contenu_et_son_mode_0700(monde):
+    preexistant(monde.journal, 0o700)
+    fichier = monde.journal / "journal.jsonl"
+    fichier.write_bytes(b"ligne\n")
+    fichier.chmod(0o600)
+    monde.preparer_puis_liberer()
+    assert fichier.read_bytes() == b"ligne\n"
+    assert mode(fichier) == 0o600
+    assert mode(monde.journal) == 0o700
+
+
+def test_le_lancement_deux_fois_avec_journal_est_idempotent(monde):
+    monde.preparer_puis_liberer()
+    premier = monde.arbre(monde.execution, monde.config, monde.journal)
+    monde.preparer_puis_liberer()
+    assert monde.arbre(monde.execution, monde.config, monde.journal) == premier
+
+
+def test_un_refus_d_un_autre_chemin_ne_cree_pas_le_journal(monde):
+    monde.journal.rmdir()
+    monde.execution.mkdir()
+    (monde.execution / "intrus").write_text("x")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    assert not monde.journal.exists()
+
+
+def test_un_journal_hors_de_tout_n_ajoute_rien_au_depot_ni_au_home(monde):
+    avant = monde.arbre(monde.depot, monde.home)
+    monde.preparer()
+    assert monde.arbre(monde.depot, monde.home) == avant
+
+
+def test_un_journal_change_entre_deux_verifications_est_refuse_sous_le_verrou(
+    monde, monkeypatch
+):
+    """Le journal est reverifie sous le verrou, comme execution et config."""
+    reel = lanceur.verifier_journal
+    appels = []
+
+    def change(journal, **kw):
+        appels.append(journal)
+        if len(appels) == 2:  # la seconde passe est celle du verrou
+            return reel(journal.parent / "autre", **kw)
+        return reel(journal, **kw)
+
+    monkeypatch.setattr(lanceur, "verifier_journal", change)
+    avant = monde.arbre(monde.srv)
+    with pytest.raises(LancementRefuse, match="chemins changes"):
+        monde.preparer()
+    assert len(appels) == 2
+    apres = monde.arbre(monde.srv)
+    assert {k: v for k, v in apres.items() if k.startswith(str(monde.journal))} == {
+        k: v for k, v in avant.items() if k.startswith(str(monde.journal))
+    }
+    assert not (monde.srv / "autre").exists()
+
+
+def test_les_reglages_ecrits_portent_les_chemins_resolus_et_la_commande_du_crochet(
+    monde,
+):
+    monde.preparer()
+    reglages = json.loads((monde.execution / ".claude" / "settings.json").read_text())
+    attendu = list(commande_crochet())
+    for evenement, entrees in reglages["hooks"].items():
+        (crochet,) = entrees[0]["hooks"]
+        assert crochet["command"] == attendu[0]
+        assert crochet["args"][: len(attendu) - 1] == attendu[1:]
+        assert crochet["args"][len(attendu) - 1] == evenement
+        assert crochet["args"][-4:] == [
+            "--execution",
+            str(monde.execution),
+            "--journal",
+            str(monde.journal),
+        ]
+
+
+def test_main_passe_le_journal_au_lancement_et_le_cree(
+    monde, faux_moteur, depot_et_home_factices
+):
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert mode(monde.journal) == 0o700
+    reglages = (monde.execution / ".claude" / "settings.json").read_text()
+    assert str(monde.journal) in reglages
+
+
+def test_main_refuse_un_journal_dans_le_depot_en_rendant_1_sans_executer(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    code = main(arguments(monde, **{"--journal": str(monde.depot / "journal")}))
+    assert code == 1
+    assert capsys.readouterr().err.startswith("sophia")
+    assert faux_moteur["exec"] == []
+    assert not (monde.depot / "journal").exists()
+
+
+# --- V0-2a : commande du crochet -----------------------------------------
+
+
+def test_la_commande_du_crochet_est_l_interpreteur_courant_non_resolu():
+    assert commande_crochet() == (
+        sys.executable,
+        "-I",
+        "-m",
+        "sophia.crochet_claude_code",
+    )
+
+
+def test_la_commande_du_crochet_ne_resout_pas_le_lien_de_l_interpreteur(
+    tmp_path, monkeypatch
+):
+    lien = tmp_path / "venv" / "bin" / "python"
+    lien.parent.mkdir(parents=True)
+    lien.symlink_to(Path(sys.executable).resolve())
+    monkeypatch.setattr(sys, "executable", str(lien))
+    assert commande_crochet()[0] == str(lien)
+    assert commande_crochet()[0] != str(lien.resolve())
+
+
+@pytest.mark.parametrize("executable", ["", None, "python3", "bin/python", "./python"])
+def test_une_commande_de_crochet_sans_interpreteur_absolu_est_refusee(
+    monkeypatch, executable
+):
+    monkeypatch.setattr(sys, "executable", executable)
+    with pytest.raises(LancementRefuse):
+        commande_crochet()
+
+
+def test_un_interpreteur_relatif_refuse_le_lancement_sans_rien_ecrire(
+    monde, monkeypatch
+):
+    monkeypatch.setattr(sys, "executable", "python3")
+    avant = monde.arbre(monde.srv)
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    assert monde.arbre(monde.srv) == avant
+
+
+# --- V0-2a : version minimale du moteur ----------------------------------
+
+
+def test_la_version_minimale_du_moteur_est_2_1_295():
+    assert VERSION_MOTEUR_MIN == (2, 1, 295)
+
+
+@pytest.mark.parametrize(
+    "texte,attendu",
+    [
+        ("2.1.295", (2, 1, 295)),
+        ("2.1.296", (2, 1, 296)),
+        ("2.1.319", (2, 1, 319)),
+        ("2.1.319 (Claude Code)", (2, 1, 319)),
+        ("2.1.319\n", (2, 1, 319)),
+        ("  2.1.319 (Claude Code)\n", (2, 1, 319)),
+        ("2.1.1000", (2, 1, 1000)),
+        ("2.2.0", (2, 2, 0)),
+        ("2.10.0", (2, 10, 0)),
+        ("3.0.0", (3, 0, 0)),
+        ("10.0.0", (10, 0, 0)),
+    ],
+)
+def test_une_version_a_partir_de_2_1_295_est_acceptee(texte, attendu):
+    assert verifier_version_moteur(texte) == attendu
+
+
+@pytest.mark.parametrize(
+    "texte",
+    [
+        "2.1.294",
+        "2.1.294 (Claude Code)",
+        "2.1.0",
+        "2.1.99",
+        "2.0.999",
+        "2.0.0",
+        "1.99.9999",
+        "0.0.0",
+        "1.0.0",
+    ],
+)
+def test_une_version_anterieure_a_2_1_295_est_refusee(texte):
+    with pytest.raises(LancementRefuse):
+        verifier_version_moteur(texte)
+
+
+@pytest.mark.parametrize(
+    "texte",
+    [
+        "",
+        " ",
+        "\n",
+        "claude",
+        "abc",
+        "2",
+        "2.1",
+        "2.1.",
+        ".2.1.319",
+        "2..319",
+        "2.1.x",
+        "2.1.319.1",
+        "v2.1.319",
+        "-2.1.319",
+        "+2.1.319",
+        "2.1.-1",
+        "2,1,319",
+        "2.1.319-beta",
+        "2.1.319\n(Claude Code)",
+        "2.1.319;rm",
+        "Claude Code 2.1.319",
+        "2.1.3 19",
+        "\u0662.1.319",  # chiffre arabo-indien : pas un chiffre ASCII
+        "２.１.３１９",  # chiffres pleine chasse
+        "2.1.319\x00",
+        "9" * 7 + ".0.0",
+    ],
+    ids=ascii,
+)
+def test_une_version_malformee_est_refusee(texte):
+    with pytest.raises(LancementRefuse):
+        verifier_version_moteur(texte)
+
+
+@pytest.mark.parametrize("valeur", [None, 2, b"2.1.319", (2, 1, 319), 2.1])
+def test_une_version_qui_n_est_pas_une_chaine_est_refusee(valeur):
+    with pytest.raises(LancementRefuse):
+        verifier_version_moteur(valeur)
+
+
+# --- K10 : la version du moteur, lue sous le verrou ------------------------
+#
+# Les faux moteurs sont des scripts sh ecrits dans tmp_path : aucun vrai `claude`.
+# Le delai est reduit par monkeypatch, pour que le banc reste court.
+
+PATH_OUTILS = "/usr/bin:/bin"
+BORNE_BANC_S = 3.0
+
+
+def moteur_sh(chemin: Path, corps: str) -> str:
+    chemin.write_text(f"#!/bin/sh\n{corps}\n")
+    chemin.chmod(0o755)
+    return str(chemin)
+
+
+def lire(moteur: str, tmp_path: Path, **environnement):
+    execution = tmp_path / "exec"
+    execution.mkdir(exist_ok=True)
+    env = {"PATH": PATH_OUTILS, **environnement}
+    return lanceur.lire_version_moteur(moteur, env, execution)
+
+
+def test_une_version_valide_est_lue_telle_quelle(tmp_path):
+    moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'")
+    sortie = lire(moteur, tmp_path)
+    assert verifier_version_moteur(sortie) == (2, 1, 319)
+
+
+def test_une_sortie_de_256_octets_exactement_est_acceptee(tmp_path):
+    moteur = moteur_sh(
+        tmp_path / "m", "printf '2.1.319 '; head -c 248 /dev/zero | tr '\\0' a"
+    )
+    assert len(lire(moteur, tmp_path).encode()) == 256
+
+
+def test_une_sortie_de_257_octets_est_refusee(tmp_path):
+    moteur = moteur_sh(
+        tmp_path / "m", "printf '2.1.319 '; head -c 249 /dev/zero | tr '\\0' a"
+    )
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+
+
+def test_une_sortie_sans_fin_est_refusee_vite_et_le_moteur_est_tue(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lanceur, "DELAI_VERSION_S", 2.0)
+    temoin = tmp_path / "pid"
+    moteur = moteur_sh(tmp_path / "m", f"echo $$ > {temoin}\nexec yes")
+    debut = time.monotonic()
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+    assert time.monotonic() - debut < BORNE_BANC_S
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(temoin.read_text()), 0)
+
+
+def test_un_moteur_qui_ne_repond_pas_est_refuse_a_l_echeance_et_tue(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lanceur, "DELAI_VERSION_S", 0.3)
+    temoin = tmp_path / "pid"
+    moteur = moteur_sh(tmp_path / "m", f"echo $$ > {temoin}\nexec sleep 30")
+    debut = time.monotonic()
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+    assert time.monotonic() - debut < BORNE_BANC_S
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(temoin.read_text()), 0)
+
+
+def test_un_moteur_qui_ecrit_la_version_puis_ne_finit_pas_est_refuse(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lanceur, "DELAI_VERSION_S", 0.3)
+    moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'\nexec sleep 30")
+    debut = time.monotonic()
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+    assert time.monotonic() - debut < BORNE_BANC_S
+
+
+def test_une_sortie_non_ascii_est_refusee(tmp_path):
+    moteur = moteur_sh(tmp_path / "m", "printf '2.1.319 \\303\\251\\n'")
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+
+
+@pytest.mark.parametrize("code", [1, 2, 99, 127])
+def test_un_code_de_sortie_non_nul_est_refuse_meme_avec_une_version_valide(
+    tmp_path, code
+):
+    moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'\nexit {code}")
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+
+
+def test_un_moteur_tue_par_un_signal_est_refuse(tmp_path):
+    moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'\nkill -9 $$")
+    with pytest.raises(LancementRefuse):
+        lire(moteur, tmp_path)
+
+
+@pytest.mark.parametrize("nom", ["absent", "non_executable", "repertoire"])
+def test_un_moteur_qui_ne_se_lance_pas_est_refuse(tmp_path, nom):
+    moteur = tmp_path / "m"
+    if nom == "non_executable":
+        moteur.write_text("#!/bin/sh\necho 2.1.319\n")
+        moteur.chmod(0o644)
+    elif nom == "repertoire":
+        moteur.mkdir()
+    with pytest.raises(LancementRefuse):
+        lire(str(moteur), tmp_path)
+
+
+def test_l_appel_se_fait_avec_l_environnement_donne_et_le_repertoire_d_execution(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SOPHIA_FUITE", "oui")
+    sortie = tmp_path / "vu"
+    moteur = moteur_sh(
+        tmp_path / "m",
+        f'{{ pwd; echo "$CLAUDE_CONFIG_DIR"; echo "${{SOPHIA_FUITE-absente}}"; '
+        f'echo "$1"; }} > {sortie}\necho {VERSION_VALIDE.split()[0]}',
+    )
+    execution = tmp_path / "exec"
+    execution.mkdir()
+    env = {"PATH": PATH_OUTILS, "CLAUDE_CONFIG_DIR": "/srv/config-du-banc"}
+    lanceur.lire_version_moteur(moteur, env, execution)
+    cwd, config, fuite, argument = sortie.read_text().splitlines()
+    assert os.path.realpath(cwd) == os.path.realpath(execution)
+    assert config == "/srv/config-du-banc"
+    assert fuite == "absente"
+    assert argument == "--version"
+
+
+# Ce que preparer_lancement fait de la sortie lue : le moteur trop ancien ou
+# illisible n'est jamais lance.
+
+
+def moteur_de_monde(monde, corps: str):
+    moteur_sh(monde.moteur, corps)
+
+
+@pytest.mark.parametrize(
+    "version", ["2.1.294", "2.0.999", "1.9.9", "2.1.0 (Claude Code)"]
+)
+def test_un_moteur_trop_ancien_refuse_le_lancement(monde, version):
+    moteur_de_monde(monde, f"echo '{version}'")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+
+
+@pytest.mark.parametrize("version", ["moteur", "", "v2.1.319", "2.1", "2.1.319x"])
+def test_une_version_illisible_refuse_le_lancement(monde, version):
+    moteur_de_monde(monde, f"echo '{version}'")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+
+
+def test_un_moteur_qui_echoue_a_repondre_refuse_le_lancement(monde):
+    moteur_de_monde(monde, f"echo '{VERSION_VALIDE}'\nexit 7")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["2.1.295", "2.1.295 (Claude Code)", "2.1.319", "2.2.0", "3.0.0 (Claude Code)"],
+)
+def test_une_version_suffisante_est_acceptee(monde, version):
+    moteur_de_monde(monde, f"echo '{version}'")
+    lancement = monde.preparer()
+    assert lancement.commande[0] == str(monde.moteur)
+
+
+def test_un_refus_de_version_rend_le_verrou(monde):
+    moteur_de_monde(monde, "echo '1.0.0'")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    moteur_de_monde(monde, f"echo '{VERSION_VALIDE}'")
+    monde.preparer()  # le verrou n'est pas reste pris par l'echec.
+
+
+def test_la_version_est_lue_avec_l_environnement_construit_et_apres_le_profil(monde):
+    vus = []
+
+    def lecteur(moteur, environnement, repertoire):
+        vus.append(
+            (
+                moteur,
+                dict(environnement),
+                repertoire,
+                (monde.execution / ".claude" / "settings.json").is_file(),
+                monde.journal.is_dir(),
+            )
+        )
+        return VERSION_VALIDE
+
+    lancement = monde.preparer(version_moteur=lecteur)
+    ((moteur, env, repertoire, profil_ecrit, journal_pret),) = vus
+    assert moteur == str(monde.moteur)
+    assert env == dict(lancement.environnement)
+    assert env["CLAUDE_CONFIG_DIR"] == str(monde.config)
+    assert repertoire == monde.execution
+    assert profil_ecrit and journal_pret
+
+
+@pytest.mark.parametrize("refus", ["tard", "illisible", "ancien"])
+def test_une_version_injectee_inacceptable_refuse_le_lancement(monde, refus):
+    def lecteur(*_):
+        if refus == "tard":
+            raise LancementRefuse("delai")
+        return {"illisible": "?", "ancien": "2.1.294"}[refus]
+
+    with pytest.raises(LancementRefuse):
+        monde.preparer(version_moteur=lecteur)
+
+
+def test_main_ne_lance_pas_un_moteur_trop_ancien(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    code = main(arguments(monde), version_moteur=lambda *_: "2.1.294")
+    assert code == 1
+    assert faux_moteur["exec"] == []
+    assert capsys.readouterr().err.startswith("sophia : ")
+
+
+def test_main_lit_la_vraie_version_du_moteur_par_defaut(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    moteur_de_monde(monde, "echo '2.1.1'")
+    assert main(arguments(monde)) == 1
+    assert faux_moteur["exec"] == []
+
+
+# --- V0-2a, H1 : journal en ajout seul, parent ferme -----------------------------
+#
+# Ces bancs appellent `exiger_journal_protege` et `lire_attributs_fs` pour de vrai
+# (sans la fausse protection de `monde`) : le parent « non inscriptible » est un
+# repertoire du banc en 0o555. Root ignore les droits : les bancs sont alors sautes.
+
+sans_root = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ecrit malgre les droits du parent"
+)
+
+
+@pytest.fixture
+def protege(tmp_path):
+    """`parent/journal/journal.jsonl` (0600), parent ferme en ecriture au compte."""
+    parent = tmp_path / "srv"
+    journal = parent / "journal"
+    journal.mkdir(parents=True, mode=0o700)
+    fichier = journal / "journal.jsonl"
+    fichier.touch(mode=0o600)
+    parent.chmod(0o555)
+    yield journal
+    parent.chmod(0o700)
+
+
+def avec_append(_fichier):
+    return FS_APPEND_FL
+
+
+def test_les_constantes_ioctl_sont_celles_de_linux_fs_h_sur_x86_64():
+    # <linux/fs.h> : FS_IOC_GETFLAGS = _IOR('f', 1, long) = 0x80086601 (long = 8
+    # octets) ; FS_APPEND_FL = 0x00000020.
+    assert FS_IOC_GETFLAGS == 0x80086601
+    assert FS_APPEND_FL == 0x20
+
+
+def test_lire_attributs_fs_reel_rend_un_entier_sans_append_ou_un_refus_explicite(
+    tmp_path,
+):
+    fichier = tmp_path / "ordinaire"
+    fichier.write_bytes(b"x")
+    try:
+        attributs = lire_attributs_fs(fichier)
+    except OSError as erreur:
+        assert erreur.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.ENOSYS)
+        pytest.skip(f"le systeme de fichiers du banc n'a pas l'ioctl : {erreur}")
+    assert type(attributs) is int
+    assert not attributs & FS_APPEND_FL
+
+
+def test_lire_attributs_fs_refuse_ce_qui_n_est_pas_un_fichier_ordinaire(tmp_path):
+    cible = tmp_path / "cible"
+    cible.write_bytes(b"x")
+    lien = tmp_path / "lien"
+    lien.symlink_to(cible)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    for refuse in (lien, fifo, tmp_path):
+        with pytest.raises(OSError):
+            lire_attributs_fs(refuse)
+
+
+@sans_root
+def test_journal_protege_nominal_est_accepte(protege):
+    vus = []
+
+    parents = []
+
+    def lire(fichier):
+        vus.append(fichier)
+        return FS_APPEND_FL
+
+    def parent_a_root(parent):
+        # Ce que `modifiable_par_le_compte` rendrait d'un parent a root en 0755 (K18).
+        parents.append(parent)
+        return False
+
+    assert (
+        exiger_journal_protege(
+            protege, lire_attributs=lire, parent_modifiable=parent_a_root
+        )
+        is None
+    )
+    assert vus == [protege / "journal.jsonl"]
+    assert parents == [protege.parent]
+
+
+@sans_root
+def test_d_autres_drapeaux_avec_append_sont_acceptes(protege):
+    exiger_journal_protege(
+        protege,
+        lire_attributs=lambda f: FS_APPEND_FL | 0x80000,
+        parent_modifiable=lambda p: False,
+    )
+
+
+@sans_root
+def test_un_journal_absent_est_refuse_par_le_geste_root_sans_etre_cree(protege):
+    fichier = protege / "journal.jsonl"
+    fichier.unlink()
+    with pytest.raises(LancementRefuse, match="root") as exc:
+        exiger_journal_protege(protege)
+    assert "chattr +a" in str(exc.value)
+    assert not fichier.exists()
+    assert list(protege.iterdir()) == []
+
+
+@sans_root
+@pytest.mark.parametrize("attributs", [0, 0x10, 0x80000, FS_APPEND_FL << 1])
+def test_un_journal_sans_append_only_est_refuse_par_le_geste_root(protege, attributs):
+    with pytest.raises(LancementRefuse, match="root") as exc:
+        exiger_journal_protege(protege, lire_attributs=lambda f: attributs)
+    assert "chattr +a" in str(exc.value)
+
+
+@sans_root
+@pytest.mark.parametrize("panne", [PermissionError, OSError, IsADirectoryError])
+def test_des_attributs_illisibles_sont_un_refus(protege, panne):
+    def lire(fichier):
+        raise panne(errno.EIO, "panne du banc")
+
+    with pytest.raises(LancementRefuse) as exc:
+        exiger_journal_protege(protege, lire_attributs=lire)
+    assert str(protege / "journal.jsonl") in str(exc.value)
+
+
+@sans_root
+def test_un_lien_symbolique_a_la_place_du_journal_est_refuse(protege, tmp_path):
+    ailleurs = tmp_path / "ailleurs.jsonl"
+    ailleurs.touch(mode=0o600)
+    (protege.parent).chmod(0o755)
+    (protege / "journal.jsonl").unlink()
+    (protege / "journal.jsonl").symlink_to(ailleurs)
+    protege.parent.chmod(0o555)
+    # lire_attributs_fs reel : O_NOFOLLOW. Meme un faux qui dirait « append » pour
+    # la cible ne doit pas etre atteint par le lien.
+    with pytest.raises(LancementRefuse):
+        exiger_journal_protege(protege)
+
+
+@sans_root
+@pytest.mark.parametrize("droits", [0o570, 0o507, 0o577, 0o520, 0o502, 0o575], ids=oct)
+def test_un_parent_inscriptible_par_le_groupe_ou_les_autres_est_refuse(protege, droits):
+    protege.parent.chmod(droits)
+    with pytest.raises(LancementRefuse, match="root"):
+        exiger_journal_protege(protege, lire_attributs=avec_append)
+
+
+@sans_root
+@pytest.mark.parametrize("droits", [0o700, 0o755, 0o775, 0o777], ids=oct)
+def test_un_parent_inscriptible_par_le_compte_est_refuse(protege, droits):
+    protege.parent.chmod(droits)
+    with pytest.raises(LancementRefuse, match="root"):
+        exiger_journal_protege(protege, lire_attributs=avec_append)
+
+
+def test_preparer_lancement_appelle_la_protection_sous_verrou_apres_preparer_journal(
+    monde, depot_et_home_factices
+):
+    vu = {}
+
+    def lire(fichier):
+        vu["fichier"] = fichier
+        vu["journal_existe"] = monde.journal.is_dir()
+        vu["mode"] = mode(monde.journal)
+        with pytest.raises(LancementRefuse):
+            prendre_verrou(monde.execution)  # le verrou est tenu
+        vu["profil_ecrit"] = (monde.execution / ".claude").exists()
+        return FS_APPEND_FL
+
+    lancement = monde.preparer_puis_liberer(lire_attributs=lire)
+    assert lancement is not None
+    assert vu == {
+        "fichier": monde.journal / "journal.jsonl",
+        "journal_existe": True,
+        "mode": 0o700,
+        "profil_ecrit": True,
+    }
+
+
+@pytest.mark.parametrize("attributs", [0, 0x10])
+def test_preparer_lancement_refuse_un_journal_sans_append_et_rend_le_verrou(
+    monde, depot_et_home_factices, attributs
+):
+    with pytest.raises(LancementRefuse, match="root"):
+        monde.preparer(lire_attributs=lambda f: attributs)
+    os.close(prendre_verrou(monde.execution))  # verrou rendu apres le refus
+
+
+def test_preparer_lancement_refuse_si_la_lecture_des_attributs_echoue(
+    monde, depot_et_home_factices
+):
+    def lire(fichier):
+        raise PermissionError(errno.EACCES, "banc")
+
+    with pytest.raises(LancementRefuse):
+        monde.preparer(lire_attributs=lire)
+    os.close(prendre_verrou(monde.execution))
+
+
+def test_preparer_lancement_refuse_un_journal_absent_et_ne_le_cree_pas(
+    monde, depot_et_home_factices
+):
+    def lire(fichier):
+        raise FileNotFoundError(errno.ENOENT, "absent")
+
+    with pytest.raises(LancementRefuse, match="root"):
+        monde.preparer(lire_attributs=lire)
+    assert not (monde.journal / "journal.jsonl").exists()
+
+
+def test_preparer_lancement_ne_lance_pas_le_moteur_si_la_protection_refuse(
+    monde, depot_et_home_factices
+):
+    appels = []
+    with pytest.raises(LancementRefuse):
+        monde.preparer(
+            lire_attributs=lambda f: 0,
+            version_moteur=lambda *a: appels.append(a) or VERSION_VALIDE,
+        )
+    assert appels == []
+
+
+# --- V0-2a, T5 (cas 1) : l'objet controle est-il celui qu'ecrit le crochet ? -------
+#
+# Le lanceur controle `journal/journal.jsonl` une fois, avant le moteur ; le crochet
+# l'ouvre ensuite par son chemin, a chaque appel. Rien ne transmet st_dev/st_ino de
+# l'un a l'autre : l'identite tient au noyau (fichier en ajout seul, parent ferme au
+# compte), pas au code. Ces bancs etablissent ce qui tient et ce qui n'est garde par
+# personne d'autre que le noyau.
+
+
+def _journaux_des_crochets(execution):
+    reglages = json.loads((execution / ".claude" / "settings.json").read_text())
+    vus = set()
+    for groupes in reglages["hooks"].values():
+        for groupe in groupes:
+            for crochet in groupe["hooks"]:
+                args = crochet["args"]
+                vus.add(args[args.index("--journal") + 1])
+    return vus
+
+
+def test_chaque_crochet_recoit_le_repertoire_controle_meme_donne_par_un_alias(
+    monde, depot_et_home_factices
+):
+    # Un alias (lien sur un ancetre) se resout avant le controle : le chemin que
+    # les crochets ouvriront est exactement celui dont le fichier a ete controle.
+    alias = monde.racine / "alias"
+    alias.symlink_to(monde.srv)
+    vus = []
+
+    def lire(fichier):
+        vus.append(fichier)
+        return FS_APPEND_FL
+
+    monde.preparer_puis_liberer(journal=alias / "journal", lire_attributs=lire)
+    assert vus == [monde.journal / "journal.jsonl"]
+    assert _journaux_des_crochets(monde.execution) == {str(monde.journal)}
+
+
+@sans_root
+def test_parent_ferme_le_compte_ne_renomme_ni_ne_remplace_le_repertoire_du_journal(
+    protege, tmp_path
+):
+    # (b) du contrat, par le noyau et non par un faux : parent en 0o555 reel. Le
+    # lanceur, lui, refuse ce parent (au compte, K18) : le parent « a root » s'injecte.
+    exiger_journal_protege(
+        protege, lire_attributs=avec_append, parent_modifiable=lambda p: False
+    )
+    parent = protege.parent
+    ailleurs = tmp_path / "ailleurs"
+    ailleurs.mkdir(mode=0o700)
+    with pytest.raises(PermissionError):
+        os.rename(protege, parent / "ancien")
+    with pytest.raises(PermissionError):
+        os.rename(ailleurs, protege)
+    with pytest.raises(PermissionError):
+        os.rename(protege, tmp_path / "deplace")
+    with pytest.raises(PermissionError):
+        os.symlink(ailleurs, parent / "autre")
+    assert (protege / "journal.jsonl").is_file()
+
+
+DELEGATION = json.dumps(
+    {
+        "session_id": "5e5510e0-0000-4000-8000-000000000001",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "cwd": "/tmp",
+        "permission_mode": "dontAsk",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+            "description": "lire",
+            "prompt": "lis le releve",
+            "subagent_type": "lecteur",
+        },
+        "tool_use_id": "toolu_01ABC",
+        "agent_type": "sophia",
+    }
+).encode()
+
+
+def append_sur(fichier):
+    """Lecture d'attributs ou seul l'objet `fichier` (son st_dev, st_ino) porte +a :
+    ce que root aurait pose. Un objet mis a sa place ne l'a pas."""
+    pose = os.stat(fichier)
+
+    def lire(descripteur):
+        return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
+
+    return lire
+
+
+def pre_delegation(execution, journal, lire_attributs):
+    return cc.traiter(
+        "PreToolUse",
+        DELEGATION,
+        execution=execution,
+        journal=journal,
+        lire_attributs=lire_attributs,
+    )
+
+
+@sans_root
+def test_un_fichier_remplace_apres_le_controle_est_refuse_par_le_crochet(
+    protege, journal_prive
+):
+    """T5-2 requalifie (decision P1) : le crochet relit +a sur ce qu'il ouvre ; un
+    fichier mis a la place de celui que root a pose est refuse (code 2), rien n'y
+    est ecrit."""
+    fichier = protege / "journal.jsonl"
+    lire = append_sur(fichier)
+    exiger_journal_protege(
+        protege, lire_attributs=avec_append, parent_modifiable=lambda p: False
+    )
+    assert pre_delegation(protege.parent, protege, lire).code == 0  # temoin
+    assert len(fichier.read_bytes().splitlines()) == 1
+    fichier.unlink()  # sous chattr +a : EPERM
+    journal_prive(protege)
+    issue = pre_delegation(protege.parent, protege, lire)
+    assert (issue.code, issue.stderr) == (2, "sophia: refus journal_indisponible")
+    assert fichier.read_bytes() == b""
+
+
+# FS_IOC_SETFLAGS = _IOW('f', 2, long) ; seul root (CAP_LINUX_IMMUTABLE) le passe.
+FS_IOC_SETFLAGS = (1 << 30) | (struct.calcsize("l") << 16) | (ord("f") << 8) | 2
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="seul root pose l'attribut ajout seul")
+def test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque(
+    tmp_path, journal_prive
+):
+    rep = tmp_path / "journal"
+    rep.mkdir(mode=0o700)
+    fichier = journal_prive(rep)
+    fd = os.open(fichier, os.O_RDONLY)
+    try:
+        try:
+            fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("l", FS_APPEND_FL))
+        except OSError as erreur:
+            pytest.skip(f"attribut non pose sur ce systeme de fichiers : {erreur}")
+        try:
+            assert lire_attributs_fs(fichier) & FS_APPEND_FL
+            autre = tmp_path / "autre"
+            autre.write_bytes(b"")
+            for geste in (
+                lambda: os.unlink(fichier),
+                lambda: os.rename(fichier, rep / "ancien"),
+                lambda: os.rename(autre, fichier),
+                lambda: os.link(fichier, rep / "second"),
+                lambda: os.close(os.open(fichier, os.O_WRONLY | os.O_TRUNC)),
+                lambda: os.close(os.open(fichier, os.O_WRONLY)),
+            ):
+                with pytest.raises(PermissionError):
+                    geste()
+            issue = cc.traiter(
+                "PermissionRequest", b"{}", execution=tmp_path, journal=rep
+            )
+            assert issue.code == 0
+            assert len(fichier.read_bytes().splitlines()) == 1
+        finally:
+            fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("l", 0))
+    finally:
+        os.close(fd)
+
+
+# --- V0-2a, T5 (cas 2) : un ancetre, et pas seulement le parent ------------------
+#
+# Le contrat (decision de la personne sur H1) : refuser si le compte peut renommer
+# ou remplacer le repertoire du journal. Renommer n'importe quel ancetre remplace le
+# chemin entier : `haut/milieu` se renomme dans `haut` (inscriptible) sans droit
+# d'ecriture sur `milieu` (le noyau ne l'exige que pour changer de parent).
+
+
+@pytest.fixture
+def branche(tmp_path):
+    """`haut` (0o700, au compte) / `milieu` (0o555) / `srv` (0o555) / `journal`."""
+    haut = tmp_path / "haut"
+    milieu = haut / "milieu"
+    srv = milieu / "srv"
+    journal = srv / "journal"
+    journal.mkdir(parents=True, mode=0o700)
+    (journal / "journal.jsonl").touch(mode=0o600)
+    srv.chmod(0o555)
+    milieu.chmod(0o555)
+    yield journal
+    for d in (haut, milieu, srv, haut / "ancien", haut / "ancien" / "srv"):
+        if d.is_dir() and not d.is_symlink():
+            d.chmod(0o700)
+
+
+# Decision de la personne sur P1 : PAS de remontee des ancetres. Le lanceur ne
+# demande que le parent direct a `parent_modifiable` ; un ancetre inscriptible n'est
+# vu qu'a l'ecriture (le journal substitue n'a pas +a : refus, banc qui suit). Ces
+# bancs gardent ce comportement assume (anciens xfail strict de T5-1).
+
+
+def _parents_demandes():
+    demandes = []
+
+    def parent_a_root(parent):
+        demandes.append(parent)
+        return False
+
+    return demandes, parent_a_root
+
+
+@sans_root
+def test_un_grand_parent_inscriptible_par_le_compte_n_est_pas_examine(tmp_path):
+    srv = tmp_path / "gp" / "srv"
+    journal = srv / "journal"
+    journal.mkdir(parents=True, mode=0o700)
+    (journal / "journal.jsonl").touch(mode=0o600)
+    srv.chmod(0o555)
+    demandes, parent_a_root = _parents_demandes()
+    try:
+        exiger_journal_protege(
+            journal, lire_attributs=avec_append, parent_modifiable=parent_a_root
+        )
+    finally:
+        srv.chmod(0o700)
+    assert demandes == [srv]
+
+
+@sans_root
+def test_un_arriere_grand_parent_inscriptible_par_le_compte_n_est_pas_examine(branche):
+    demandes, parent_a_root = _parents_demandes()
+    exiger_journal_protege(
+        branche, lire_attributs=avec_append, parent_modifiable=parent_a_root
+    )
+    assert demandes == [branche.parent]
+
+
+@sans_root
+@pytest.mark.parametrize("droits", [0o575, 0o557], ids=oct)
+def test_un_ancetre_inscriptible_par_le_groupe_ou_les_autres_n_est_pas_examine(
+    branche, droits
+):
+    haut = branche.parent.parent.parent
+    haut.chmod(droits)
+    demandes, parent_a_root = _parents_demandes()
+    try:
+        exiger_journal_protege(
+            branche, lire_attributs=avec_append, parent_modifiable=parent_a_root
+        )
+    finally:
+        haut.chmod(0o700)
+    assert demandes == [branche.parent]
+
+
+@sans_root
+def test_un_journal_vierge_substitue_par_un_ancetre_est_refuse_a_l_ecriture(
+    branche, journal_prive
+):
+    """Le chemin d'atteinte de T5-1, par le compte seul (sans root) : le parent ferme
+    (0o555) n'empeche pas de renommer l'ancetre et de poser un journal vierge. Depuis
+    la decision P1, le crochet le refuse (pas de +a sur l'objet mis a la place) ;
+    l'ancien journal reste intact : un deni de service, pas une falsification."""
+    haut = branche.parent.parent.parent
+    lire = append_sur(branche / "journal.jsonl")
+    assert pre_delegation(haut, branche, lire).code == 0  # temoin
+    original = (branche / "journal.jsonl").read_bytes()
+    assert len(original.splitlines()) == 1
+    os.rename(haut / "milieu", haut / "ancien")  # sans ecrire dans `milieu`
+    nouveau = haut / "milieu" / "srv" / "journal"
+    nouveau.mkdir(parents=True, mode=0o700)
+    journal_prive(nouveau)
+    assert nouveau == branche
+    issue = pre_delegation(haut, branche, lire)
+    assert (issue.code, issue.stderr) == (2, "sophia: refus journal_indisponible")
+    assert (branche / "journal.jsonl").read_bytes() == b""
+    ancien = haut / "ancien" / "srv" / "journal" / "journal.jsonl"
+    assert ancien.read_bytes() == original
+    assert verifier_chaine(ancien) == 1
+
+
+# --- V0-2a, T6 : K18 (parent du journal), K19 (message), P5 (rien ne se cree) -------
+#
+# Contrat (decision P1, implementeur 5, ecart K18 accepte) : le parent du journal est
+# refuse s'il est au compte (meme en 0555 : chmod(2)), inscriptible par lui, ou par le
+# groupe ou les autres ; un parent a root en 0755 ou moins passe. `parent_modifiable`
+# s'injecte. Sans root, un repertoire « a un autre compte » se simule en faisant
+# repondre a `os.geteuid` un autre uid : `os.access` reste celui du noyau.
+
+
+@sans_root
+@pytest.mark.parametrize("droits", [0o555, 0o500, 0o700, 0o000], ids=oct)
+def test_t6_k18_un_parent_au_compte_est_modifiable_quels_que_soient_ses_droits(
+    tmp_path, droits
+):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    parent.chmod(droits)
+    try:
+        assert lanceur.modifiable_par_le_compte(parent) is True
+    finally:
+        parent.chmod(0o700)
+
+
+@sans_root
+def test_t6_k18_par_defaut_le_lanceur_refuse_un_parent_au_compte_en_0555(protege):
+    assert stat.S_IMODE(os.stat(protege.parent).st_mode) == 0o555
+    with pytest.raises(LancementRefuse, match="parent du journal") as exc:
+        exiger_journal_protege(protege, lire_attributs=avec_append)
+    assert str(protege.parent) in str(exc.value)
+
+
+@pytest.fixture
+def parent_d_un_autre_compte(monkeypatch):
+    """Le compte du banc devient, aux yeux de `os.geteuid`, un autre que le
+    proprietaire de tmp_path : un repertoire du banc passe pour celui de root."""
+    autre = os.geteuid() + 1
+    monkeypatch.setattr(os, "geteuid", lambda: autre)
+
+
+@sans_root
+@pytest.mark.parametrize(
+    "droits,modifiable",
+    [
+        (0o555, False),
+        (0o755, True),  # inscriptible par le compte (os.access, noyau)
+        (0o575, True),  # groupe
+        (0o557, True),  # autres
+        (0o525, True),
+        (0o552, True),
+        (0o1777, True),
+    ],
+    ids=lambda v: oct(v) if isinstance(v, int) and not isinstance(v, bool) else str(v),
+)
+def test_t6_k18_un_parent_a_un_autre_compte_n_est_modifiable_que_s_il_est_inscriptible(
+    protege, parent_d_un_autre_compte, droits, modifiable
+):
+    protege.parent.chmod(droits)
+    assert lanceur.modifiable_par_le_compte(protege.parent) is modifiable
+    if modifiable:
+        with pytest.raises(LancementRefuse, match="parent du journal"):
+            exiger_journal_protege(protege, lire_attributs=avec_append)
+    else:
+        assert exiger_journal_protege(protege, lire_attributs=avec_append) is None
+
+
+@sans_root
+def test_t6_k18_un_vrai_repertoire_de_root_ferme_n_est_pas_modifiable():
+    # Lecture seule des metadonnees de `/` ; rien n'est touche.
+    racine = os.stat("/")
+    if racine.st_uid != 0 or racine.st_mode & 0o022:
+        pytest.skip("/ n'est pas a root en 0755 ou moins sur cette machine")
+    assert lanceur.modifiable_par_le_compte(Path("/")) is False
+
+
+@sans_root
+def test_t6_k18_un_repertoire_partage_comme_tmp_est_modifiable():
+    tmp = os.stat("/tmp")
+    if not tmp.st_mode & 0o002:
+        pytest.skip("/tmp n'est pas inscriptible par les autres sur cette machine")
+    assert lanceur.modifiable_par_le_compte(Path("/tmp")) is True
+
+
+def test_t6_k18_un_parent_modifiable_injecte_est_refuse(protege):
+    with pytest.raises(LancementRefuse, match="parent du journal"):
+        exiger_journal_protege(
+            protege, lire_attributs=avec_append, parent_modifiable=lambda p: True
+        )
+
+
+@pytest.mark.parametrize("panne", [PermissionError, FileNotFoundError, OSError])
+def test_t6_k18_un_parent_illisible_est_refuse(protege, panne):
+    def parent_modifiable(parent):
+        raise panne(errno.EACCES, "banc")
+
+    with pytest.raises(LancementRefuse, match="illisible"):
+        exiger_journal_protege(
+            protege, lire_attributs=avec_append, parent_modifiable=parent_modifiable
+        )
+
+
+def test_t6_k18_preparer_lancement_refuse_un_parent_modifiable_et_rend_le_verrou(
+    monde, depot_et_home_factices
+):
+    appels = []
+    with pytest.raises(LancementRefuse, match="parent du journal"):
+        monde.preparer(
+            parent_modifiable=lambda p: appels.append(p) or True,
+            version_moteur=lambda *a: pytest.fail("moteur interroge apres un refus"),
+        )
+    assert appels == [monde.journal.parent]
+    os.close(prendre_verrou(monde.execution))
+
+
+def test_t6_k18_main_relaie_parent_modifiable_et_ne_lance_pas_le_moteur(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    assert main(arguments(monde), parent_modifiable=lambda p: True) != 0
+    assert "parent du journal" in capsys.readouterr().err
+    assert faux_moteur["exec"] == []
+
+
+@pytest.mark.parametrize(
+    "numero", [errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL, errno.EIO, errno.EACCES]
+)
+def test_t6_k19_des_attributs_illisibles_nomment_le_geste_root(protege, numero):
+    def lire(fichier):
+        raise OSError(numero, "banc")
+
+    with pytest.raises(LancementRefuse) as exc:
+        exiger_journal_protege(
+            protege, lire_attributs=lire, parent_modifiable=lambda p: False
+        )
+    message = str(exc.value)
+    assert str(protege / "journal.jsonl") in message
+    for geste in ("root", "touch", "chown", "chmod 600", "chattr +a"):
+        assert geste in message, (geste, message)
+
+
+@pytest.mark.parametrize("profondeur", [0, 1, 3])
+def test_t6_p5_preparer_lancement_ne_cree_aucun_repertoire_de_journal(
+    monde, depot_et_home_factices, profondeur
+):
+    monde.journal.rmdir()
+    journal = monde.journal
+    for i in range(profondeur):
+        journal = journal / f"n{i}"
+    avant = set(monde.arbre(monde.srv))
+    with pytest.raises(LancementRefuse, match="root") as exc:
+        monde.preparer(journal=journal)
+    assert "absent" in str(exc.value)
+    assert not monde.journal.exists()
+    crees = set(monde.arbre(monde.srv)) - avant
+    assert all(
+        Path(c).is_relative_to(monde.execution) or Path(c).is_relative_to(monde.config)
+        for c in crees
+    ), crees
+    os.close(prendre_verrou(monde.execution))
+
+
+def test_t6_p5_main_refuse_un_journal_absent_sans_le_creer(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    monde.journal.rmdir()
+    assert main(arguments(monde)) != 0
+    assert "root" in capsys.readouterr().err
+    assert not monde.journal.exists()
+    assert faux_moteur["exec"] == []

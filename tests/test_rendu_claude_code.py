@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -24,11 +25,32 @@ from sophia.rendu_claude_code import (
     outils_de,
     outils_interdits_de,
     rendre_agent,
-    rendre_profil,
-    rendre_settings_projet,
+    rendre_hooks,
+    rendre_settings_managed,
     rendre_settings_utilisateur,
     verifier_capacites,
 )
+from sophia.rendu_claude_code import rendre_profil as rendre_profil_pour
+from sophia.rendu_claude_code import (
+    rendre_settings_projet as rendre_settings_projet_pour,
+)
+
+COMMANDE = ("/opt/sophia/venv/bin/python", "-I", "-m", "sophia.crochet_claude_code")
+EXECUTION = Path("/srv/sophia/run")
+JOURNAL = Path("/srv/sophia/journal")
+
+
+def rendre_profil(agents=None):
+    return rendre_profil_pour(
+        agents, commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+    )
+
+
+def rendre_settings_projet():
+    return rendre_settings_projet_pour(
+        commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+    )
+
 
 CNF = Capacite.CONTENU_NON_FIABLE
 DP = Capacite.DONNEES_PRIVEES
@@ -568,8 +590,12 @@ def test_l_ordre_de_construction_des_capacites_ne_change_pas_le_rendu():
 
 
 def test_aucun_chemin_ni_horodatage_dans_le_rendu():
-    for texte in rendre_profil().fichiers_execution.values():
-        assert not re.search(r"/home/|/srv/|/tmp/|\b20\d\d-\d\d-\d\d", texte)
+    """Seuls les chemins donnes par l'appelant paraissent, et dans les hooks."""
+    for chemin, texte in rendre_profil().fichiers_execution.items():
+        if chemin == ".claude/settings.json":
+            texte = texte.replace(str(EXECUTION), "").replace(str(JOURNAL), "")
+            texte = texte.replace(COMMANDE[0], "")
+        assert not re.search(r"/home/|/srv/|/tmp/|/opt/|\b20\d\d-\d\d-\d\d", texte)
 
 
 # --- constat 4 : le Lecteur ne lit pas le profil ------------------------
@@ -714,3 +740,237 @@ def test_aucun_agent_ne_depasse_sa_declaration(nom):
     agent = next(a for a in AGENTS if a.nom == nom)
     assert capacites_des_outils(outils_de(agent)) <= agent.capacites
     verifier_capacites(agent)
+
+
+# --- V0-2a : hooks du crochet --------------------------------------------
+
+EVENEMENTS = ["PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "ConfigChange"]  # fmt: skip
+FERMES = ["PreToolUse", "PermissionRequest", "ConfigChange"]
+NON_BLOQUANTS = ["PostToolUse", "PostToolUseFailure"]
+
+
+def hooks_rendus(commande=COMMANDE, execution=EXECUTION, journal=JOURNAL):
+    return rendre_hooks(commande, execution=execution, journal=journal)
+
+
+def crochet_de(evenement, **kw):
+    (entree,) = hooks_rendus(**kw)[evenement]
+    assert entree["matcher"] == "*"
+    (crochet,) = entree["hooks"]
+    return crochet
+
+
+def test_les_hooks_couvrent_exactement_les_cinq_evenements():
+    assert sorted(hooks_rendus()) == sorted(EVENEMENTS)
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_chaque_evenement_a_une_entree_unique_sur_tout_outil(evenement):
+    entrees = hooks_rendus()[evenement]
+    assert len(entrees) == 1
+    assert entrees[0]["matcher"] == "*"
+    assert len(entrees[0]["hooks"]) == 1
+    assert entrees[0]["hooks"][0]["type"] == "command"
+
+
+@pytest.mark.parametrize("evenement", FERMES)
+def test_les_evenements_qui_peuvent_bloquer_echouent_ferme(evenement):
+    assert crochet_de(evenement)["onFailure"] == "block"
+
+
+@pytest.mark.parametrize("evenement", NON_BLOQUANTS)
+def test_les_evenements_apres_l_outil_n_ont_pas_onFailure_block(evenement):
+    assert crochet_de(evenement).get("onFailure") != "block"
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_le_delai_du_hook_est_un_entier_borne(evenement):
+    delai = crochet_de(evenement)["timeout"]
+    assert type(delai) is int
+    # Au-dessus de l'echeance interne du crochet (2 s), bien en dessous du defaut du
+    # moteur (600 s) : un crochet bloque ne tient pas la session.
+    assert 2 < delai <= 60
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_le_hook_est_en_forme_exec_avec_un_interpreteur_absolu(evenement):
+    crochet = crochet_de(evenement)
+    assert crochet["command"] == COMMANDE[0]
+    assert Path(crochet["command"]).is_absolute()
+    assert isinstance(crochet["args"], list)
+    assert all(type(a) is str for a in crochet["args"])
+    assert "shell" not in crochet
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_les_args_portent_l_isolation_le_module_l_evenement_et_les_chemins(evenement):
+    args = crochet_de(evenement)["args"]
+    assert args[0] == "-I"
+    assert args[:3] == ["-I", "-m", "sophia.crochet_claude_code"]
+    assert args[3] == evenement
+    assert args[args.index("--execution") + 1] == str(EXECUTION)
+    assert args[args.index("--journal") + 1] == str(JOURNAL)
+    assert args.count("--execution") == args.count("--journal") == 1
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_le_hook_ne_passe_pas_les_chemins_par_l_environnement(evenement):
+    assert "env" not in crochet_de(evenement)
+
+
+def test_un_chemin_a_metacaracteres_reste_un_seul_argument_intact():
+    execution = Path("/srv/a b;rm -rf $HOME/`id`/run")
+    journal = Path("/srv/j'\"\n&&x/journal")
+    args = crochet_de("PreToolUse", execution=execution, journal=journal)["args"]
+    assert args[args.index("--execution") + 1] == str(execution)
+    assert args[args.index("--journal") + 1] == str(journal)
+    assert crochet_de("PreToolUse", execution=execution)["command"] == COMMANDE[0]
+
+
+def test_la_commande_est_reprise_telle_quelle_sans_etre_resolue(tmp_path):
+    lien = tmp_path / "venv" / "bin" / "python"
+    lien.parent.mkdir(parents=True)
+    lien.symlink_to("/usr/bin/env")
+    commande = (str(lien), "-I", "-m", "sophia.crochet_claude_code")
+    crochet = crochet_de("PreToolUse", commande=commande)
+    assert crochet["command"] == str(lien)
+
+
+@pytest.mark.parametrize(
+    "commande",
+    [
+        ("python3", "-I", "-m", "sophia.crochet_claude_code"),
+        ("./python", "-I"),
+        ("bin/python",),
+        ("",),
+        (),
+        ("~/python",),
+    ],
+    ids=ascii,
+)
+def test_une_commande_non_absolue_est_refusee(commande):
+    with pytest.raises(DefinitionInvalide):
+        hooks_rendus(commande=commande)
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(
+            commande_crochet=commande, execution=EXECUTION, journal=JOURNAL
+        )
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(
+            None, commande_crochet=commande, execution=EXECUTION, journal=JOURNAL
+        )
+
+
+@pytest.mark.parametrize(
+    "execution,journal",
+    [
+        (Path("run"), JOURNAL),
+        (EXECUTION, Path("journal")),
+        (Path("."), Path(".")),
+    ],
+)
+def test_des_chemins_relatifs_sont_refuses(execution, journal):
+    with pytest.raises(DefinitionInvalide):
+        hooks_rendus(execution=execution, journal=journal)
+
+
+def test_rendre_les_hooks_ne_modifie_pas_la_commande_donnee():
+    commande = list(COMMANDE)
+    hooks_rendus(commande=commande)
+    assert commande == list(COMMANDE)
+
+
+def test_deux_rendus_des_hooks_sont_identiques():
+    assert hooks_rendus() == hooks_rendus()
+    assert json.dumps(hooks_rendus()) == json.dumps(hooks_rendus())
+
+
+def test_deux_rendus_des_reglages_et_du_profil_sont_identiques():
+    assert rendre_settings_projet() == rendre_settings_projet()
+    assert rendre_settings_managed() == rendre_settings_managed()
+    a, b = rendre_profil(), rendre_profil()
+    assert dict(a.fichiers_execution) == dict(b.fichiers_execution)
+
+
+def test_les_chemins_et_la_commande_donnes_changent_le_rendu():
+    base = rendre_settings_projet()
+    autre = rendre_settings_projet_pour(
+        commande_crochet=COMMANDE,
+        execution=Path("/srv/autre/run"),
+        journal=JOURNAL,
+    )
+    assert autre != base and "/srv/autre/run" in autre and "/srv/autre/run" not in base
+    autre = rendre_settings_projet_pour(
+        commande_crochet=COMMANDE, execution=EXECUTION, journal=Path("/srv/autre/j")
+    )
+    assert "/srv/autre/j" in autre and "/srv/autre/j" not in base
+    autre = rendre_settings_projet_pour(
+        commande_crochet=("/usr/bin/python3", *COMMANDE[1:]),
+        execution=EXECUTION,
+        journal=JOURNAL,
+    )
+    assert "/usr/bin/python3" in autre and "/usr/bin/python3" not in base
+
+
+def test_les_reglages_du_projet_portent_les_hooks_et_le_profil_aussi():
+    assert projet()["hooks"] == hooks_rendus()
+    profil = json.loads(rendre_profil().fichiers_execution[".claude/settings.json"])
+    assert profil["hooks"] == hooks_rendus()
+
+
+def test_les_hooks_n_effacent_pas_les_garde_fous_existants():
+    s = projet()
+    assert s["permissions"]["defaultMode"] == "dontAsk"
+    assert s["permissions"]["disableBypassPermissionsMode"] == "disable"
+    assert s["agent"] == "sophia"
+    assert "Bash" in s["permissions"]["deny"]
+
+
+def tous_les_reglages():
+    yield "projet", rendre_settings_projet()
+    yield "utilisateur", rendre_settings_utilisateur()
+    yield "managed", rendre_settings_managed()
+    yield from rendre_profil().fichiers_execution.items()
+    yield "hooks", json.dumps(hooks_rendus())
+
+
+@pytest.mark.parametrize("nom,texte", list(tous_les_reglages()), ids=lambda x: x[:30])
+def test_aucun_reglage_ne_coupe_les_hooks(nom, texte):
+    """`disableAllHooks` eteint le crochet ; `allowManagedHooksOnly` l'ignore."""
+    assert "disableAllHooks" not in texte, nom
+    assert "allowManagedHooksOnly" not in texte, nom
+    assert "disableHooks" not in texte, nom
+
+
+# --- V0-2a : reglages geres ----------------------------------------------
+
+
+def managed():
+    return json.loads(rendre_settings_managed())
+
+
+def test_les_reglages_geres_n_acceptent_que_les_mods_geres():
+    options = managed()["pluginConfigs"]["cc-plugin-sec-default@builtin"]["options"]
+    assert options["allowManagedModsOnly"] is True
+
+
+def test_les_reglages_geres_desactivent_le_chargement_lateral():
+    assert managed()["disableSideloadFlags"] is True
+
+
+def test_les_reglages_geres_sont_du_json_termine_par_un_saut_de_ligne():
+    texte = rendre_settings_managed()
+    assert texte.endswith("\n")
+    assert isinstance(json.loads(texte), dict)
+
+
+def test_les_reglages_geres_ne_portent_ni_hooks_ni_chemins_ni_agent():
+    s = managed()
+    assert "hooks" not in s and "agent" not in s
+    assert "/srv/" not in rendre_settings_managed()
+
+
+def test_les_reglages_geres_n_activent_aucun_mod_ni_serveur():
+    s = managed()
+    assert not any(s.get("enabledPlugins", {}).values())
+    assert "mcpServers" not in s

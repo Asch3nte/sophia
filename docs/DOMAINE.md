@@ -64,6 +64,44 @@ reel a ce jour : M1 a M6 restent a faire (`RESTE_A_FAIRE.md`, V0-1).
   contournement des protections. Statut : Documente (conditions d'Anthropic) ;
   lecture non juridique, a ne pas tenir pour un avis.
 
+### Garde-fous V0-2a (branche `v0-2a-garde-fous`, non fusionnee)
+
+Gestes root, procedures et inventaire complet : `docs/EXPLOITATION.md`. Ici,
+seulement ce qui oriente une decision de conception. « Lu » = lu dans le binaire
+2.1.319 sans l'executer : pas une mesure. Aucun de ces faits n'est mesure : M7 a
+M11 restent a faire (`RESTE_A_FAIRE.md`).
+
+- **Frontiere de securite** (decision de la personne, 2026-11-09) : les
+  garde-fous protegent contre le modele et contre les tiers, **pas** contre du
+  code arbitraire execute sous le compte Unix `sophia` (substitution du journal,
+  FUSE, ptrace du crochet). D'ou : aucun outil qui execute du code avant un
+  ecrivain/decideur separe sous un autre compte. Statut : decision.
+- **Un hook en echec est ouvert par defaut** : timeout, crash, executable absent,
+  JSON invalide, code autre que 0 ou 2 ne bloquent pas. Statut : Documente.
+- **`onFailure: "block"`** (>= 2.1.295) fait d'un echec un blocage ; sans effet
+  sur Stop, SubagentStop et les hooks `async`. Statut : Documente ; « tout echec
+  non `succeeded` bloque, sauf `cancelled` » : lu. En dessous de 2.1.295, la cle
+  serait ignoree avec un simple avertissement : Suppose — d'ou le refus du
+  lanceur.
+- **`PostToolUse` ne bloque pas** : l'outil a deja tourne. Consequence pour V0-2b :
+  le filtrage de la sortie du Lecteur ne peut pas reposer sur PostToolUse seul.
+  Statut : Documente.
+- **`PermissionRequest` n'honore pas le code 2** : le refus passe par la decision
+  JSON `deny`. Statut : Documente. Tourne-t-il sous `dontAsk` : Suppose (M9).
+- **Aucun delai sur les invites du moteur** : sans reponse, la session attend ;
+  ce n'est pas un refus. L'echeance de la validation humaine est donc dans notre
+  code. Statut : Documente.
+- **`dontAsk` ne suffit pas** : Remote Control permet de changer de mode depuis le
+  telephone. Statut : Documente (M10).
+- **Mods** : sans reglages geres, un mod peut approuver ce que `deny` et les hooks
+  refusent, et les hooks projet passent apres les mods. Statut : Documente ;
+  emplacement des cles de parade : lu.
+- **Confiance du dossier** : les hooks ne s'executent pas tant que
+  `hasTrustDialogAccepted` n'est pas pose. Statut : Documente (M7).
+- **Rechargement a chaud** des hooks et permissions. Statut : Documente.
+- **Principal reconnu** a `agent_type` sophia sans `agent_id`. Statut : Suppose
+  (M7).
+
 ## Pieges connus
 
 - Le bloc `env` du projet ne peut pas poser `CLAUDE_CONFIG_DIR` : seul le lanceur

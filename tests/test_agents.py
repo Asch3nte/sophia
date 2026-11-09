@@ -440,14 +440,18 @@ def test_un_agent_sous_contrat_sans_action_exterieure_est_accepte(capacites):
 CODE_MAIN = """
 import sys
 from sophia.lanceur import main
-sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3]]))
+sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4]]))
 """
 DELAI_PROMPT = 10.0
 
 
 def lancer_main(copie, tmp_path):
     return copie.lancer(
-        CODE_MAIN, tmp_path / "exec", tmp_path / "config", chemin=str(tmp_path / "bin")
+        CODE_MAIN,
+        tmp_path / "exec",
+        tmp_path / "config",
+        tmp_path / "journal",
+        chemin=str(tmp_path / "bin"),
     )
 
 

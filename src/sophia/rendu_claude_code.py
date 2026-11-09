@@ -7,10 +7,12 @@ ici, a confirmer par les mesures M1 a M4. « Lu » : source embarquee du binaire
 """
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from sophia.agents import (
+    AGENT_PRINCIPAL,
     Capacite,
     DefinitionAgent,
     DefinitionInvalide,
@@ -28,7 +30,6 @@ _RESEAU = frozenset({Capacite.CONTENU_NON_FIABLE, Capacite.ACTION_EXTERIEURE})
 _DONNEES_TIERCES = frozenset({Capacite.CONTENU_NON_FIABLE, Capacite.DONNEES_PRIVEES})
 _TOUT = frozenset(Capacite)
 
-AGENT_PRINCIPAL = "sophia"
 
 # Les outils connus a la version mesuree, classes par capacite : ce releve ne vaut
 # que pour elle, et aucune liste ne peut se dire complete. Sert aussi de liste
@@ -142,7 +143,7 @@ class CapaciteNonDeclaree(ValueError):
 
 @dataclass(frozen=True)
 class ProfilRendu:
-    """`fichiers_execution` : chemin sous `.claude/`, relatif au repertoire d'execution."""
+    """`fichiers_execution` : chemin sous `.claude/`, relatif a l'execution."""
 
     fichiers_execution: Mapping[str, str]
     settings_utilisateur: str
@@ -218,12 +219,79 @@ def _json(reglages: Mapping[str, object]) -> str:
     return json.dumps(reglages, ensure_ascii=False, indent=2) + "\n"
 
 
-def rendre_settings_projet() -> str:
+# Au-dessus de l'echeance interne du crochet (2 s) : il refuse avant que le moteur
+# n'abandonne, abandon qui ne vaut refus que par `onFailure`.
+DELAI_CROCHET_S = 10
+MODULE_CROCHET = "sophia.crochet_claude_code"
+# Evenement de hook -> echec ferme. Ce qui est dit du protocole vient de l'avis
+# expert V0-2a §1 (documentation lue, non verifie ici, mesures M7 a M9), sauf
+# « lu » : binaire 2.1.319, sans l'executer. `onFailure` se lit sur l'objet de hook
+# lui-meme, a cote de `command` et `args` (lu, `pee()` et la cle d'identite d'un
+# hook) ; il est ignore pour un hook `async` (lu). PostToolUse ne peut rien bloquer :
+# l'outil a deja tourne, un echec du crochet n'y change rien.
+_EVENEMENTS_CROCHET: Mapping[str, bool] = {
+    "PreToolUse": True,
+    "PermissionRequest": True,
+    "PostToolUse": False,
+    "PostToolUseFailure": False,
+    "ConfigChange": True,
+}
+
+
+def rendre_hooks(
+    commande: Sequence[str], *, execution: Path, journal: Path
+) -> dict[str, object]:
+    """Les hooks du crochet, un par evenement, tous sur tout outil (`matcher` « * »).
+
+    Forme exec, `command` et `args`, sans shell : le repertoire courant du moteur est
+    le repertoire d'execution, rien n'y est interprete. `commande[0]` doit etre
+    absolu, suivi de `-I` (mode isole), comme `execution` et `journal`, deja resolus par
+    le lanceur ; sinon `DefinitionInvalide`. Les chemins passent par les arguments, pas
+    par l'environnement que le moteur transmet.
+    """
+    commande = tuple(commande)
+    if (
+        not commande
+        or not all(type(partie) is str and partie for partie in commande)
+        or not Path(commande[0]).is_absolute()
+        or len(commande) < 2
+        or commande[1] != "-I"
+        or not execution.is_absolute()
+        or not journal.is_absolute()
+    ):
+        raise DefinitionInvalide("commande du crochet ou chemins non absolus")
+    hooks: dict[str, object] = {}
+    for evenement, ferme in _EVENEMENTS_CROCHET.items():
+        crochet: dict[str, object] = {
+            "type": "command",
+            "command": commande[0],
+            "args": [
+                *commande[1:],
+                evenement,
+                "--execution",
+                str(execution),
+                "--journal",
+                str(journal),
+            ],
+            "timeout": DELAI_CROCHET_S,
+        }
+        if ferme:
+            crochet["onFailure"] = "block"
+        hooks[evenement] = [{"matcher": "*", "hooks": [crochet]}]
+    return hooks
+
+
+def rendre_settings_projet(
+    *, commande_crochet: Sequence[str], execution: Path, journal: Path
+) -> str:
     return _json(
         {
             "agent": AGENT_PRINCIPAL,
             "autoMemoryEnabled": False,
             "disableClaudeAiConnectors": True,
+            "hooks": rendre_hooks(
+                commande_crochet, execution=execution, journal=journal
+            ),
             "permissions": {
                 "blockReadsOutsideWorkingDirectories": True,
                 "disableBypassPermissionsMode": "disable",
@@ -238,11 +306,41 @@ def rendre_settings_utilisateur() -> str:
     return _json({"syncClaudeAiSkills": False, "syncClaudeAiPlugins": False})
 
 
-def rendre_profil(agents: Iterable[DefinitionAgent] | None = None) -> ProfilRendu:
+# Le module de securite livre avec le moteur, par son nom lu dans le binaire 2.1.319.
+_MODULE_SECURITE = "cc-plugin-sec-default@builtin"
+
+
+def rendre_settings_managed() -> str:
+    """Reglages geres, a installer par root dans /etc/claude-code/ : rendu seul.
+
+    Lu dans le binaire 2.1.319 : `allowManagedModsOnly` sous
+    `pluginConfigs[<module>].options` des reglages de politique (`xlo()`),
+    `disableSideloadFlags` a leur premier niveau (`zq()`). Sans eux, un mod pourrait
+    approuver ce que les refus et le crochet refusent (avis expert V0-2a §1, non
+    verifie ici).
+    """
+    return _json(
+        {
+            "disableSideloadFlags": True,
+            "pluginConfigs": {
+                _MODULE_SECURITE: {"options": {"allowManagedModsOnly": True}}
+            },
+        }
+    )
+
+
+def rendre_profil(
+    agents: Iterable[DefinitionAgent] | None = None,
+    *,
+    commande_crochet: Sequence[str],
+    execution: Path,
+    journal: Path,
+) -> ProfilRendu:
     """Rend tout le profil, de facon deterministe ; refuse un ensemble invalide.
 
     Sans `agents`, les definitions reelles. Un ensemble sans l'agent principal est
-    refuse : les reglages rendus le designent.
+    refuse : les reglages rendus le designent. `commande_crochet`, `execution` et
+    `journal` : voir `rendre_hooks`.
     """
     agents = charger_agents() if agents is None else tuple(agents)
     verifier_definitions(agents)
@@ -251,5 +349,7 @@ def rendre_profil(agents: Iterable[DefinitionAgent] | None = None) -> ProfilRend
     fichiers = {
         f".claude/agents/{agent.nom}.md": rendre_agent(agent) for agent in agents
     }
-    fichiers[".claude/settings.json"] = rendre_settings_projet()
+    fichiers[".claude/settings.json"] = rendre_settings_projet(
+        commande_crochet=commande_crochet, execution=execution, journal=journal
+    )
     return ProfilRendu(fichiers, rendre_settings_utilisateur())
