@@ -9,6 +9,7 @@ d'echo. Perimetre et principes : `docs/cadrage.md`.
 - **Commandes** : `.claude/project.json`, seule source de verite.
 - **Domaine et invariants** : `docs/DOMAINE.md`.
 - **Suivi** : `RESTE_A_FAIRE.md`.
+- **Exploitation et garde-fous** : `docs/EXPLOITATION.md`.
 
 ## L'atelier, par defaut
 

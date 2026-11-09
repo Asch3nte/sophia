@@ -35,9 +35,19 @@
     "Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur",
     "Le Lecteur ne renvoie que des champs types, jamais de texte libre",
     "Paiements : Sophia prepare, l'utilisateur signe. Suppressions et envois : validation humaine, refus par defaut sans reponse",
-    "Rien n'est expose sur Internet : tout passe par le tailnet",
+    "Rien n'est expose sur Internet : tout passe par le tailnet, sauf Remote Control, canal transitoire sortant via Anthropic jusqu'a la PWA",
     "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee",
     "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur"
   ],
-  "zones_de_risque": []
+  "zones_de_risque": [
+    {"chemins": ["src/sophia/sortie_lecteur.py"], "signaux": ["entree-tierce", "invariant"], "niveau": 2, "raison": "contrat de sortie du Lecteur : JSON tiers, champs types seulement (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/agents.py"], "signaux": ["invariant"], "niveau": 2, "raison": "definitions des agents : regle de deux et droits dont derive la politique (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/rendu_claude_code.py"], "signaux": ["invariant", "etat-externe"], "niveau": 2, "raison": "reglages et hooks rendus pour le moteur : garde-fous dans le code (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/lanceur.py"], "signaux": ["etat-externe", "entree-tierce", "concurrence"], "niveau": 2, "raison": "verifie et ecrit execution, config dir et journal, sous verrou (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/lecture.py"], "signaux": ["ressource", "entree-tierce"], "niveau": 2, "raison": "lecture bornee de fichiers poses par un tiers (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/crochet_claude_code.py"], "signaux": ["entree-tierce", "invariant", "temps", "ressource"], "niveau": 2, "raison": "crochet en echec ferme : stdin du moteur, echeance, refus par defaut (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/politique.py"], "signaux": ["invariant"], "niveau": 2, "raison": "politique de refus par defaut, derivee des definitions (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/validation.py"], "signaux": ["temps", "invariant"], "niveau": 2, "raison": "validation humaine : refus sans reponse ou a echeance (avis expert V0-2a §6, valide le 2026-11-08)"},
+    {"chemins": ["src/sophia/journal.py"], "signaux": ["etat-externe", "concurrence", "invariant"], "niveau": 2, "raison": "journal en ajout seul et chaine, ecrivains simultanes (avis expert V0-2a §6, valide le 2026-11-08)"}
+  ]
 }
