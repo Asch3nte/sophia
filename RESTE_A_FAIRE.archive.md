@@ -14,3 +14,7 @@
 ### En cours — archive le 2026-11-09
 
 - ~~**V0-2b2a Deux schemas et magasin** — Architecture C decidee par la personne : Lecteur hors de la boucle de Sophia (session `-p` lancee par notre code). Schema d'entree a textes bornes (`SCHEMA_SORTIE` cote Sophia : references aleatoires `ref_*` attribuees par notre code, jamais de texte) ; magasin 0400 sans reecriture (`src/sophia/magasin.py`, `ranger_sortie`). IBAN connu → identifiant local, inconnu → reference + anomalie `iban_inconnu` ; confrontation des textes au `.txt` source ; horodatages UTC / date civile. 3 passes adverses (budget predit 2), plus grave C1 corrige.~~ ✅ **fait** (2026-11-09) — PR #3, commit cbb2da9, merge 35e70dd sur main
+
+### En cours / V0-2 / V0-2b2b — archive le 2026-11-09
+
+- ~~**SL1 Fermer la delegation au Lecteur** : `lecteur` retire de `delegue_a` de sophia ; `_sortie_contrainte` retiree (CR1) ; `run_in_background` admis au crochet a `false` booleen seul (D1) ; refus de `permission_mode == "auto"` (D4, motif `mode_refuse`) ; borne de profondeur 64 dans `decoder_strict` ; regle « un droit implique sa capacite » (`agents.CAPACITES_PAR_DROIT`, `verifier_droits`). Portes vertes, 3070 bancs, deux passes adverses sur trois, claude-security non lance (voulu).~~ ✅ **fait** (2026-11-09) — PR #4 fusionnee dans main (9f81ec8, contenu 5f851b7). Restes ouverts laisses au fichier actif (verification humaine, dettes -> SL2, residus, observation outillage).

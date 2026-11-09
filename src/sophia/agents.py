@@ -17,8 +17,11 @@ from sophia.sortie_lecteur import SCHEMA_LECTEUR, Objet
 
 # Un nom devient un chemin de fichier et entre dans `Agent(...)` au rendu.
 NOM_AGENT = re.compile(r"[a-z][a-z0-9-]{0,31}", re.ASCII)
-# L'agent du fil principal : celui que le moteur lance, et le seul qui delegue.
+# L'agent du fil principal du profil de Sophia, le seul qui delegue.
 AGENT_PRINCIPAL = "sophia"
+# Les agents dont un profil peut faire son fil principal, et nul autre : le Lecteur
+# tourne dans un profil a lui (registre V0-2b2b, decision D5).
+PRINCIPAUX: frozenset[str] = frozenset({AGENT_PRINCIPAL, "lecteur"})
 
 
 class Capacite(StrEnum):
@@ -49,9 +52,11 @@ class DefinitionAgent:
     """Un agent.
 
     `contexte_isole` : il ne recoit aucun contexte de projet. `contrat_sortie` : le
-    schema que sa sortie devrait respecter ; rien ne le lit aujourd'hui (ni rendu,
-    ni crochet, ni validation : verifie par `grep`), il n'est qu'une declaration.
-    Il n'exempte de rien la regle de deux, voir `verifier_fermeture`.
+    schema que sa sortie devrait respecter. Le rendu ne lit que sa presence, qui
+    donne l'outil de sortie structuree (`rendu_claude_code.outils_de`) ; le schema
+    lui-meme, rien ne le lit aujourd'hui (ni rendu, ni crochet, ni validation :
+    verifie par `grep`). Il n'exempte de rien la regle de deux, voir
+    `verifier_fermeture`.
     """
 
     nom: str

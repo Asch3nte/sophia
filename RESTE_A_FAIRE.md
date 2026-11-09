@@ -2,6 +2,9 @@
 
 > Mis a jour le 2026-11-09
 >
+> Etat present : V0-2b2b SL1 fusionne ; SL2a (profils rendus) en cours sur
+> `v0-2b2b-sl2a`, PR #5 ouverte (dbd62dd), non fusionnee ; SL2b a faire.
+>
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
 > fin de fichier (`cat >>`), rayee `~~texte~~ ✅ **fait** (AAAA-MM-JJ)` — et
@@ -15,32 +18,21 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b (SL1 : PR #4 ouverte, 5f851b7, non fusionnee) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a en cours sur `v0-2b2b-sl2a` (PR #5 ouverte, dbd62dd, non fusionnee), SL2b a faire ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
     reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
-    - **SL1 Fermer la delegation au Lecteur** : **fait sur la branche
-      `v0-2b2b-sl1` : PR #4 ouverte (5f851b7), non fusionnee** (portes vertes, 3070 bancs ; deux
-      passes adverses sur trois, closes ; claude-security non lance, voulu). Contenu :
-      `lecteur` retire de `delegue_a` de sophia ; `_sortie_contrainte` retiree (CR1) ;
-      `run_in_background` admis au crochet a `false` booleen seul (D1) ; refus de
-      `permission_mode == "auto"` (D4, motif `mode_refuse`, avant chargement des
-      definitions) ; borne de profondeur 64 dans `decoder_strict` ; regle « un droit
-      implique sa capacite » (`agents.CAPACITES_PAR_DROIT`, `verifier_droits`). Reste a
-      faire pour clore : commit, fusion, puis archivage de cette entree.
-      **Jusqu'a la fusion de SL1, sur `main`, toute delegation de Sophia reste refusee**
-      (`run_in_background` hors de `CLES_DELEGUER`) ; apres, elle est permise vers
-      comptable, operateur, contradicteur seuls. Entre SL1 et SL4b aucun document
+    - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
+      delegation est permise vers comptable, operateur, contradicteur seuls
+      (`run_in_background` admis a `false` seul). Entre SL1 et SL4b aucun document
       n'est lisible : voulu.
       - **verification humaine apres fusion** : delegation reelle sophia -> comptable
-        avec `run_in_background` a `false` = ligne `permis` au journal (non faite) ;
-      - **dettes SL1 a recouvrer en SL2** : bancs `Read` de la boite d'entree prouves
-        de bout en bout par `main` sous definitions reelles (aujourd'hui non
-        prouvables : aucun appelant autorise ; `test_seul_le_lecteur_peut_lire`
-        prouve « personne ne lit ») ; `tests/definitions_banc.py` (jeu de banc, non
-        suivi) a retirer au profit du principal reel ;
-      - **residus SL1** : SF3 mode `permission_mode` non hachable -> `erreur_interne`,
+        avec `run_in_background` a `false` = ligne `permis` au journal (non faite ;
+        faisable, SL1 etant fusionne). Elle confirmera aussi que le refus de
+        `ListAgents` au `deny` du profil sophia ne gene pas `Agent(...)` (lu dans le
+        binaire 2.1.319 : ListAgents = ListPeers ; non mesure) ;
+      - **residus SL1 (livre)** : SF3 mode `permission_mode` non hachable -> `erreur_interne`,
         refus ferme, anterieur au lot, non corrige (ferme) ; `ulimit -s` <= 64 Kio :
         l'interpreteur meurt avant `main`, code de sortie hors 0/2 (effet cote moteur
         non mesure) ; profondeur legitime d'un vrai `tool_input` non mesuree
@@ -51,13 +43,32 @@
       - **observation outillage** : `delta == complet (3069)` sur ce lot, le delta
         s'escalade en complet ; verifier `tests.unites` du manifeste (fichier non
         rattache ?) ; `atelier-tests.py delta -- crochet` prend le filtre pour un
-        chemin.
-    - **SL2 Session du Lecteur : profil et reconnaissance** (apres SL1 ; decision D5
-      avant) : profil propre (seul agent `lecteur`, `agent: lecteur`, crochet recevant
-      le principal attendu, `deny`) ; la politique reconnait le principal attendu
-      seul ; `StructuredOutput` permis au principal lecteur seul (b) ; le profil sophia
-      ne porte plus `lecteur.md` (a revoir aussi, dans `rendu_claude_code.py`,
-      les outils fiables et `_NON_REFUSES`). (e) avant le premier usage reel. Porte les dettes SL1 ci-dessus.
+        chemin. De nouveau le cas sur SL2a : delta = complet = 3161.
+    - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
+      **SL2b** (decision personne 2026-11-09). Contrat : registre
+      `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
+      - **SL2a Profils rendus** — fait sur la branche `v0-2b2b-sl2a`, **PR #5 ouverte (dbd62dd),
+        non fusionnee**. Deux profils, `sophia` et `lecteur`, par principal de l'ensemble
+        ferme `PRINCIPAUX` (`rendu_claude_code.agents_du_profil`, `rendre_profil`) ;
+        profil sophia sans `lecteur.md`, `Read` et `StructuredOutput` refuses ; profil
+        lecteur : `lecteur.md` seul, `StructuredOutput` dans `tools` hors
+        `disallowedTools` (cause o4 levee) ; refus derive par profil
+        (`refus_du_profil`), `REFUS_PROJET` et `_NON_REFUSES` supprimes ; le lanceur
+        n'ecrit que le profil sophia. Portes vertes (delta 3161), relecture normale
+        (max C4 corrigee), passe adverse 1/3 sans constat, close par la regle d'arret.
+      - **SL2b Reconnaissance du principal et StructuredOutput** — a faire, session
+        neuve. Argument « principal attendu » du hook rendu ET accepte au crochet (tout
+        entier ici) ; politique et crochet comparent au principal attendu (cas du
+        contrat, point 2) ; `StructuredOutput` permis au seul principal lecteur (b),
+        `tool_input` au journal en empreinte ; **D8 : attribution du principal au
+        journal, en SL2b**, compatible avec `verifier_chaine` des lignes existantes ;
+        dettes SL1 ci-dessous ; voisin : nouvelle `ClasseAction`/motif et grammaire de
+        `journal._relire`. (e) avant le premier usage reel.
+      - **dettes SL1 a recouvrer en SL2b** : bancs `Read` de la boite d'entree prouves
+        de bout en bout par `main` sous definitions reelles (aujourd'hui non
+        prouvables : aucun appelant autorise ; `test_seul_le_lecteur_peut_lire`
+        prouve « personne ne lit ») ; `tests/definitions_banc.py` (jeu de banc, non
+        suivi) a retirer au profit du principal reel ;
       - **(b) `StructuredOutput` pour le Lecteur** : M5 mesure que `--json-schema` en
         `-p` exige l'outil `StructuredOutput`, sinon le schema est ignore en silence
         (`subtype: success`, texte libre). Aujourd'hui il est dans le
@@ -79,6 +90,9 @@
       module neutre pour les helpers de repertoire (CR8) ; garde CR2 (`Read` de tout
       chemin du magasin refuse, banc) ; confiance du dossier §3.8 c (voir « A
       faire »). **Mesure VM avant** : (c) lancer le lanceur deux fois + `ls config/skills`.
+      A revoir : les commentaires de `src/sophia/lanceur.py` (autour de l'ecriture du
+      profil et du verrou de l'execution, ceux qui nomment « le Lecteur » : `grep -n
+      Lecteur`) parlent du Lecteur dans l'execution de Sophia.
       - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** (deduit de M2, a
         confirmer) : le moteur cree `<config>/skills/` (synchro claude.ai) des qu'une
         session tourne avec la synchro active, et le laisse non vide (`.trash/`) apres
@@ -91,7 +105,8 @@
       D7) ; **preuve de crochet** (sortie acceptee seulement si le journal porte, pour
       le `session_id`, les `permis` `PreToolUse` Read et StructuredOutput ; neutralise
       (e)) ; (d) ; option de restriction du Lecteur au document. **Mesures VM avant** :
-      (e) reglage invalide en `-p` ; **sessions simultanees sur un meme config dir**
+      mesure demandee par l'expert : `-p --agent lecteur --json-schema` avec `tools: Read`
+      puis `Read, StructuredOutput` ; (e) reglage invalide en `-p` ; **sessions simultanees sur un meme config dir**
       (nouvelle, ajout de l'expert : conditionne D7) ; duree reelle `-p` sur
       txt/pdf/png ; `O_TMPFILE` sur `/srv/sophia/run`.
       - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
@@ -111,9 +126,10 @@
       l'implementeur de l'inventer.
     - **Decisions de la personne** : D1 (`run_in_background` = `false` seul), D3
       (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
-      **prises le 2026-11-09**, portees par SL1. A prendre : **D2** confiance en `-p`
-      (avant SL4a ; reco : interactif seul) ; **D5** emplacement du Lecteur (avant
-      SL2 ; reco : execution separee, profil propre) ; **D6** lecture des sorties par
+      **prises le 2026-11-09**, portees par SL1. **D5** (emplacement du Lecteur :
+      execution separee, profil propre) **prise le 2026-11-09**, portee par SL2a/SL4a.
+      **D8** (attribution du principal au journal, en SL2b) **prise le 2026-11-09**. A prendre : **D2** confiance en `-p`
+      (avant SL4a ; reco : interactif seul) ; **D6** lecture des sorties par
       Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
       mesure des sessions simultanees).
     - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
@@ -207,7 +223,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2 a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -245,7 +261,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   fd 1 rouvert par un `open` (aucun tel descripteur aujourd'hui).
 - **Mesures M7 a M11 sur la VM** : faites le 2026-11-09 en `-p` — M7 partielle
   (principal sans `agent_id`, crochets sans confiance), M11 (contredit
-  l'ensemble ferme : D1 prise, traitee par SL1, non fusionne), lecture des reglages geres
+  l'ensemble ferme : D1 prise, traitee par SL1, fusionne : PR #4), lecture des reglages geres
   (`disableSideloadFlags`). Restent : M7 en interactif, M8, M9, M10,
   `allowManagedModsOnly`, effet de `claude --version` sur le config dir et sa
   duree, `O_RDWR|O_APPEND` sous `chattr +a`. Liste : `docs/EXPLOITATION.md` §5.
@@ -324,6 +340,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   manuels de correctif par T6 et par le testeur de V0-2b1). Les `zones_de_risque` sont
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
+
+- **Banc instable** : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire[auto]`
+  rouge 1 fois sur 3 (assert sur la ligne de journal ; champ horodate suppose, non
+  verifie). Hors SL2a.
 
 ## Bloque
 

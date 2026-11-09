@@ -2,6 +2,8 @@
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,13 +19,14 @@ from sophia.agents import (
     verifier_noms,
 )
 from sophia.rendu_claude_code import (
+    _REFUS_EXPLICITES,
     CAPACITES_PAR_OUTIL,
-    REFUS_PROJET,
     CapaciteNonDeclaree,
     OutilNonClasse,
     capacites_des_outils,
     outils_de,
     outils_interdits_de,
+    refus_du_profil,
     rendre_agent,
     rendre_hooks,
     rendre_settings_managed,
@@ -34,21 +37,29 @@ from sophia.rendu_claude_code import rendre_profil as rendre_profil_pour
 from sophia.rendu_claude_code import (
     rendre_settings_projet as rendre_settings_projet_pour,
 )
+from sophia.sortie_lecteur import SCHEMA_LECTEUR
 
 COMMANDE = ("/opt/sophia/venv/bin/python", "-I", "-m", "sophia.crochet_claude_code")
 EXECUTION = Path("/srv/sophia/run")
 JOURNAL = Path("/srv/sophia/journal")
 
 
-def rendre_profil(agents=None):
+def rendre_profil(agents=None, principal="sophia"):
     return rendre_profil_pour(
-        agents, commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+        agents,
+        principal=principal,
+        commande_crochet=COMMANDE,
+        execution=EXECUTION,
+        journal=JOURNAL,
     )
 
 
-def rendre_settings_projet():
+def rendre_settings_projet(principal="sophia"):
     return rendre_settings_projet_pour(
-        commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+        principal=principal,
+        commande_crochet=COMMANDE,
+        execution=EXECUTION,
+        journal=JOURNAL,
     )
 
 
@@ -109,8 +120,15 @@ def champs(rendu: str) -> dict:
     return {c: (True if v == "true" else json.loads(v)) for c, v in cles.items()}
 
 
+def principal_de(nom: str) -> str:
+    """Le profil ou vit `nom` : le Lecteur a le sien, les autres sont chez sophia."""
+    return "lecteur" if nom == "lecteur" else "sophia"
+
+
 def rendu_de(nom: str) -> str:
-    return rendre_profil().fichiers_execution[f".claude/agents/{nom}.md"]
+    return rendre_profil(principal=principal_de(nom)).fichiers_execution[
+        f".claude/agents/{nom}.md"
+    ]
 
 
 def outils_rendus(nom):
@@ -239,9 +257,9 @@ def test_rendre_un_profil_incoherent_echoue():
 # --- outils rendus ------------------------------------------------------
 
 
-def test_les_outils_du_lecteur_sont_exactement_read():
-    assert outils_rendus("lecteur") == ["Read"]
-    assert champs(rendu_de("lecteur"))["tools"] == "Read"
+def test_les_outils_du_lecteur_sont_exactement_read_et_structured_output():
+    assert outils_rendus("lecteur") == ["Read", "StructuredOutput"]
+    assert champs(rendu_de("lecteur"))["tools"] == "Read, StructuredOutput"
 
 
 def test_les_outils_derives_sont_ceux_du_rendu():
@@ -410,18 +428,31 @@ def test_un_nom_hostile_n_atteint_pas_le_frontmatter():
         rendre_agent(fictif(nom="a: b", capacites=[DP]))
 
 
-def test_les_fichiers_rendus_ont_les_chemins_attendus():
-    profil = rendre_profil()
+def test_les_fichiers_du_profil_sophia_sont_exactement_les_siens():
+    profil = rendre_profil(principal="sophia")
     assert set(profil.fichiers_execution) == {
-        *(f".claude/agents/{n}.md" for n in NOMS),
+        ".claude/agents/sophia.md",
+        ".claude/agents/comptable.md",
+        ".claude/agents/operateur.md",
+        ".claude/agents/contradicteur.md",
+        ".claude/settings.json",
+    }
+    assert ".claude/agents/lecteur.md" not in profil.fichiers_execution
+
+
+def test_les_fichiers_du_profil_lecteur_sont_lecteur_et_les_reglages():
+    profil = rendre_profil(principal="lecteur")
+    assert set(profil.fichiers_execution) == {
+        ".claude/agents/lecteur.md",
         ".claude/settings.json",
     }
 
 
 def test_le_profil_ne_contient_ni_claude_md_ni_donnee_hors_du_profil():
-    for chemin in rendre_profil().fichiers_execution:
-        assert chemin.startswith(".claude/")
-        assert not chemin.endswith(("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"))
+    for principal in ("sophia", "lecteur"):
+        for chemin in rendre_profil(principal=principal).fichiers_execution:
+            assert chemin.startswith(".claude/")
+            assert not chemin.endswith(("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"))
 
 
 # --- grammaire des noms -------------------------------------------------
@@ -590,6 +621,43 @@ def test_l_ordre_de_construction_des_capacites_ne_change_pas_le_rendu():
     assert rendre_agent(d1) == rendre_agent(d2)
 
 
+_SCRIPT_RENDU = """
+import json, sys
+from pathlib import Path
+from sophia.rendu_claude_code import rendre_profil
+p = rendre_profil(
+    principal=sys.argv[1],
+    commande_crochet=("/opt/x/python", "-I", "-m", "m"),
+    execution=Path("/srv/x/run"),
+    journal=Path("/srv/x/journal"),
+)
+sys.stdout.write(json.dumps([dict(p.fichiers_execution), p.settings_utilisateur]))
+"""
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_le_rendu_est_identique_d_un_processus_a_l_autre(principal):
+    sorties = []
+    for graine in ("1", "2", "31337"):
+        r = subprocess.run(
+            [sys.executable, "-I", "-c", _SCRIPT_RENDU, principal],
+            env={"PYTHONHASHSEED": graine},
+            capture_output=True,
+            check=True,
+        )
+        sorties.append(r.stdout)
+    assert sorties[0] and sorties[0] == sorties[1] == sorties[2]
+
+
+def test_le_refus_du_profil_est_les_regles_explicites_puis_le_reste_trie():
+    refus = refus_du_profil(AGENTS)
+    n = len(_REFUS_EXPLICITES)
+    assert refus[:n] == _REFUS_EXPLICITES
+    reste = refus[n:]
+    assert list(reste) == sorted(reste)
+    assert len(set(refus)) == len(refus)
+
+
 def test_aucun_chemin_ni_horodatage_dans_le_rendu():
     """Seuls les chemins donnes par l'appelant paraissent, et dans les hooks."""
     for chemin, texte in rendre_profil().fichiers_execution.items():
@@ -602,14 +670,15 @@ def test_aucun_chemin_ni_horodatage_dans_le_rendu():
 # --- constat 4 : le Lecteur ne lit pas le profil ------------------------
 
 
-def test_les_copies_du_prompt_sont_refusees_en_lecture_dans_le_projet():
-    deny = json.loads(rendre_settings_projet())["permissions"]["deny"]
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_les_copies_du_prompt_sont_refusees_en_lecture_dans_le_projet(principal):
+    deny = json.loads(rendre_settings_projet(principal))["permissions"]["deny"]
     assert "Read(.claude/**)" in deny
     assert "Read(.profil-*/**)" in deny
 
 
 def test_la_boite_d_entree_reste_lisible():
-    deny = json.loads(rendre_settings_projet())["permissions"]["deny"]
+    deny = json.loads(rendre_settings_projet("lecteur"))["permissions"]["deny"]
     assert "Read" not in deny
     assert not [r for r in deny if "boite_entree" in r]
     assert "Read" in outils_rendus("lecteur")
@@ -700,7 +769,10 @@ def test_un_profil_avec_sophia_seule_est_accepte():
 
 # --- constat 14 : tout outil connu est refuse, ou exempte a la main -----
 
-EXEMPTES = {"Read", "Agent", "ListAgents", "StructuredOutput"}
+EXEMPTES_PAR_PROFIL = {
+    "sophia": {"Agent"},
+    "lecteur": {"Read", "StructuredOutput"},
+}
 NOUVEAUX = {
     "ListAgents": frozenset(),
     "StructuredOutput": frozenset(),
@@ -714,21 +786,20 @@ NOUVEAUX = {
 }
 
 
-def deny_rendu() -> set[str]:
-    return set(json.loads(rendre_settings_projet())["permissions"]["deny"])
+def deny_rendu(principal="sophia") -> set[str]:
+    return set(json.loads(rendre_settings_projet(principal))["permissions"]["deny"])
 
 
+@pytest.mark.parametrize("principal", sorted(EXEMPTES_PAR_PROFIL))
 @pytest.mark.parametrize("outil", sorted(CAPACITES_PAR_OUTIL))
-def test_chaque_outil_classe_est_refuse_au_projet_ou_exempte(outil):
-    assert (outil in deny_rendu()) != (outil in EXEMPTES)
+def test_chaque_outil_classe_est_refuse_au_profil_ou_exempte(outil, principal):
+    exemptes = EXEMPTES_PAR_PROFIL[principal]
+    assert (outil in deny_rendu(principal)) != (outil in exemptes)
 
 
-def test_les_quatre_exemptes_sont_classes():
-    assert EXEMPTES <= set(CAPACITES_PAR_OUTIL)
-
-
-def test_la_constante_et_le_rendu_refusent_la_meme_chose():
-    assert set(REFUS_PROJET) == deny_rendu()
+def test_les_exemptes_sont_classes():
+    for exemptes in EXEMPTES_PAR_PROFIL.values():
+        assert exemptes <= set(CAPACITES_PAR_OUTIL)
 
 
 @pytest.mark.parametrize("outil", sorted(NOUVEAUX))
@@ -854,11 +925,18 @@ def test_une_commande_non_absolue_est_refusee(commande):
         hooks_rendus(commande=commande)
     with pytest.raises(DefinitionInvalide):
         rendre_settings_projet_pour(
-            commande_crochet=commande, execution=EXECUTION, journal=JOURNAL
+            principal="sophia",
+            commande_crochet=commande,
+            execution=EXECUTION,
+            journal=JOURNAL,
         )
     with pytest.raises(DefinitionInvalide):
         rendre_profil_pour(
-            None, commande_crochet=commande, execution=EXECUTION, journal=JOURNAL
+            None,
+            principal="sophia",
+            commande_crochet=commande,
+            execution=EXECUTION,
+            journal=JOURNAL,
         )
 
 
@@ -896,16 +974,21 @@ def test_deux_rendus_des_reglages_et_du_profil_sont_identiques():
 def test_les_chemins_et_la_commande_donnes_changent_le_rendu():
     base = rendre_settings_projet()
     autre = rendre_settings_projet_pour(
+        principal="sophia",
         commande_crochet=COMMANDE,
         execution=Path("/srv/autre/run"),
         journal=JOURNAL,
     )
     assert autre != base and "/srv/autre/run" in autre and "/srv/autre/run" not in base
     autre = rendre_settings_projet_pour(
-        commande_crochet=COMMANDE, execution=EXECUTION, journal=Path("/srv/autre/j")
+        principal="sophia",
+        commande_crochet=COMMANDE,
+        execution=EXECUTION,
+        journal=Path("/srv/autre/j"),
     )
     assert "/srv/autre/j" in autre and "/srv/autre/j" not in base
     autre = rendre_settings_projet_pour(
+        principal="sophia",
         commande_crochet=("/usr/bin/python3", *COMMANDE[1:]),
         execution=EXECUTION,
         journal=JOURNAL,
@@ -932,6 +1015,8 @@ def tous_les_reglages():
     yield "utilisateur", rendre_settings_utilisateur()
     yield "managed", rendre_settings_managed()
     yield from rendre_profil().fichiers_execution.items()
+    yield "projet-lecteur", rendre_settings_projet("lecteur")
+    yield from rendre_profil(principal="lecteur").fichiers_execution.items()
     yield "hooks", json.dumps(hooks_rendus())
 
 
@@ -975,3 +1060,260 @@ def test_les_reglages_geres_n_activent_aucun_mod_ni_serveur():
     s = managed()
     assert not any(s.get("enabledPlugins", {}).values())
     assert "mcpServers" not in s
+
+
+# --- V0-2b2b SL2a : deux profils, choisis par un principal d'un ensemble ferme ----
+
+REFUS_AGENTS_MOTEUR = [
+    "Agent(Explore)",
+    "Agent(Plan)",
+    "Agent(general-purpose)",
+    "Agent(fork)",
+]
+
+
+class StrSousClasse(str):
+    pass
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        "comptable",
+        "operateur",
+        "contradicteur",
+        "Sophia",
+        "Lecteur",
+        "lecteur ",
+        " sophia",
+        "",
+        None,
+        StrSousClasse("sophia"),
+        StrSousClasse("lecteur"),
+        ["sophia"],
+    ],
+    ids=ascii,
+)
+def test_un_principal_hors_de_l_ensemble_ferme_est_refuse(principal):
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil(principal=principal)
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet(principal=principal)
+
+
+def test_un_principal_hors_ensemble_est_refuse_meme_si_l_agent_existe_dans_l_ensemble():
+    # `comptable` est un agent defini : il n'est pas pour autant un profil.
+    assert "comptable" in NOMS
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil(principal="comptable")
+
+
+def test_le_principal_est_obligatoire():
+    with pytest.raises(TypeError):
+        rendre_profil_pour(
+            None, commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+        )
+    with pytest.raises(TypeError):
+        rendre_settings_projet_pour(
+            commande_crochet=COMMANDE, execution=EXECUTION, journal=JOURNAL
+        )
+
+
+def test_le_principal_est_nomme_et_non_positionnel():
+    with pytest.raises(TypeError):
+        rendre_profil_pour(None, "sophia", COMMANDE, EXECUTION, JOURNAL)
+
+
+def test_le_principal_doit_etre_dans_l_ensemble_donne():
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil([fictif(nom="sophia", capacites=[DP])], principal="lecteur")
+
+
+# profil sophia
+
+
+def test_le_profil_sophia_a_quatre_agents_et_les_reglages():
+    assert set(rendre_profil(principal="sophia").fichiers_execution) == {
+        f".claude/agents/{n}.md"
+        for n in ("sophia", "comptable", "operateur", "contradicteur")
+    } | {".claude/settings.json"}
+
+
+def test_le_profil_sophia_designe_sophia():
+    assert json.loads(rendre_settings_projet("sophia"))["agent"] == "sophia"
+
+
+def test_le_deny_sophia_refuse_read_et_structured_output():
+    deny = deny_rendu("sophia")
+    assert {"Read", "StructuredOutput"} <= deny
+
+
+def test_le_deny_sophia_refuse_les_agents_du_moteur_et_pas_agent_nu():
+    deny = deny_rendu("sophia")
+    assert set(REFUS_AGENTS_MOTEUR) <= deny
+    assert "Agent" not in deny
+
+
+def test_le_profil_sophia_ne_porte_aucun_outil_de_sortie_structuree():
+    for nom in ("sophia", "comptable", "operateur", "contradicteur"):
+        assert "StructuredOutput" not in outils_rendus(nom)
+        assert "StructuredOutput" in interdits_rendus(nom)
+
+
+# profil lecteur
+
+
+def test_le_profil_lecteur_declare_agent_lecteur():
+    assert json.loads(rendre_settings_projet("lecteur"))["agent"] == "lecteur"
+    reglages = rendre_profil(principal="lecteur").fichiers_execution
+    assert json.loads(reglages[".claude/settings.json"])["agent"] == "lecteur"
+
+
+def test_structured_output_est_un_outil_du_lecteur_et_pas_un_interdit():
+    assert "StructuredOutput" in outils_rendus("lecteur")
+    assert "StructuredOutput" not in interdits_rendus("lecteur")
+    assert "Read" in outils_rendus("lecteur")
+
+
+def test_le_deny_lecteur_refuse_tout_hors_read_et_structured_output():
+    deny = deny_rendu("lecteur")
+    assert {"Agent", "ListAgents"} <= deny
+    assert set(REFUS_AGENTS_MOTEUR) <= deny
+    assert set(CAPACITES_PAR_OUTIL) - {"Read", "StructuredOutput"} <= deny
+    assert not deny & {"Read", "StructuredOutput"}
+    assert INTERDITS_PARTOUT <= deny
+
+
+def test_le_deny_lecteur_garde_le_profil_hors_de_portee_de_read():
+    deny = deny_rendu("lecteur")
+    assert "Read(.claude/**)" in deny
+    assert "Read(.profil-*/**)" in deny
+
+
+def test_le_lecteur_ne_peut_pas_deleguer_dans_son_profil():
+    assert not [o for o in outils_rendus("lecteur") if o.startswith("Agent")]
+    assert "Agent" in interdits_rendus("lecteur")
+
+
+# derivation du non-refus depuis les outils des agents
+
+
+def test_un_contrat_de_sortie_donne_structured_output_sans_s_appeler_lecteur():
+    d = fictif(nom="sophia", capacites=[DP], contrat_sortie=SCHEMA_LECTEUR)
+    assert "StructuredOutput" in outils_de(d)
+    profil = rendre_profil([d], principal="sophia")
+    cles = champs(profil.fichiers_execution[".claude/agents/sophia.md"])
+    assert "StructuredOutput" in separer_hors_parentheses(cles["tools"])
+    assert "StructuredOutput" not in separer_hors_parentheses(cles["disallowedTools"])
+    deny = set(
+        json.loads(profil.fichiers_execution[".claude/settings.json"])["permissions"][
+            "deny"
+        ]
+    )
+    assert "StructuredOutput" not in deny
+    assert "Read" in deny
+
+
+def test_sans_contrat_de_sortie_pas_de_structured_output_meme_nomme_lecteur():
+    d = fictif(nom="lecteur", capacites=[CNF], droits=[Droit.LIRE_DOCUMENTS])
+    assert "StructuredOutput" not in outils_de(d)
+    profil = rendre_profil([d], principal="lecteur")
+    deny = set(
+        json.loads(profil.fichiers_execution[".claude/settings.json"])["permissions"][
+            "deny"
+        ]
+    )
+    assert "StructuredOutput" in deny
+    assert "Read" not in deny
+
+
+def test_les_outils_d_un_agent_du_profil_sont_les_seuls_hors_du_deny():
+    d = fictif(nom="sophia", capacites=[AE], droits=[Droit.DELEGUER], delegue_a=["a"])
+    profil = rendre_profil([d, fictif(nom="a")], principal="sophia")
+    deny = set(
+        json.loads(profil.fichiers_execution[".claude/settings.json"])["permissions"][
+            "deny"
+        ]
+    )
+    assert set(CAPACITES_PAR_OUTIL) - deny == {"Agent"}
+
+
+def test_un_agent_hors_profil_ne_leve_pas_le_refus_du_profil():
+    # un agent qui aurait Read, mais que le profil sophia ne porte pas
+    hors = fictif(nom="lecteur", capacites=[CNF], droits=[Droit.LIRE_DOCUMENTS])
+    sophia = fictif(nom="sophia", capacites=[DP])
+    profil = rendre_profil([sophia, hors], principal="sophia")
+    assert ".claude/agents/lecteur.md" not in profil.fichiers_execution
+    deny = set(
+        json.loads(profil.fichiers_execution[".claude/settings.json"])["permissions"][
+            "deny"
+        ]
+    )
+    assert "Read" in deny
+
+
+# determinisme
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_deux_rendus_d_un_profil_sont_identiques_octet_pour_octet(principal):
+    a, b = rendre_profil(principal=principal), rendre_profil(principal=principal)
+    assert list(a.fichiers_execution) == list(b.fichiers_execution)
+    for chemin in a.fichiers_execution:
+        assert (
+            a.fichiers_execution[chemin].encode()
+            == b.fichiers_execution[chemin].encode()
+        )
+    assert a.settings_utilisateur.encode() == b.settings_utilisateur.encode()
+    assert (
+        rendre_settings_projet(principal).encode()
+        == rendre_settings_projet(principal).encode()
+    )
+
+
+def test_les_deux_profils_different_par_leurs_reglages():
+    assert rendre_settings_projet("sophia") != rendre_settings_projet("lecteur")
+
+
+# regle de deux
+
+
+def _capacites_du_profil(principal):
+    chemins = rendre_profil(principal=principal).fichiers_execution
+    par_nom = {a.nom: a for a in AGENTS}
+    noms = {
+        c.removeprefix(".claude/agents/").removesuffix(".md")
+        for c in chemins
+        if c.startswith(".claude/agents/")
+    }
+    return frozenset().union(*(par_nom[n].capacites for n in noms))
+
+
+def test_les_agents_rendus_du_profil_lecteur_ne_composent_que_le_contenu_non_fiable():
+    assert _capacites_du_profil("lecteur") == {CNF}
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_verifier_definitions_accepte_les_agents_de_chaque_profil_rendu(principal):
+    chemins = rendre_profil(principal=principal).fichiers_execution
+    noms = {
+        c.removeprefix(".claude/agents/").removesuffix(".md")
+        for c in chemins
+        if c.startswith(".claude/agents/")
+    }
+    agents = [a for a in AGENTS if a.nom in noms]
+    assert {a.nom for a in agents} == noms
+    verifier_definitions(agents)
+
+
+def test_les_agents_rendus_du_profil_sophia_composent_donnees_privees_et_action_sans_contenu_non_fiable():
+    capacites = _capacites_du_profil("sophia")
+    assert {DP, AE} <= capacites
+    assert CNF not in capacites
+
+
+def test_le_lecteur_n_a_ni_donnees_privees_ni_action_ni_delegation():
+    (lecteur,) = (a for a in AGENTS if a.nom == "lecteur")
+    assert lecteur.capacites == {CNF}
+    assert Droit.DELEGUER not in lecteur.droits
+    assert not lecteur.delegue_a
