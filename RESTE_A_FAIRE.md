@@ -69,10 +69,10 @@
     sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
     Pas de script qui rejoue la connexion interactive.
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
-  code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09, lanceur non lance) ;
+  code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09) ; lanceur lance une fois en interactif le 2026-11-09 (demarre, journal 0 ligne ; commande dans `docs/EXPLOITATION.md` §2.5) ;
   mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
   `/home/aschnt/projets/registres/sophia-mesures-vm.md`, portees dans
-  `docs/DOMAINE.md`) ; restent M4 et M6-piece jointe, avec la personne. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
+  `docs/DOMAINE.md`) ; restent M4 et M6-piece jointe, avec la personne (M4 n'attend plus la confiance). **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
   Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
   virtio sur `eno1`, MAC fixee `00:a0:98:53:61:1f`, DHCP 192.168.0.149, rien
@@ -88,13 +88,30 @@
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
     automatisation) : la VM porte main@dee3276 ;
+  - etat de `/srv/sophia/run` apres lancement : `.claude/`, `boite_entree/`,
+    `.sophia-verrou` crees par le lanceur ; journal 0 ligne (aucun outil appele) ;
   - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
     `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
-  - §3.8 confiance du dossier (decision 2026-11-09 : a + c) : **(a) a faire par la
-    personne**, prealable a M4 : accepter une fois le dialogue de confiance en
-    lancant le lanceur interactivement par ssh (`hasTrustDialogAccepted` de
-    `/srv/sophia/run` absent aujourd'hui du `.claude.json` de `/srv/sophia/config`) ;
-    **(c) chantier de code** : voir l'entree « Confiance du dossier » ci-dessous ;
+  - §3.8 confiance du dossier (decision 2026-11-09 : a + c) : (a) FAIT le
+    2026-11-09 (`hasTrustDialogAccepted` = true constate pour `/srv/sophia/run`) ;
+    **(c) chantier de code** reste : voir l'entree « Confiance du dossier » ci-dessous ;
+  - **dette d'ergonomie du lanceur** (premier lancement reel, 2026-11-09 ; quatre
+    obstacles avant qu'il marche) : (1) `--journal` attend le **repertoire**
+    (`repertoire_journal`), pas le fichier, et le message « pas un repertoire reel »
+    ne dit pas ce qui est attendu ; (2) le `settings.json` cree par le `/login`
+    (`{"theme":"dark"}`) fait refuser « reglages differents du profil » : mis de cote
+    en `/srv/sophia/config/settings.json.avant-lanceur` (a supprimer quand la personne
+    le voudra), le lanceur recree le sien ; (3) sous `sudo -u sophia -H`, le `PATH`
+    (secure_path) n'a pas `/home/sophia/.local/bin` -> « claude introuvable dans le
+    PATH » ; `-i` le resout : a decider, chemin absolu du moteur ou `-i` documente ;
+    (4) aucune commande de lancement n'etait documentee (maintenant : §2.5) ;
+  - **a verifier / decider (constate au demarrage, 2026-11-09)** : moteur 2.1.319,
+    abonnement Claude Pro, modele par defaut **Opus 5.5** (le lanceur ne fixe aucun
+    modele, verifie dans `lanceur.py` : quota consomme plus vite, choix a decider) ;
+    trois avertissements « Deny rule Tmux / REPL / WebBrowser matches no tool » :
+    la liste `deny` rendue (`rendu_claude_code.py`) nomme trois outils que 2.1.319
+    ne connait pas (sans effet nuisible, mais bruit, noms peut-etre faux ; a verifier
+    contre le moteur, a rattacher a M11 / reglages) ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
@@ -102,8 +119,7 @@
     **renouvelle `.credentials.json` a l'usage** (mesure le 2026-11-09, expiration
     portee au 2026-12-08) ; ne jamais le restaurer depuis une copie ;
   - **mesures avec la personne** (telephone ; protocoles dans le registre de
-    mesures) : M4 (`agent: sophia` sous `--remote-control`, apres le geste (a) de §3.8,
-    dans un repertoire de test) et M6-piece jointe depuis le telephone (ou atterrit
+    mesures) : M4 (`agent: sophia` sous `--remote-control`, dans un repertoire de test) et M6-piece jointe depuis le telephone (ou atterrit
     le fichier, passe-t-il par `Read`, peut-il atteindre `boite_entree` sans
     `sophia-deposer`). M1, M2, M3, M5, M6-lecture : faites (2026-11-09) ;
     restes non mesures : `CLAUDE.local.md`, `AGENTS.md`, `omitClaudeMd`, session
@@ -138,7 +154,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Gestes root du deploiement** : §3.1 a §3.4 FAITS le 2026-11-09 ; §3.7 `ptrace_scope` = 1 FAIT
   le 2026-11-09 (decision de la personne ; le 2 ecarte) ; restent : retrait de FUSE
   au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
-  (a) a faire par la personne, (c) chantier de code).
+  (a) fait le 2026-11-09, (c) chantier de code).
   Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
 - **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
   sous `/opt/sophia/python` (Debian 13 fournit 3.13.5, confirme ; 3.14.10 pose par uv le 2026-11-09) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
