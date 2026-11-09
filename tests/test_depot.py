@@ -1207,3 +1207,60 @@ def test_h3_le_script_console_passe_par_le_point_d_entree():
 
     (script,) = entry_points(group="console_scripts", name="sophia-deposer")
     assert script.value == "sophia.depot:point_d_entree"
+
+
+# --- F4 : ouvrir_repertoire ne suit pas de lien au dernier composant ---------
+
+
+@pytest.mark.parametrize("suffixe", ["/", "/.", "//", "/./"])
+def test_f4_ouvrir_repertoire_refuse_un_lien_donne_en_str(tmp_path, suffixe):
+    cible = tmp_path / "cible"
+    cible.mkdir()
+    lien = tmp_path / "lien"
+    lien.symlink_to(cible)
+    with pytest.raises(OSError):
+        depot.ouvrir_repertoire(str(lien) + suffixe)
+    assert list(cible.iterdir()) == []
+
+
+def test_f4_ouvrir_repertoire_accepte_un_repertoire_reel_sous_toutes_ses_formes(
+    tmp_path,
+):
+    reel = tmp_path / "reel"
+    reel.mkdir()
+    for nom in (str(reel), str(reel) + "/", str(reel) + "/.", reel):
+        fd = depot.ouvrir_repertoire(nom)
+        os.close(fd)
+
+
+@pytest.mark.parametrize("fin", ["/..", "/sous/..", "//.."])
+def test_f4_un_dernier_composant_double_point_est_einval(tmp_path, fin):
+    with pytest.raises(OSError) as info:
+        depot.ouvrir_repertoire(str(tmp_path) + fin)
+    assert info.value.errno == errno.EINVAL
+    assert str(tmp_path) not in str(info.value)
+
+
+@pytest.mark.parametrize("nom", [".", "..", "/", ""])
+def test_f4_un_nom_sans_dernier_composant_est_einval(nom):
+    with pytest.raises(OSError) as info:
+        depot.ouvrir_repertoire(nom)
+    assert info.value.errno == errno.EINVAL
+
+
+def test_f4_une_boite_liee_est_refusee_par_le_depot(tmp_path):
+    """La boite est un nom simple sous un descripteur : un lien y est refuse."""
+    execution = tmp_path / "exec"
+    execution.mkdir()
+    ailleurs = tmp_path / "ailleurs"
+    ailleurs.mkdir()
+    (execution / depot.BOITE_ENTREE).symlink_to(ailleurs)
+    fd = depot.ouvrir_repertoire(execution)
+    try:
+        with pytest.raises(OSError):
+            depot.ouvrir_repertoire(depot.BOITE_ENTREE, dir_fd=fd)
+        with pytest.raises(OSError):
+            depot.ouvrir_repertoire(depot.BOITE_ENTREE + "/", dir_fd=fd)
+    finally:
+        os.close(fd)
+    assert list(ailleurs.iterdir()) == []

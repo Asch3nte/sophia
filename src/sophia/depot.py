@@ -44,26 +44,49 @@ class DepotRefuse(Exception):
     """Le depot n'a pas eu lieu. Le message ne porte ni chemin ni nom d'origine."""
 
 
-def _ouvrir_repertoire(nom: str | Path, *, dir_fd: int | None = None) -> int:
+def ouvrir_repertoire(nom: str | Path, *, dir_fd: int | None = None) -> int:
+    """Descripteur d'un repertoire, sans suivre de lien au dernier composant.
+
+    Partage avec le magasin (`magasin`). `nom` passe par `Path`, qui retire `/` et
+    `.` finaux et `//` (mesure le 2026-11-09) : Linux suit un lien nomme `lien/` ou
+    `lien/.` malgre `O_NOFOLLOW` (passe adverse 1 de V0-2b2, H4, a2.py). Un dernier
+    composant qui n'est pas un nom (`..`, `/`, `.`) est refuse (`EINVAL`) : `O_NOFOLLOW`
+    n'y porterait sur rien. Les ancetres ne sont pas examines.
+    """
+    chemin = Path(nom)
+    if chemin.name in ("", ".."):
+        raise OSError(errno.EINVAL, "repertoire : dernier composant sans nom")
     return os.open(
-        nom,
+        chemin,
         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
         dir_fd=dir_fd,
     )
 
 
-def _exiger_boite(descripteur: int) -> None:
-    """Refuse une boite qui n'est pas un repertoire du compte, ferme aux tiers."""
+def exiger_repertoire_prive(
+    descripteur: int, libelle: str, refus: type[Exception]
+) -> None:
+    """Leve `refus` si `descripteur` n'est pas un repertoire du compte, ferme aux tiers.
+
+    Partage avec le magasin (`magasin`). `libelle` nomme le repertoire dans le
+    message, qui ne porte aucun chemin.
+    """
     etat = os.fstat(descripteur)
     if not stat.S_ISDIR(etat.st_mode):
-        raise DepotRefuse("boite d'entree : pas un repertoire")
+        raise refus(f"{libelle} : pas un repertoire")
     if etat.st_uid != os.geteuid():
-        raise DepotRefuse("boite d'entree : pas au compte qui depose")
+        raise refus(f"{libelle} : pas au compte courant")
     if stat.S_IMODE(etat.st_mode) & ACCES_TIERS:
-        raise DepotRefuse("boite d'entree : ouverte au groupe ou aux autres")
+        raise refus(f"{libelle} : acces ouvert au groupe ou aux autres")
 
 
-def _ecrire_tout(descripteur: int, contenu: bytes) -> None:
+def _exiger_boite(descripteur: int) -> None:
+    """Refuse une boite qui n'est pas un repertoire du compte, ferme aux tiers."""
+    exiger_repertoire_prive(descripteur, "boite d'entree", DepotRefuse)
+
+
+def ecrire_tout(descripteur: int, contenu: bytes) -> None:
+    """Ecrit tout `contenu`, ecriture courte reprise. Partage avec le magasin."""
     vue = memoryview(contenu)
     while vue:
         vue = vue[os.write(descripteur, vue) :]
@@ -119,7 +142,7 @@ def _publier(execution: int, boite: int, nom: str, contenu: bytes) -> None:
     )
     publie = True
     try:
-        _ecrire_tout(temporaire, contenu)
+        ecrire_tout(temporaire, contenu)
         os.fchmod(temporaire, MODE_DOCUMENT)
         os.fsync(temporaire)
         try:
@@ -170,9 +193,9 @@ def deposer(source: Path, execution: Path) -> str:
     nom = nom_document(contenu)
     if nom is None:
         raise DepotRefuse("type non admis (PDF, PNG, JPEG ou texte UTF-8)")
-    repertoire = _ouvrir_repertoire(execution.resolve(strict=True))
+    repertoire = ouvrir_repertoire(execution.resolve(strict=True))
     try:
-        boite = _ouvrir_repertoire(BOITE_ENTREE, dir_fd=repertoire)
+        boite = ouvrir_repertoire(BOITE_ENTREE, dir_fd=repertoire)
         try:
             _exiger_boite(boite)
             _publier(repertoire, boite, nom, contenu)
