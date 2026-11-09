@@ -49,7 +49,9 @@ class DefinitionAgent:
     """Un agent.
 
     `contexte_isole` : il ne recoit aucun contexte de projet. `contrat_sortie` : le
-    schema auquel sa sortie est tenue, voir `verifier_fermeture`.
+    schema que sa sortie devrait respecter ; rien ne le lit aujourd'hui (ni rendu,
+    ni crochet, ni validation : verifie par `grep`), il n'est qu'une declaration.
+    Il n'exempte de rien la regle de deux, voir `verifier_fermeture`.
     """
 
     nom: str
@@ -61,6 +63,23 @@ class DefinitionAgent:
     contexte_isole: bool = False
     # `hash=False` : un `Objet` porte un dict, il ferait de l'agent un inhashable.
     contrat_sortie: Objet | None = field(default=None, hash=False)
+
+
+# Ce que chaque droit donne, quel que soit le moteur : lire un document, c'est
+# recevoir du contenu non fiable ; deleguer, c'est agir vers l'exterieur (cadrage
+# 2.4, registre V0-2b2b). `rendu_claude_code` classe `Read` et `Agent` d'apres cette
+# table : une seule regle pour la definition et pour le rendu.
+CAPACITES_PAR_DROIT: Mapping[Droit, frozenset[Capacite]] = {
+    Droit.LIRE_DOCUMENTS: frozenset({Capacite.CONTENU_NON_FIABLE}),
+    Droit.DELEGUER: frozenset({Capacite.ACTION_EXTERIEURE}),
+}
+
+
+def verifier_droits(agent: DefinitionAgent) -> None:
+    """Leve `DefinitionInvalide` si les droits de `agent` depassent ses capacites."""
+    donnees = frozenset().union(*(CAPACITES_PAR_DROIT[d] for d in agent.droits))
+    if not donnees <= agent.capacites:
+        raise DefinitionInvalide(f"{agent.nom} : droits au-dela des capacites")
 
 
 def verifier_regle_de_deux(agent: DefinitionAgent) -> None:
@@ -76,26 +95,6 @@ def verifier_noms(agent: DefinitionAgent) -> None:
             raise DefinitionInvalide(f"nom d'agent invalide : {nom!r}")
 
 
-def _sortie_contrainte(agent: DefinitionAgent) -> bool:
-    """Exemption du Lecteur : sa sortie ne remonte que par le schema ferme.
-
-    Fausse au fond tant que le Lecteur est dans un `delegue_a` : `SCHEMA_LECTEUR`
-    porte desormais des textes (~4,7 k caracteres, V0-2b2a), et la sortie brute
-    atteint Sophia ; l'exemption retire alors `CONTENU_NON_FIABLE` sans que la regle
-    de deux tienne (`docs/EXPLOITATION.md` §1). Retrait du Lecteur de `delegue_a`
-    et de cette exemption : V0-2b2b. Le code n'est pas change ici.
-
-    Se lit sur le contrat que porte la definition, jamais sur son nom. Un agent qui
-    delegue ou qui agit vers l'exterieur la perd : le contrat borne ce qu'il rend,
-    pas ce qu'il transmet ni ce qu'il fait de la consigne qu'on lui passe.
-    """
-    return (
-        agent.contrat_sortie is SCHEMA_LECTEUR
-        and not agent.delegue_a
-        and Capacite.ACTION_EXTERIEURE not in agent.capacites
-    )
-
-
 def _fermeture(
     agent: DefinitionAgent, par_nom: Mapping[str, DefinitionAgent]
 ) -> frozenset[Capacite]:
@@ -109,10 +108,7 @@ def _fermeture(
             continue
         vus.add(nom)
         delegue = par_nom[nom]
-        recues = delegue.capacites
-        if _sortie_contrainte(delegue):
-            recues -= {Capacite.CONTENU_NON_FIABLE}
-        capacites |= recues
+        capacites |= delegue.capacites
         a_voir.extend(delegue.delegue_a)
     return frozenset(capacites)
 
@@ -121,12 +117,10 @@ def verifier_fermeture(agents: Iterable[DefinitionAgent]) -> None:
     """Applique la regle de deux a travers les delegations d'un ensemble coherent.
 
     Commander un agent, c'est disposer de ses capacites, et recevoir sa reponse,
-    c'est recevoir son contenu non fiable. Seule `_sortie_contrainte` coupe ce
-    dernier. Declarative tant que V0-2 n'a pas branche `valider_sortie` entre le
-    Lecteur et Sophia : seul `magasin.ranger_sortie` l'appelle, et rien n'appelle
-    encore celui-ci (branchement en V0-2b2b). `SCHEMA_LECTEUR` porte des textes
-    bornes, destines au magasin : la sortie brute du Lecteur qui atteint Sophia
-    aujourd'hui n'est pas celle de `SCHEMA_SORTIE`.
+    c'est recevoir son contenu non fiable. Aucune exemption : un `contrat_sortie`
+    ne coupe rien, il borne ce que l'agent rend, pas ce qui atteint son delegant
+    (registre V0-2b2b, decision D3). Le Lecteur (`CONTENU_NON_FIABLE`) ne peut donc etre dans le `delegue_a` de `sophia`,
+    qui porte les deux autres capacites : la fermeture cumulerait les trois.
     """
     agents = tuple(agents)
     par_nom = {agent.nom: agent for agent in agents}
@@ -138,7 +132,7 @@ def verifier_fermeture(agents: Iterable[DefinitionAgent]) -> None:
 
 
 def verifier_definitions(agents: Iterable[DefinitionAgent]) -> None:
-    """Verifie les noms, la regle de deux, fermeture comprise, et les delegations."""
+    """Verifie les noms, la regle de deux, fermeture comprise, droits et delegations."""
     agents = tuple(agents)
     for agent in agents:
         verifier_noms(agent)
@@ -147,6 +141,7 @@ def verifier_definitions(agents: Iterable[DefinitionAgent]) -> None:
         raise DefinitionInvalide("nom d'agent en double")
     for agent in agents:
         verifier_regle_de_deux(agent)
+        verifier_droits(agent)
         if bool(agent.delegue_a) != (Droit.DELEGUER in agent.droits):
             raise DefinitionInvalide(f"{agent.nom} : droit et delegations divergent")
         inconnus = set(agent.delegue_a) - set(noms)
@@ -224,7 +219,7 @@ def charger_agents() -> tuple[DefinitionAgent, ...]:
             role="Assistante principale : recoit des donnees structurees et delegue.",
             capacites=frozenset({Capacite.DONNEES_PRIVEES, Capacite.ACTION_EXTERIEURE}),
             droits=frozenset({Droit.DELEGUER}),
-            delegue_a=("lecteur", "comptable", "operateur", "contradicteur"),
+            delegue_a=("comptable", "operateur", "contradicteur"),
             prompt=_prompt_sophia(),
         ),
         DefinitionAgent(

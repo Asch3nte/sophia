@@ -1,6 +1,7 @@
 """Definitions neutres des agents : tableau cadrage 4, regle de deux, coherence."""
 
 import os
+from dataclasses import replace
 from itertools import combinations
 
 import pytest
@@ -67,16 +68,13 @@ def test_aucun_agent_hors_lecteur_ne_lit_du_contenu_non_fiable(nom):
     assert CNF not in definition.capacites
 
 
-def test_seul_sophia_delegue_et_a_les_quatre_autres():
+def test_seul_sophia_delegue_et_a_tous_sauf_le_lecteur():
+    # V0-2b2b SL1, contrat 1 : le Lecteur n'est plus dans aucun `delegue_a` (D3).
     for a in AGENTS:
         if a.nom == "sophia":
             assert a.droits == {Droit.DELEGUER}
-            assert set(a.delegue_a) == {
-                "lecteur",
-                "comptable",
-                "operateur",
-                "contradicteur",
-            }
+            assert set(a.delegue_a) == {"comptable", "operateur", "contradicteur"}
+            assert len(a.delegue_a) == 3
         else:
             assert Droit.DELEGUER not in a.droits
             assert a.delegue_a == ()
@@ -199,7 +197,10 @@ def test_l_auto_delegation_parmi_d_autres_delegations_est_invalide():
 
 def test_une_delegation_bien_formee_est_admise():
     verifier_definitions(
-        [agent(nom="a", droits=[Droit.DELEGUER], delegue_a=["b"]), agent(nom="b")]
+        [
+            agent(nom="a", capacites=[AE], droits=[Droit.DELEGUER], delegue_a=["b"]),
+            agent(nom="b"),
+        ]
     )
 
 
@@ -251,30 +252,21 @@ def test_un_fouilleur_sans_contrat_delegue_par_sophia_est_refuse():
         )
 
 
-def test_le_lecteur_a_contrat_delegue_par_sophia_est_accepte():
+def test_le_lecteur_a_contrat_delegue_par_sophia_est_refuse():
+    # V0-2b2b SL1 (D3) : le contrat de sortie n'exempte plus de la regle de deux.
+    # Avant le lot, ce meme ensemble etait accepte.
     lecteur = agent("fouilleur", [CNF], contrat_sortie=SCHEMA_LECTEUR)
-    verifier_definitions((principal("fouilleur"), lecteur))
-
-
-def test_l_exemption_ne_vient_pas_du_nom():
     with pytest.raises(RegleDeDeuxViolee):
-        verifier_definitions((principal("lecteur"), agent("lecteur", [CNF])))
-
-
-@pytest.mark.parametrize(
-    "schema", [schema_voisin(), Objet({})], ids=["meme_contenu", "autre"]
-)
-def test_l_exemption_ne_vient_pas_d_un_autre_schema(schema):
+        verifier_definitions((principal("fouilleur"), lecteur))
     with pytest.raises(RegleDeDeuxViolee):
-        verifier_definitions(
-            (principal("lecteur"), agent("lecteur", [CNF], contrat_sortie=schema))
-        )
+        verifier_fermeture((principal("fouilleur"), lecteur))
 
 
-def test_l_exemption_tombe_si_l_agent_delegue():
+def test_un_agent_sous_contrat_qui_delegue_reste_refuse():
+    # DELEGUER exige AE (verifier_droits) : le Lecteur qui delegue porte [CNF, AE].
     lecteur = agent(
         "lecteur",
-        [CNF],
+        [CNF, AE],
         [Droit.DELEGUER],
         ["aide"],
         contrat_sortie=SCHEMA_LECTEUR,
@@ -288,14 +280,14 @@ def test_la_fermeture_traverse_plusieurs_niveaux():
         verifier_definitions(
             (
                 principal("milieu"),
-                agent("milieu", (), [Droit.DELEGUER], ["fond"]),
+                agent("milieu", [AE], [Droit.DELEGUER], ["fond"]),
                 agent("fond", [CNF]),
             )
         )
 
 
-def test_l_exemption_ne_coupe_que_le_contenu_non_fiable():
-    """Le contrat borne ce que rend le delegue, pas ce qu'on peut lui faire faire."""
+def test_un_delegant_cnf_ae_est_refuse_malgre_un_delegue_sous_contrat():
+    """Le contrat de sortie ne change rien : le delegant [CNF, AE] reste refuse."""
     with pytest.raises(RegleDeDeuxViolee):
         verifier_definitions(
             (
@@ -305,24 +297,28 @@ def test_l_exemption_ne_coupe_que_le_contenu_non_fiable():
         )
 
 
-def test_le_contenu_non_fiable_propre_au_delegant_compte_malgre_l_exemption():
+def test_le_contenu_non_fiable_propre_au_delegant_compte_avec_un_delegue_ae():
+    # Depuis F2, un delegant doit porter AE (verifier_droits) : par
+    # `verifier_definitions`, le cas « delegant CNF + DP, delegue AE » n'est plus
+    # atteignable avec DELEGUER ; la fermeture, elle, le juge toujours (propriete
+    # gardee sur `verifier_fermeture`, qui ne regarde pas les droits).
+    chef = agent("chef", [CNF, DP], [Droit.DELEGUER], ["aide"])
+    aide = agent("aide", [AE], contrat_sortie=SCHEMA_LECTEUR)
     with pytest.raises(RegleDeDeuxViolee):
-        verifier_definitions(
-            (
-                agent("chef", [CNF, DP], [Droit.DELEGUER], ["aide"]),
-                agent("aide", [AE], contrat_sortie=SCHEMA_LECTEUR),
-            )
-        )
+        verifier_fermeture((chef, aide))
+    # Et par la verification complete, le meme ensemble est refuse (droits).
+    with pytest.raises(DefinitionInvalide):
+        verifier_definitions((chef, aide))
 
 
 def test_un_cycle_de_delegation_se_termine_et_est_juge():
-    a = agent("a", [DP], [Droit.DELEGUER], ["b"])
-    verifier_definitions((a, agent("b", [DP], [Droit.DELEGUER], ["a"])))
+    a = agent("a", [DP, AE], [Droit.DELEGUER], ["b"])
+    verifier_definitions((a, agent("b", [DP, AE], [Droit.DELEGUER], ["a"])))
     with pytest.raises(RegleDeDeuxViolee):
         verifier_definitions(
             (
                 agent("a", [DP, AE], [Droit.DELEGUER], ["b"]),
-                agent("b", [CNF], [Droit.DELEGUER], ["a"]),
+                agent("b", [CNF, AE], [Droit.DELEGUER], ["a"]),
             )
         )
 
@@ -413,7 +409,7 @@ def test_un_commentaire_non_ferme_est_refuse(copie, contenu):
     assert sortie.stdout == ""
 
 
-# --- correctif c : l'exemption du contrat exige l'absence d'ACTION_EXTERIEURE ---
+# --- un agent sous contrat, meme avec ACTION_EXTERIEURE, reste refuse ---
 
 
 @pytest.mark.parametrize(
@@ -421,7 +417,9 @@ def test_un_commentaire_non_ferme_est_refuse(copie, contenu):
     [[CNF, AE], [CNF, DP, AE]],
     ids=["cnf_ae", "cnf_dp_ae"],
 )
-def test_un_agent_sous_contrat_avec_action_exterieure_est_refuse(capacites):
+def test_un_agent_sous_contrat_avec_action_exterieure_est_refuse_sous_sophia(
+    capacites,
+):
     lecteur = agent("lecteur", capacites, contrat_sortie=SCHEMA_LECTEUR)
     with pytest.raises(RegleDeDeuxViolee):
         verifier_definitions((principal("lecteur"), lecteur))
@@ -430,9 +428,78 @@ def test_un_agent_sous_contrat_avec_action_exterieure_est_refuse(capacites):
 @pytest.mark.parametrize(
     "capacites", [[CNF], [CNF, DP]], ids=["contenu", "contenu_donnees"]
 )
-def test_un_agent_sous_contrat_sans_action_exterieure_est_accepte(capacites):
+def test_un_agent_sous_contrat_sans_action_exterieure_est_refuse_sous_sophia(
+    capacites,
+):
+    # V0-2b2b SL1 (D3) : sans action exterieure, le delegue sous contrat apporte
+    # encore son contenu non fiable a un principal [DP, AE]. Avant : accepte.
     lecteur = agent("lecteur", capacites, contrat_sortie=SCHEMA_LECTEUR)
-    verifier_definitions((principal("lecteur"), lecteur))
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_definitions((principal("lecteur"), lecteur))
+
+
+# --- V0-2b2b SL1, contrat 2 : regle de deux sans exemption -------------------------
+
+CONTRATS = {
+    "schema_lecteur": SCHEMA_LECTEUR,
+    "meme_contenu": schema_voisin(),
+    "vide": Objet({}),
+    "sans_contrat": None,
+}
+
+
+@pytest.mark.parametrize("contrat", CONTRATS)
+@pytest.mark.parametrize(
+    "capacites", [[CNF], [CNF, DP]], ids=["contenu", "contenu_donnees"]
+)
+@pytest.mark.parametrize("isole", [True, False], ids=["isole", "non_isole"])
+def test_tout_delegue_non_fiable_d_un_agent_dp_ae_viole_la_regle_de_deux(
+    contrat, capacites, isole
+):
+    delegue = agent(
+        "lecteur",
+        capacites,
+        [Droit.LIRE_DOCUMENTS],
+        contexte_isole=isole,
+        contrat_sortie=CONTRATS[contrat],
+    )
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_definitions((principal("lecteur"), delegue))
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_fermeture((principal("lecteur"), delegue))
+
+
+def test_un_delegant_dp_ae_qui_n_est_pas_le_principal_viole_aussi():
+    # La regle tient sur les capacites, pas sur le nom du delegant.
+    chef = agent("chef", [DP, AE], [Droit.DELEGUER], ["lecteur"])
+    lecteur = agent("lecteur", [CNF], contrat_sortie=SCHEMA_LECTEUR)
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_fermeture((chef, lecteur))
+
+
+def test_le_lecteur_reel_remis_dans_le_delegue_a_de_sophia_leve():
+    """Garde executable de l'invariant C0 : les definitions reelles, Lecteur rendu."""
+    par_nom = {a.nom: a for a in AGENTS}
+    sophia = par_nom["sophia"]
+    assert "lecteur" not in sophia.delegue_a
+    remis = replace(sophia, delegue_a=("lecteur", *sophia.delegue_a))
+    agents = tuple(remis if a.nom == "sophia" else a for a in AGENTS)
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_definitions(agents)
+    with pytest.raises(RegleDeDeuxViolee):
+        verifier_fermeture(agents)
+
+
+def test_le_lecteur_reel_sous_un_principal_sans_action_exterieure_est_accepte():
+    # Temoin : la regle refuse le cumul des trois, pas la delegation au Lecteur.
+    par_nom = {a.nom: a for a in AGENTS}
+    sophia = replace(
+        par_nom["sophia"],
+        capacites=frozenset({AE}),
+        droits=frozenset({Droit.DELEGUER}),
+        delegue_a=("lecteur",),
+    )
+    verifier_definitions(tuple(sophia if a.nom == "sophia" else a for a in AGENTS))
 
 
 # --- correctif d : lecture bornee des prompts ---------------------------------
@@ -474,3 +541,89 @@ def test_un_prompt_fifo_ou_sans_fin_donne_un_refus_net_sans_blocage(
     assert sortie.stderr.startswith("sophia : "), sortie.stderr
     assert "Traceback" not in sortie.stderr
     assert "prompt illisible : valeurs_et_style.md" in sortie.stderr, sortie.stderr
+
+
+# --- F2 : un droit exige la capacite que le rendu lui reconnait --------------------
+
+
+def _reelles_avec(remplacement):
+    """Les definitions reelles dont l'agent de meme nom est remplace."""
+    return tuple(remplacement if a.nom == remplacement.nom else a for a in AGENTS)
+
+
+def test_f2_les_definitions_reelles_passent_la_verification_complete():
+    verifier_definitions(AGENTS)
+
+
+def test_f2_sophia_avec_lire_documents_est_refuse():
+    par_nom = {a.nom: a for a in AGENTS}
+    sophia = replace(
+        par_nom["sophia"],
+        droits=frozenset({*par_nom["sophia"].droits, Droit.LIRE_DOCUMENTS}),
+    )
+    assert CNF not in sophia.capacites
+    with pytest.raises(DefinitionInvalide):
+        verifier_definitions(_reelles_avec(sophia))
+
+
+def test_f2_un_fouilleur_dp_lire_documents_delegue_par_sophia_est_refuse():
+    par_nom = {a.nom: a for a in AGENTS}
+    fouilleur = agent("fouilleur", [DP], [Droit.LIRE_DOCUMENTS])
+    sophia = replace(
+        par_nom["sophia"], delegue_a=(*par_nom["sophia"].delegue_a, "fouilleur")
+    )
+    with pytest.raises(DefinitionInvalide):
+        verifier_definitions((*_reelles_avec(sophia), fouilleur))
+
+
+def test_f2_le_lecteur_sans_capacites_remis_dans_delegue_a_est_refuse():
+    par_nom = {a.nom: a for a in AGENTS}
+    assert Droit.LIRE_DOCUMENTS in par_nom["lecteur"].droits
+    nu = replace(par_nom["lecteur"], capacites=frozenset())
+    sophia = replace(
+        par_nom["sophia"], delegue_a=("lecteur", *par_nom["sophia"].delegue_a)
+    )
+    agents = tuple(
+        nu if a.nom == "lecteur" else sophia if a.nom == "sophia" else a for a in AGENTS
+    )
+    with pytest.raises(DefinitionInvalide):
+        verifier_definitions(agents)
+
+
+@pytest.mark.parametrize("capacites", [(), (DP,), (CNF,), (CNF, DP)])
+def test_f2_deleguer_sans_action_exterieure_est_refuse(capacites):
+    with pytest.raises(DefinitionInvalide):
+        verifier_definitions(
+            (
+                agent("a", capacites, [Droit.DELEGUER], ["b"]),
+                agent("b"),
+            )
+        )
+
+
+def test_f2_temoins_les_droits_avec_leur_capacite_passent():
+    verifier_definitions(
+        (
+            agent("a", [AE], [Droit.DELEGUER], ["b"]),
+            agent("b", [CNF], [Droit.LIRE_DOCUMENTS]),
+        )
+    )
+
+
+def test_f2_le_rendu_et_la_definition_lisent_la_meme_table():
+    # Une seule regle : les capacites que le rendu attribue a Read et a Agent sont
+    # celles que la definition exige pour LIRE_DOCUMENTS et DELEGUER.
+    from sophia.agents import CAPACITES_PAR_DROIT
+    from sophia.rendu_claude_code import CAPACITES_PAR_OUTIL
+
+    assert CAPACITES_PAR_DROIT[Droit.LIRE_DOCUMENTS] == {CNF}
+    assert CAPACITES_PAR_DROIT[Droit.DELEGUER] == {AE}
+    assert CAPACITES_PAR_OUTIL["Read"] == {CNF}
+    assert CAPACITES_PAR_OUTIL["Agent"] == {AE}
+
+
+def test_capacites_par_droit_couvre_chaque_droit():
+    """Un droit sans entree ferait lever KeyError au rendu : la table est totale."""
+    from sophia.agents import CAPACITES_PAR_DROIT
+
+    assert set(CAPACITES_PAR_DROIT) == set(Droit)

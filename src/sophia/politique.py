@@ -53,6 +53,9 @@ class Motif(StrEnum):
     SANS_VALIDATION = "sans_validation"
     JOURNAL_INDISPONIBLE = "journal_indisponible"
     ECHEANCE = "echeance"
+    # Le moteur tourne dans un mode de permission refuse en bloc (registre V0-2b2b,
+    # decision D4) : donne par l'adaptateur, qui seul connait le mode.
+    MODE_REFUSE = "mode_refuse"
 
 
 # Ce qu'une validation humaine peut permettre (cadrage 4, decision du 2026-11-08 pour

@@ -93,10 +93,19 @@ DELAI_VALIDATION_S = 1.0
 MODES = frozenset(
     {"default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"}
 )
+# Tout PreToolUse sous ces modes est refuse, quel que soit l'outil ou l'appelant
+# (registre V0-2b2b, decision D4 : « auto » seul ; liste fermee des modes admis
+# plus tard). Decide avant le chargement des definitions. Un PreToolUse dont
+# l'entree meme est illisible (JSON ou evenement invalide) recoit `entree_invalide`,
+# pas `mode_refuse` : le mode n'est lu que dans une entree valide.
+MODES_REFUSES = frozenset({"auto"})
 # Cles admises dans `tool_input` : un ensemble ferme, une cle de plus est refusee.
 # Agent : avis expert §5, a confirmer par M11. Read : schema documente, non verifie.
 CLES_LIRE = frozenset({"file_path", "offset", "limit"})
-CLES_DELEGUER = frozenset({"description", "prompt", "subagent_type"})
+# `ARRIERE_PLAN` est exige, et seulement au booleen JSON `false` (registre V0-2b2b,
+# decision D1) ; les autres cles d'Agent sont des chaines.
+ARRIERE_PLAN = "run_in_background"
+CLES_DELEGUER = frozenset({"description", "prompt", "subagent_type", ARRIERE_PLAN})
 
 REFUS = "sophia: refus"
 # PermissionRequest n'honore pas le code 2 : le refus passe par la decision JSON.
@@ -178,7 +187,14 @@ def _operation(outil: str, entree: Mapping[str, object]) -> Operation | None:
     if outil == "Agent":
         if (
             not entree.keys() <= CLES_DELEGUER
-            or not all(type(valeur) is str for valeur in entree.values())
+            # `is` : `0 == False`, et `decoder_strict` rend le singleton `False`
+            # pour `false` (mesure le 2026-11-09, Python 3.14.7). Absente : `None`.
+            or entree.get(ARRIERE_PLAN) is not False
+            or not all(
+                type(valeur) is str
+                for cle, valeur in entree.items()
+                if cle != ARRIERE_PLAN
+            )
             or "subagent_type" not in entree
         ):
             return None
@@ -280,6 +296,11 @@ def _journaliser_erreur(
         pass
 
 
+def _mode_refuse(donnees: Mapping[str, object]) -> bool:
+    mode = donnees.get("permission_mode")
+    return type(mode) is str and mode in MODES_REFUSES
+
+
 def _decider(
     donnees: Mapping[str, object],
     *,
@@ -323,9 +344,13 @@ def traiter(
     PreToolUse : permis seulement si la politique permet et que le journal a pris la
     decision, en ajout seul (`journal.ecrire`, `lire_attributs` : la lecture reelle,
     remplacable pour les bancs) ; tout autre cas est un refus, journalise au mieux.
-    Un permis que le journal n'a pas pris est suivi, au mieux, d'un refus du meme
-    appel (`JOURNAL_INDISPONIBLE`, meme `tool_use_id`) : un `fsync` qui echoue laisse
-    la ligne `permis` ecrite. Une ligne `permis` dit que la politique a permis et que
+    Sous un `permission_mode` de `MODES_REFUSES`, tout PreToolUse dont l'entree est
+    valide est refuse (`MODE_REFUSE`) ; une entree invalide recoit `ENTREE_INVALIDE`,
+    avant le refus du mode. Le refus de mode precede le chargement des definitions
+    et la traduction de l'outil. Un permis que le journal n'a pas pris est suivi, au mieux, d'un
+    refus du meme appel (`JOURNAL_INDISPONIBLE`, meme `tool_use_id`) : un `fsync`
+    qui echoue laisse la ligne `permis` ecrite. Une ligne `permis` dit que la
+    politique a permis et que
     la ligne s'est ecrite, pas que le moteur a execute l'appel : une echeance apres le
     `write`, une sortie impossible ou un signal qui tue le crochet la laissent seule,
     pour un appel que le code 2 (ou `onFailure`) bloque. Le journal peut donc compter
@@ -385,6 +410,11 @@ def _traiter(
             consigne = (Constat.CONSTATE, SansObjet.SANS_OBJET, Motif.ENTREE_INVALIDE)
         else:
             consigne = _consigne(refus(ClasseAction.INCONNUE, Motif.ENTREE_INVALIDE))
+    elif evenement == AVANT_OUTIL and _mode_refuse(donnees):
+        # Avant le chargement des definitions : le refus ne depend que du mode, et
+        # des definitions invalides ne doivent pas le masquer par ERREUR_INTERNE.
+        appelant = _appelant(donnees)
+        consigne = _consigne(refus(ClasseAction.INCONNUE, Motif.MODE_REFUSE))
     elif evenement == AVANT_OUTIL:
         # Charge ici seulement : seul PreToolUse decide d'apres les definitions.
         agents = charger_agents() if agents is None else tuple(agents)

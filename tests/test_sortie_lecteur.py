@@ -9,7 +9,14 @@ import traceback
 import pytest
 
 from sophia import sortie_lecteur as sl
-from sophia.sortie_lecteur import TAILLE_MAX, SortieRejetee, valider_sortie
+from sophia.sortie_lecteur import (
+    PROFONDEUR_MAX,
+    TAILLE_MAX,
+    CodeRejet,
+    SortieRejetee,
+    decoder_strict,
+    valider_sortie,
+)
 
 TEMOIN = "TEMOIN_a7Q9zx"
 HASH = "ab" * 32
@@ -1941,3 +1948,78 @@ def test_les_memes_cles_sont_presentes_pour_les_deux_formes():
     horaire = inv_sortie()
     assert set(entiere) == set(horaire) == CLES_INVITATION
     assert list(entiere) == list(horaire)
+
+
+# --- F1 : profondeur d'imbrication bornee dans le decodeur strict --------------------
+
+GRAND = 10**7
+
+
+def _objets_imbriques(niveaux):
+    return '{"a":' * niveaux + "1" + "}" * niveaux
+
+
+def _tableaux_imbriques(niveaux):
+    return "[" * niveaux + "]" * niveaux
+
+
+@pytest.mark.parametrize("fabrique", [_objets_imbriques, _tableaux_imbriques])
+def test_f1_la_profondeur_maximale_exacte_est_acceptee(fabrique):
+    assert PROFONDEUR_MAX == 64
+    assert decoder_strict(fabrique(PROFONDEUR_MAX), GRAND) is not None
+    # Octets aussi.
+    assert decoder_strict(fabrique(PROFONDEUR_MAX).encode(), GRAND) is not None
+
+
+@pytest.mark.parametrize("fabrique", [_objets_imbriques, _tableaux_imbriques])
+def test_f1_un_niveau_de_plus_est_refuse_au_chemin_racine(fabrique):
+    with pytest.raises(SortieRejetee) as info:
+        decoder_strict(fabrique(PROFONDEUR_MAX + 1), GRAND)
+    assert info.value.code is CodeRejet.JSON
+    assert info.value.chemin == "$"
+
+
+def test_f1_la_profondeur_compte_objets_et_tableaux_ensemble():
+    # 32 objets entrelaces de 32 tableaux = 64 : accepte ; un de plus : refuse.
+    def entrelace(niveaux):
+        ouvre = "".join('{"a":' if i % 2 == 0 else "[" for i in range(niveaux))
+        ferme = "".join("}" if i % 2 == 0 else "]" for i in reversed(range(niveaux)))
+        return ouvre + "1" + ferme
+
+    assert decoder_strict(entrelace(PROFONDEUR_MAX), GRAND) is not None
+    with pytest.raises(SortieRejetee):
+        decoder_strict(entrelace(PROFONDEUR_MAX + 1), GRAND)
+
+
+def test_f1_la_profondeur_se_mesure_aussi_sous_un_objet_large():
+    # Un objet large et plat ne compte pas ; le chemin profond est dans une branche.
+    large = (
+        "[" + ",".join(["1"] * 5000) + "," + _tableaux_imbriques(PROFONDEUR_MAX) + "]"
+    )
+    # Racine = 1 niveau + 64 = 65 : refuse.
+    with pytest.raises(SortieRejetee):
+        decoder_strict(large, GRAND)
+    plat = (
+        "["
+        + ",".join(["1"] * 5000)
+        + ","
+        + _tableaux_imbriques(PROFONDEUR_MAX - 1)
+        + "]"
+    )
+    assert decoder_strict(plat, GRAND) is not None
+
+
+@pytest.mark.parametrize("fabrique", [_objets_imbriques, _tableaux_imbriques])
+@pytest.mark.parametrize("niveaux", [1_000, 100_000])
+def test_f1_une_imbrication_extreme_est_refusee_sans_recursion_error(fabrique, niveaux):
+    # SortieRejetee seule : jamais RecursionError, ni MemoryError.
+    with pytest.raises(SortieRejetee) as info:
+        decoder_strict(fabrique(niveaux), GRAND)
+    assert info.value.code is CodeRejet.JSON
+    assert info.value.chemin == "$"
+
+
+def test_f1_la_sortie_lecteur_legitime_passe_toujours():
+    brut = j(doc_ligne())
+    assert decoder_strict(brut, TAILLE_MAX) == json.loads(brut)
+    valider_sortie(brut)

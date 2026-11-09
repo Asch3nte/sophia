@@ -15,52 +15,114 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b et V0-2c.
-  - **V0-2b2b Branchement du Lecteur au moteur** (a faire) ; budget de passes
-    predit 3 ; claude-security a lancer ici. Apres mesures VM. Contenu : branchement
-    `-p`, retrait de `delegue_a`, lecture du magasin par Sophia, declenchement
-    au depot. Restes :
-    - prompt du Lecteur (CR4) ;
-    - exemption `_sortie_contrainte` a retirer ou recibler (CR1, regle de deux non tenue) ;
-    - garde contre la lecture des textes du magasin par un modele (CR2) ;
-    - emplacement et creation du magasin par le lanceur ;
-    - module neutre pour les helpers de repertoire (CR8) ;
-    - banc FIFO de `lire` (CR6) ;
-    - selecteurs de variation (Mn) dans les textes ;
-    - faux rejets F1 a mesurer sur vrais exports (IBAN coupe par saut de ligne, communication sans `+++`, CSV/CODA) ;
-    - fin `23:59:59` et fin exclusive iCalendar d'une journee entiere a mesurer ;
-    - grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans source, a confirmer ;
-    - raffinement « IBAN inconnu pour emetteur connu » (lien emetteur→IBAN absent du domaine) ;
-    - refus du mode auto ;
-    - **(a) `run_in_background` (decision a prendre)** : M11 (2026-11-09) mesure
-      `tool_input` d'`Agent` = {description, prompt, run_in_background,
-      subagent_type}, `run_in_background` 8/8 ; `CLES_DELEGUER` du crochet ne
-      l'admet pas -> **toute delegation de Sophia est refusee en l'etat**. Decider
-      s'il est admis (a `false` seulement ?) ; l'absence de `subagent_type` reste un
-      refus (le moteur lancerait `general-purpose`) ;
-    - **(b) `StructuredOutput` pour le Lecteur** : M5 mesure que `--json-schema` en
-      `-p` exige l'outil `StructuredOutput`, sinon le schema est ignore en silence
-      (`subtype: success`, texte libre). Aujourd'hui il est dans le
-      `disallowedTools` rendu du Lecteur, et `politique.decider` ne permet que
-      `Agent` et `Read` au crochet. A faire : l'autoriser a l'agent et au crochet,
-      traiter l'absence de `structured_output` comme un echec, `tool_input` de
-      `StructuredOutput` au journal en empreinte seulement ;
-    - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** (deduit de M2, a
-      confirmer en lancant le lanceur) : le moteur cree `<config>/skills/`
-      (synchro claude.ai) des qu'une session tourne avec la synchro active, et le
-      laisse non vide (`.trash/`) apres `syncClaudeAiSkills: false` -> un
-      lancement serait refuse (`extensions interdites`). Les mesures du
-      2026-11-09 l'ont retire ; toute session hors lanceur le recreera ;
-    - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
-      l'entree `PostToolUse` d'un `Read` porte l'image ou le PDF entier en
-      base64 ; au-dela de ~750 Kio de document (depot accepte 10 Mio),
-      `TAILLE_MAX_ENTREE` est depassee et la ligne de journal manque, sans
-      signal. A mesurer avec un gros fichier, puis decider ;
-    - **(e) mesure a programmer avant le branchement** : reglages invalides en
-      `-p` « silently ignored » (lu dans `claude --help` 2.1.319, non mesure) — un
-      `.claude/settings.json` rejete ferait disparaitre `deny` et crochets sans
-      erreur ; mesurer avec un reglage volontairement invalide. Aussi : sortie
-      hors schema en `-p` (retry, `is_error`, `subtype`) non mesuree.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b (SL1 fait sur branche, non fusionne) et V0-2c.
+  - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
+    (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
+    conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
+    reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
+    - **SL1 Fermer la delegation au Lecteur** : **fait sur la branche
+      `v0-2b2b-sl1`, non commite, non fusionne** (portes vertes, 3070 bancs ; deux
+      passes adverses sur trois, closes ; claude-security non lance, voulu). Contenu :
+      `lecteur` retire de `delegue_a` de sophia ; `_sortie_contrainte` retiree (CR1) ;
+      `run_in_background` admis au crochet a `false` booleen seul (D1) ; refus de
+      `permission_mode == "auto"` (D4, motif `mode_refuse`, avant chargement des
+      definitions) ; borne de profondeur 64 dans `decoder_strict` ; regle « un droit
+      implique sa capacite » (`agents.CAPACITES_PAR_DROIT`, `verifier_droits`). Reste a
+      faire pour clore : commit, fusion, puis archivage de cette entree.
+      **Jusqu'a la fusion de SL1, sur `main`, toute delegation de Sophia reste refusee**
+      (`run_in_background` hors de `CLES_DELEGUER`) ; apres, elle est permise vers
+      comptable, operateur, contradicteur seuls. Entre SL1 et SL4b aucun document
+      n'est lisible : voulu.
+      - **verification humaine apres fusion** : delegation reelle sophia -> comptable
+        avec `run_in_background` a `false` = ligne `permis` au journal (non faite) ;
+      - **dettes SL1 a recouvrer en SL2** : bancs `Read` de la boite d'entree prouves
+        de bout en bout par `main` sous definitions reelles (aujourd'hui non
+        prouvables : aucun appelant autorise ; `test_seul_le_lecteur_peut_lire`
+        prouve « personne ne lit ») ; `tests/definitions_banc.py` (jeu de banc, non
+        suivi) a retirer au profit du principal reel ;
+      - **residus SL1** : SF3 mode `permission_mode` non hachable -> `erreur_interne`,
+        refus ferme, anterieur au lot, non corrige (ferme) ; `ulimit -s` <= 64 Kio :
+        l'interpreteur meurt avant `main`, code de sortie hors 0/2 (effet cote moteur
+        non mesure) ; profondeur legitime d'un vrai `tool_input` non mesuree
+        (< 8 niveaux suppose), borne 64 non verifiee contre le moteur reel ; marge de
+        l'echeance de 2 s avec 1 Mio de `{}` non mesuree sur la VM ; `_jeu_par_defaut`
+        (heuristique de banc) non mute ; main avec definitions cassees en auto non
+        couvert ;
+      - **observation outillage** : `delta == complet (3069)` sur ce lot, le delta
+        s'escalade en complet ; verifier `tests.unites` du manifeste (fichier non
+        rattache ?) ; `atelier-tests.py delta -- crochet` prend le filtre pour un
+        chemin.
+    - **SL2 Session du Lecteur : profil et reconnaissance** (apres SL1 ; decision D5
+      avant) : profil propre (seul agent `lecteur`, `agent: lecteur`, crochet recevant
+      le principal attendu, `deny`) ; la politique reconnait le principal attendu
+      seul ; `StructuredOutput` permis au principal lecteur seul (b) ; le profil sophia
+      ne porte plus `lecteur.md` (a revoir aussi, dans `rendu_claude_code.py`,
+      les outils fiables et `_NON_REFUSES`). (e) avant le premier usage reel. Porte les dettes SL1 ci-dessus.
+      - **(b) `StructuredOutput` pour le Lecteur** : M5 mesure que `--json-schema` en
+        `-p` exige l'outil `StructuredOutput`, sinon le schema est ignore en silence
+        (`subtype: success`, texte libre). Aujourd'hui il est dans le
+        `disallowedTools` rendu du Lecteur, et `politique.decider` ne permet que
+        `Agent` et `Read` au crochet. A faire : l'autoriser au seul principal lecteur,
+        traiter l'absence de `structured_output` comme un echec (SL3),
+        `tool_input` de `StructuredOutput` au journal en empreinte seulement.
+    - **SL3 Contrat de sortie `-p`** (pur, adaptateur) : schema JSON depuis
+      `SCHEMA_LECTEUR` pour `--json-schema` ; lecteur d'enveloppe (succes = `subtype`
+      success + `structured_output` present, sinon echec ; l'enveloppe porte
+      `total_cost_usd`, flottant que `decoder_strict` refuse : lire
+      `structured_output`, pas `result`) ; prompt du Lecteur (CR4) ; selecteurs de
+      variation (Mn) dans les textes de `sortie_lecteur`. Voisin SL3/SL4b : les
+      referentiels sont vides, tout emetteur non nul est rejete ; donner les
+      referentiels au Lecteur ? (a decider).
+    - **SL4a Arborescence du lanceur** (decision D2 avant) : exec du Lecteur (boite
+      d'entree chez lui, D5) ; magasin hors cwd des deux sessions (emplacement et
+      creation par le lanceur) ; repertoire des sorties rebaties ; `CONTENU_EXECUTION` ;
+      module neutre pour les helpers de repertoire (CR8) ; garde CR2 (`Read` de tout
+      chemin du magasin refuse, banc) ; confiance du dossier §3.8 c (voir « A
+      faire »). **Mesure VM avant** : (c) lancer le lanceur deux fois + `ls config/skills`.
+      - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** (deduit de M2, a
+        confirmer) : le moteur cree `<config>/skills/` (synchro claude.ai) des qu'une
+        session tourne avec la synchro active, et le laisse non vide (`.trash/`) apres
+        `syncClaudeAiSkills: false` -> un lancement serait refuse (`extensions
+        interdites`). Retire par les mesures du 2026-11-09 ; toute session hors lanceur
+        le recreera.
+    - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
+      sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
+      duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
+      D7) ; **preuve de crochet** (sortie acceptee seulement si le journal porte, pour
+      le `session_id`, les `permis` `PreToolUse` Read et StructuredOutput ; neutralise
+      (e)) ; (d) ; option de restriction du Lecteur au document. **Mesures VM avant** :
+      (e) reglage invalide en `-p` ; **sessions simultanees sur un meme config dir**
+      (nouvelle, ajout de l'expert : conditionne D7) ; duree reelle `-p` sur
+      txt/pdf/png ; `O_TMPFILE` sur `/srv/sophia/run`.
+      - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
+        l'entree `PostToolUse` d'un `Read` porte l'image ou le PDF entier en base64 ;
+        au-dela de ~750 Kio de document (depot accepte 10 Mio), `TAILLE_MAX_ENTREE`
+        est depassee et la ligne de journal manque, sans signal. A mesurer avec un gros
+        fichier, puis decider.
+      - **(e) mesure avant le branchement** : reglages invalides en `-p` « silently
+        ignored » (lu dans `claude --help` 2.1.319, non mesure) — un
+        `.claude/settings.json` rejete ferait disparaitre `deny` et crochets sans
+        erreur. Aussi : sortie hors schema en `-p` (retry, `is_error`, `subtype`) non
+        mesuree.
+    - **SL5 Lecture des sorties par Sophia** : decision D6 puis garde ; banc FIFO de
+      `lire` (CR6, testeur seul). Mesures avant : M7 interactif, M4. Contrainte : `Read`
+      => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
+      capacite « lecture de sorties typees » n'est pas cadree, ce n'est pas a
+      l'implementeur de l'inventer.
+    - **Decisions de la personne** : D1 (`run_in_background` = `false` seul), D3
+      (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
+      **prises le 2026-11-09**, portees par SL1. A prendre : **D2** confiance en `-p`
+      (avant SL4a ; reco : interactif seul) ; **D5** emplacement du Lecteur (avant
+      SL2 ; reco : execution separee, profil propre) ; **D6** lecture des sorties par
+      Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
+      mesure des sessions simultanees).
+    - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
+      vrais exports (IBAN coupe par saut de ligne, communication sans `+++`, CSV/CODA),
+      apres SL4b ; fin `23:59:59` et fin exclusive iCalendar d'une journee entiere, a
+      mesurer apres SL4b ; grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans
+      source, a confirmer quand `comptes` aura une source ; raffinement « IBAN inconnu
+      pour emetteur connu » (lien emetteur->IBAN absent du domaine) ; plugins integres
+      du config dir (decision separee, voir « Plugins du config dir »).
   - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
     (jeton de longue duree pour abonnement ; existence verifiee dans
     `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
@@ -183,7 +245,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   fd 1 rouvert par un `open` (aucun tel descripteur aujourd'hui).
 - **Mesures M7 a M11 sur la VM** : faites le 2026-11-09 en `-p` — M7 partielle
   (principal sans `agent_id`, crochets sans confiance), M11 (contredit
-  l'ensemble ferme : voir V0-2b2b (a)), lecture des reglages geres
+  l'ensemble ferme : D1 prise, traitee par SL1, non fusionne), lecture des reglages geres
   (`disableSideloadFlags`). Restent : M7 en interactif, M8, M9, M10,
   `allowManagedModsOnly`, effet de `claude --version` sur le config dir et sa
   duree, `O_RDWR|O_APPEND` sous `chattr +a`. Liste : `docs/EXPLOITATION.md` §5.
@@ -194,7 +256,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   le lanceur verifie en lecture seule `projects["<repertoire d'execution>"].hasTrustDialogAccepted`
   dans le `.claude.json` du config dir et refuse de demarrer sinon, en nommant le
   geste (a) (la personne accepte le dialogue une fois, par ssh). Lot de l'atelier,
-  a cadrer (rattachable a V0-2b2b ; le cadrage dira s'il s'applique aussi au
+  a cadrer (porte par V0-2b2b SL4a ; decision D2 : s'il s'applique aussi au
   lancement `-p` du Lecteur, ou les crochets tournent sans confiance : M7).
 - **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
@@ -206,7 +268,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   `-plugin-authoring`), aucun reglage rendu ne les retire. `plugins/` contient la
   place de marche officielle auto-installee, `store/`, `synced/`, aucun plugin
   installe. A decider : controler `plugins/`, et que faire des integres. Lie a
-  V0-2b2b (c).
+  V0-2b2b SL4a (c).
 - **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
   `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
   precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
