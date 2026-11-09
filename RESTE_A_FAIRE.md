@@ -41,7 +41,8 @@
     sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
     Pas de script qui rejoue la connexion interactive.
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
-  code pas deploye. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
+  code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09, lanceur non lance, aucune
+  mesure M1-M6). **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
   Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
   virtio sur `eno1`, MAC fixee `00:a0:98:53:61:1f`, DHCP 192.168.0.149, rien
@@ -49,8 +50,20 @@
   passe, seul autorise en SSH ; mot de passe et root desactives) ; `sophia`
   (sans sudo, sans SSH, home 0700). `/srv/sophia` (root, 0755), `/srv/sophia/run`
   et `/srv/sophia/config` (sophia, 0700). Mises a jour automatiques. Claude Code
-  2.1.319 et uv 0.13.7 sous `sophia`. **Reste ouvert** :
-  - deployer le code de Sophia dans la VM (lot V0-1 livre, commit 1bec1c8) ;
+  2.1.319 et uv 0.13.7 sous `sophia`. **Deploye le 2026-11-09** (constate) : uv 0.13.7
+  pour root (`/usr/local/bin/uv`, archive verifiee par son .sha256) ; wheel
+  `sophia-0.1.0` (main@dee3276) dans `/opt/sophia/venv`, Python 3.14.10 sous
+  `/opt/sophia/python`, tout root:root sans g+w/o+w ; managed-settings en place ;
+  `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
+  `docs/EXPLOITATION.md` §3. **Reste ouvert** :
+  - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
+    automatisation) : la VM porte main@dee3276 ;
+  - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
+    `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
+  - §3.7 `kernel.yama.ptrace_scope` = 0 aujourd'hui (a decider : 1 ou 2) ;
+  - §3.8 confiance du dossier : `hasTrustDialogAccepted` de `/srv/sophia/run`
+    absent du `.claude.json` de `/srv/sophia/config` -> les hooks ne s'executeraient
+    pas ; qui l'accepte reste a decider ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
@@ -86,14 +99,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
   la frontiere du 2026-11-09 exclut le code arbitraire sous le compte `sophia`
   (journal substituable, FUSE, ptrace ; `docs/EXPLOITATION.md` §1).
-- **Gestes root du deploiement** (personne, a valider puis executer sur la VM) :
-  paquet sous `/opt`, reglages geres `/etc/claude-code/managed-settings.json`,
-  `/srv/sophia/journal` + `journal.jsonl` pre-cree avec `chattr +a`, retrait de
-  FUSE au compte `sophia`, `kernel.yama.ptrace_scope >= 1`, confiance du dossier.
+- **Gestes root du deploiement** : §3.1 a §3.4 FAITS le 2026-11-09 ; restent
+  (a decider, personne) retrait de FUSE au compte `sophia` (§3.6),
+  `kernel.yama.ptrace_scope` (§3.7, constate a 0), confiance du dossier (§3.8).
   Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
 - **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
-  sous `/opt/sophia/python` (Debian 13 fournit 3.13, `docs/EXPLOITATION.md` §3,
-  a verifier) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
+  sous `/opt/sophia/python` (Debian 13 fournit 3.13.5, confirme ; 3.14.10 pose par uv le 2026-11-09) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
   crochet (§3.7) ; dette de test : le banc root `+a` reel
   (`test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque`) saute
   sans root, a executer sur la VM.
