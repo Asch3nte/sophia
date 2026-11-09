@@ -3836,7 +3836,10 @@ DELEGATION = json.dumps(
         "tool_input": {
             "description": "lire",
             "prompt": "lis le releve",
-            "subagent_type": "lecteur",
+            # V0-2b2b SL1 : le Lecteur n'est plus un delegue ; `run_in_background`
+            # au booleen `false` est exige (D1).
+            "subagent_type": "comptable",
+            "run_in_background": False,
         },
         "tool_use_id": "toolu_01ABC",
         "agent_type": "sophia",

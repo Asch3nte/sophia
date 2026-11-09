@@ -365,11 +365,36 @@ def _nombre_interdit(_: str) -> NoReturn:
     raise _JsonRefuse(CodeRejet.NOMBRE_INTERDIT)
 
 
+# Profondeur d'imbrication maximale d'un document (objets et tableaux). Les entrees
+# legitimes (sortie du Lecteur, `tool_input`, lignes du journal) en ont moins de 8 ;
+# `journal.empreinte` (`json.dumps`) leve `RecursionError` entre 20 000 et 52 000
+# objets imbriques (mesure le 2026-11-09).
+PROFONDEUR_MAX = 64
+
+
+def _trop_profond(donnees: object) -> bool:
+    """Vrai si `donnees` depasse `PROFONDEUR_MAX`. Parcours iteratif, sans recursion."""
+    a_voir = [(donnees, 1)]
+    while a_voir:
+        valeur, profondeur = a_voir.pop()
+        if type(valeur) is dict:
+            enfants = valeur.values()
+        elif type(valeur) is list:
+            enfants = valeur
+        else:
+            continue
+        if profondeur > PROFONDEUR_MAX:
+            return True
+        a_voir.extend((enfant, profondeur + 1) for enfant in enfants)
+    return False
+
+
 def decoder_strict(brut: str | bytes, maximum: int) -> object:
     """Decode le JSON strict d'au plus `maximum` caracteres ou octets.
 
     Cle dupliquee, flottant, NaN et Infinity refuses ; octets decodes en UTF-8
-    seulement. Leve `SortieRejetee` au chemin `$`. Partage avec le crochet et le
+    seulement ; imbrication au-dela de `PROFONDEUR_MAX` refusee (`JSON`). Leve
+    `SortieRejetee` au chemin `$`. Partage avec le crochet et le
     journal : la meme discipline vaut pour toute entree tierce.
 
     Chaque `raise` est hors de son `except` : leve dedans, le rejet garderait dans
@@ -401,6 +426,8 @@ def decoder_strict(brut: str | bytes, maximum: int) -> object:
             code = refus.code
         except ValueError, RecursionError:
             code = CodeRejet.JSON
+    if code is None and _trop_profond(donnees):
+        code = CodeRejet.JSON
     if code is not None:
         raise SortieRejetee(code, "$")
     return donnees

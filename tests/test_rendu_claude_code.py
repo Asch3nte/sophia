@@ -249,9 +249,10 @@ def test_les_outils_derives_sont_ceux_du_rendu():
         assert list(outils_de(a)) == outils_rendus(a.nom)
 
 
-def test_sophia_a_agent_avec_ses_quatre_delegues_et_rien_d_autre():
+def test_sophia_a_agent_avec_ses_trois_delegues_et_rien_d_autre():
+    # V0-2b2b SL1, contrat 1 : le Lecteur n'est plus dans `Agent(...)`.
     outils = outils_rendus("sophia")
-    assert outils == ["Agent(lecteur, comptable, operateur, contradicteur)"]
+    assert outils == ["Agent(comptable, operateur, contradicteur)"]
 
 
 def test_agent_n_est_un_outil_que_de_sophia():

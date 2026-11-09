@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sophia.agents import (
     AGENT_PRINCIPAL,
+    CAPACITES_PAR_DROIT,
     Capacite,
     DefinitionAgent,
     DefinitionInvalide,
@@ -45,7 +46,7 @@ _TOUT = frozenset(Capacite)
 # Les capacites ne se propagent pas ici par delegation : `verifier_fermeture` s'en
 # charge, sur les definitions.
 CAPACITES_PAR_OUTIL: Mapping[str, frozenset[Capacite]] = {
-    "Agent": _SORTANT,
+    "Agent": CAPACITES_PAR_DROIT[Droit.DELEGUER],
     "AskUserQuestion": _FIABLE,
     "Bash": _TOUT,
     "CronCreate": _SORTANT,
@@ -66,7 +67,7 @@ CAPACITES_PAR_OUTIL: Mapping[str, frozenset[Capacite]] = {
     "PowerShell": _TOUT,
     "PushNotification": _SORTANT,
     "REPL": _TOUT,
-    "Read": _LECTURE,
+    "Read": CAPACITES_PAR_DROIT[Droit.LIRE_DOCUMENTS],
     "ReadMcpResourceDirTool": _DONNEES_TIERCES,
     "ReadMcpResourceTool": _DONNEES_TIERCES,
     "RemoteTrigger": _TOUT,

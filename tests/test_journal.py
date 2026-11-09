@@ -959,3 +959,27 @@ def test_t6_l_attribut_est_lu_sur_l_objet_ou_la_ligne_s_ecrit(rep, journal_prive
     assert verifier_chaine(rep / "controle.jsonl") == 2
     lignes = (rep / "controle.jsonl").read_bytes().splitlines()
     assert json.loads(lignes[-1])["tool_use_id"] == "toolu_01"
+
+
+# --- F1 : une ligne trop profonde est refusee a la relecture ------------------------
+
+
+@pytest.mark.parametrize("niveaux", [65, 1_000])
+def test_f1_une_ligne_trop_profonde_est_alteree_sans_recursion_error(rep, niveaux):
+    # Ligne de forme exacte, dont un champ porte une imbrication au-dela de
+    # PROFONDEUR_MAX (la ligne reste sous LIGNE_MAX) : JournalAltere seul.
+    lignes = _remplir(rep, 1)
+    profond = "[" * niveaux + "]" * niveaux
+    texte = lignes[0].decode().replace('"mode":"dontAsk"', f'"mode":{profond}')
+    assert profond in texte and len(texte) <= LIGNE_MAX
+    _poser(rep, texte.encode())
+    with pytest.raises(JournalAltere) as exc:
+        verifier_chaine(rep / FICHIER)
+    assert exc.value.ligne == 1
+
+
+def test_f1_une_ligne_de_100000_niveaux_est_alteree_sans_recursion_error(rep):
+    _poser(rep, b"[" * 100_000 + b"\n")
+    with pytest.raises(JournalAltere) as exc:
+        verifier_chaine(rep / FICHIER)
+    assert exc.value.ligne == 1

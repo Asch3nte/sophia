@@ -4,6 +4,9 @@ Chaque refus s'obtient par **un seul** ecart a un document conforme (`_deposer`,
 celui des temoins) : sans cela, un refus pourrait venir d'un autre controle que celui
 que le banc nomme. Les memes cas passent par la politique (`decider`) et par le
 crochet de bout en bout (`traiter`), dont le journal ne doit porter ni chemin ni nom.
+
+Depuis V0-2b2b SL1, le Lecteur reel n'a plus de principal : ces regles, inchangees,
+se prouvent sur les definitions de banc (`definitions_banc`), ou il en a un.
 """
 
 import hashlib
@@ -16,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from definitions_banc import agents_avec_lecteur
 
 from sophia import politique
 from sophia.agents import AGENT_PRINCIPAL, Droit, charger_agents
@@ -24,6 +28,7 @@ from sophia.journal import FICHIER, FS_APPEND_FL
 from sophia.politique import Appelant, LireDocument, Motif, Verdict, decider
 
 AGENTS = charger_agents()
+AGENTS_LECTURE = agents_avec_lecteur()
 LECTEUR = Appelant("lecteur", False)
 MIO = 1024 * 1024
 TAILLE_MAX = 10 * MIO  # decision de la personne du 2026-11-09, recopiee, pas importee
@@ -210,8 +215,8 @@ TEMOINS = {
 }
 
 
-def _decider(l, chemin, appelant=LECTEUR):
-    return decider(appelant, LireDocument(Path(chemin)), agents=AGENTS, boite=l.boite)
+def _decider(l, chemin, appelant=LECTEUR, agents=AGENTS_LECTURE):
+    return decider(appelant, LireDocument(Path(chemin)), agents=agents, boite=l.boite)
 
 
 def _refuse_boite(decision):
@@ -240,7 +245,7 @@ def test_un_document_conforme_sans_le_droit_est_refuse(lieux):
     assert sans_droit
     for agent in sans_droit:
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        d = _decider(lieux, chemin, appelant)
+        d = _decider(lieux, chemin, appelant, AGENTS)
         assert d.verdict is Verdict.REFUSE, agent.nom
 
 
@@ -331,6 +336,7 @@ def _traiter(l, chemin):
         json.dumps(_lire(chemin)).encode(),
         execution=l.execution,
         journal=l.journal,
+        agents=AGENTS_LECTURE,
         lire_attributs=_avec_append,
     )
 
@@ -417,9 +423,29 @@ AMORCE_ECHEANCE = """
 import sys
 import time
 
+from dataclasses import replace
+
 import sophia.crochet_claude_code as cc
 import sophia.politique as pol
+from sophia.agents import Capacite, Droit, charger_agents
 from sophia.journal import FS_APPEND_FL
+
+# Definitions de banc (copie de `definitions_banc`, hors de portee sous -I) : le
+# principal [AE] + DELEGUER delegue au Lecteur seul. `main` n'offre pas d'injection ; l'amorce
+# remplace le chargement, et `traiter` les verifie encore.
+reelles = charger_agents()
+banc = tuple(
+    replace(
+        a,
+        capacites=frozenset({Capacite.ACTION_EXTERIEURE}),
+        droits=frozenset({Droit.DELEGUER}),
+        delegue_a=("lecteur",),
+    )
+    if a.nom == "sophia"
+    else a
+    for a in reelles
+)
+cc.charger_agents = lambda: banc
 
 reelle = pol.empreinte_descripteur
 
@@ -433,6 +459,15 @@ pol.empreinte_descripteur = lente
 cc.ECHEANCE_S = float(sys.argv[1])
 sys.exit(cc.main(sys.argv[3:], lire_attributs=lambda descripteur: FS_APPEND_FL))
 """
+
+
+def test_l_amorce_d_echeance_porte_les_definitions_de_definitions_banc():
+    # L'amorce recopie `agents_avec_lecteur` (hors de portee sous -I) : cette garde
+    # fait rougir si les deux jeux divergent.
+    prefixe = AMORCE_ECHEANCE.split("cc.charger_agents = lambda: banc")[0]
+    espace = {}
+    exec(prefixe, espace)  # noqa: S102 - texte de ce fichier, sans entree externe
+    assert espace["banc"] == agents_avec_lecteur()
 
 
 def _lancer_echeance(l, tmp_path, chemin, echeance, sommeil):
