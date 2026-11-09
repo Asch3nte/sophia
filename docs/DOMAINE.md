@@ -33,25 +33,61 @@ Les contraintes non negociables, avec leur origine. Un invariant sans son
 
 ## Contraintes externes
 
-Faits de chargement du moteur (Claude Code). Aucun n'est une mesure sur le moteur
-reel a ce jour : M1 a M6 restent a faire (`RESTE_A_FAIRE.md`, V0-1).
+Faits de chargement du moteur (Claude Code). M1, M2, M3, M5 et M6 (lecture en
+`-p`) sont mesures sur la VM le 2026-11-09, moteur 2.1.319, compte `sophia`,
+environnement du lanceur reproduit a la main (le lanceur lui-meme n'a pas ete
+lance) : registre `/home/aschnt/projets/registres/sophia-mesures-vm.md`. M4 et
+la piece jointe depuis le telephone (M6) attendent la personne.
 
-- `CLAUDE.md` est charge depuis le repertoire courant **et tous ses parents**.
-  Statut : Documente (documentation officielle de Claude Code, lue le 2026-11-07).
-- `~/.claude/CLAUDE.md` se charge malgre `CLAUDE_CONFIG_DIR`. Statut : Documente
-  (source officielle) ; le mecanisme (remontee d'ancetre) est Suppose, a mesurer
-  (M1). Ce qui a ete « lu dans le binaire 2.1.319 » n'est pas une mesure.
-- `tools` absent dans la definition d'un sous-agent = heritage de tous les outils,
-  MCP compris ; `tools` vide : comportement non documente, d'ou un
-  `disallowedTools` complet rendu aussi. Statut : Documente ; a mesurer (M3).
-- Aucun schema de sortie pour un sous-agent interactif : la validation de la
-  sortie du Lecteur est a notre charge. Statut : Documente.
+- `CLAUDE.md` d'un ancetre du repertoire courant est charge. Statut : Mesure
+  (2026-11-09, registre de mesures, M1 : marqueur aleatoire cite avec sa source).
+  `CLAUDE.local.md` et `AGENTS.md` : non mesures ; `AGENTS.md` vraisemblablement
+  lu (plugin integre `cc-plugin-agents-md` charge) — Suppose.
+- Sous `CLAUDE_CONFIG_DIR`, c'est `$CLAUDE_CONFIG_DIR/CLAUDE.md` qui tient le role
+  de memoire utilisateur (« CLAUDE.md global ») ; `~/.claude/CLAUDE.md` du compte
+  **n'est pas lu**. Statut : Mesure (2026-11-09, registre de mesures, M1). Cas
+  reel `/srv/sophia/run` : rien ne fuit hors du config dir. Session interactive
+  (non `-p`) et `omitClaudeMd: true` du Lecteur : non mesures.
+- Sous `/srv/sophia/config`, sans les reglages du lanceur, une session charge le
+  connecteur claude.ai (« claude.ai Claude Docs »), 13 skills `anthropic-skills:*`
+  synchronisees du compte et 5 plugins integres (`builtin`). `disableClaudeAiConnectors:
+  true` (projet) retire le connecteur ; `syncClaudeAiSkills: false` (utilisateur)
+  retire les skills (le moteur les deplace dans `<config>/skills/.trash/`) ; les
+  plugins integres restent. Statut : Mesure (2026-11-09, registre de mesures, M2).
+- Le moteur **ecrit** dans le config dir pendant une session `-p`, meme avec
+  `--no-session-persistence` (`projects/`, `session-env/`, `shell-snapshots/`,
+  `backups/`, `plugins/store|synced`, `skills/`, `cache/`) et **renouvelle
+  `.credentials.json` a l'usage** (jeton remplace ; remettre l'ancien casserait la
+  connexion). Le lanceur ne doit rien supposer d'immuable dans ce repertoire.
+  Statut : Mesure (2026-11-09, registre de mesures, M2).
+- `tools` d'un sous-agent : absent = heritage de tous les outils, **MCP compris** ;
+  `tools: ""` = lance **sans aucun outil** (deduit de `tool_uses: 0` et de la
+  taille du contexte, le moteur n'emet pas la liste) ; aucun nom reconnu =
+  **lancement refuse** par le moteur (`would be spawned with zero tools —
+  refusing`). Le Lecteur rendu par notre code n'a que `Read`. Statut : Mesure
+  (2026-11-09, registre de mesures, M3). Le `disallowedTools` complet reste une
+  ceinture. `tools` partiellement errone et `mcpServers` en frontmatter : non mesures.
+- Schema de sortie : aucun pour un sous-agent interactif (Documente). En `-p`,
+  `--json-schema` existe et rend `structured_output` dans l'unique objet de
+  `--output-format json`, **a condition que l'outil `StructuredOutput` soit
+  disponible a l'agent** ; sinon le schema est **ignore en silence** (`result` en
+  texte libre, `subtype: success`, `is_error: false`). Le `tool_input` de
+  `StructuredOutput` est la sortie elle-meme, en clair au crochet. Statut : Mesure
+  (2026-11-09, registre de mesures, M5). La validation reste a notre charge
+  (`valider_sortie`) ; sortie hors schema : non mesuree.
+- `Read` de txt, png et pdf fonctionne en `-p` ; `tool_input` = `{file_path}` ;
+  la `tool_response` du `PostToolUse` porte le texte, ou **l'image ou le PDF
+  entier en base64**. Statut : Mesure (2026-11-09, registre de mesures, M6).
+  Piece jointe depuis le telephone : non mesuree (attend la personne).
 - L'auto memory (`memory` en frontmatter, `autoMemoryEnabled`) est contraire au
   §5 du cadrage (pas d'extraction de faits) : bannie. Statut : Documente.
 - **Propriete du repertoire d'execution** : aucun ancetre ne porte `CLAUDE.md`,
   `CLAUDE.local.md`, `AGENTS.md` ni `.claude/`, et il est hors de `/home/aschnt`
   et du depot. Le lanceur refuse de demarrer sinon. Statut : decision de
-  conception, sa suffisance est Suppose (M1).
+  conception ; sa necessite est etablie par la mesure de la remontee des ancetres
+  (M1, 2026-11-09) ; sa suffisance pour `CLAUDE.local.md` et `AGENTS.md` reste
+  Suppose. Le refus `contexte interdit : <config>/CLAUDE.md` (`CONTEXTE_INTERDIT`)
+  est justifie par la mesure M1.
 - **Config dir = zone de confiance par frontiere OS** (decision du 2026-11-08) :
   compte Unix `sophia`, 0700, aucun agent n'y ecrit ; qui y ecrit a deja le
   compte. Ceinture : le lanceur refuse un `env` non vide dans `.claude.json`
@@ -64,12 +100,13 @@ reel a ce jour : M1 a M6 restent a faire (`RESTE_A_FAIRE.md`, V0-1).
   contournement des protections. Statut : Documente (conditions d'Anthropic) ;
   lecture non juridique, a ne pas tenir pour un avis.
 
-### Garde-fous V0-2a (branche `v0-2a-garde-fous`, non fusionnee)
+### Garde-fous V0-2a (fusionnes, PR #1)
 
 Gestes root, procedures et inventaire complet : `docs/EXPLOITATION.md`. Ici,
 seulement ce qui oriente une decision de conception. « Lu » = lu dans le binaire
-2.1.319 sans l'executer : pas une mesure. Aucun de ces faits n'est mesure : M7 a
-M11 restent a faire (`RESTE_A_FAIRE.md`).
+2.1.319 sans l'executer : pas une mesure. Mesures du 2026-11-09 (registre de
+mesures, en `-p` seulement) : M7 partielle, M11, lecture des reglages geres ;
+M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
 
 - **Frontiere de securite** (decision de la personne, 2026-11-09) : les
   garde-fous protegent contre le modele et contre les tiers, **pas** contre du
@@ -95,12 +132,36 @@ M11 restent a faire (`RESTE_A_FAIRE.md`).
   telephone. Statut : Documente (M10).
 - **Mods** : sans reglages geres, un mod peut approuver ce que `deny` et les hooks
   refusent, et les hooks projet passent apres les mods. Statut : Documente ;
-  emplacement des cles de parade : lu.
-- **Confiance du dossier** : les hooks ne s'executent pas tant que
-  `hasTrustDialogAccepted` n'est pas pose. Statut : Documente (M7).
+  emplacement des cles de parade : lu. Le moteur lit
+  `/etc/claude-code/managed-settings.json` et y honore `disableSideloadFlags`
+  (`--mcp-config` refuse avant tout appel ; `--json-schema` et `--agent` non
+  bloques) : Mesure (2026-11-09, registre de mesures). `allowManagedModsOnly` :
+  non mesure.
+- **Confiance du dossier** : en `-p`, les hooks **s'executent sans confiance
+  acceptee** (aucune entree `projects` pour le cwd, `hasTrustDialogAccepted`
+  jamais pose, `-p` n'en ecrit pas). Statut : Mesure (2026-11-09, registre de
+  mesures, M7). En interactif, les hooks ne s'executent pas tant que
+  `hasTrustDialogAccepted` n'est pas pose : Documente, non mesure (M7).
+- **Reglages invalides en `-p`** : « Settings files that fail validation are
+  silently ignored in this mode » — un `.claude/settings.json` rejete ferait
+  disparaitre `deny` et crochets sans erreur. Statut : lu dans `claude --help`
+  2.1.319, non mesure.
 - **Rechargement a chaud** des hooks et permissions. Statut : Documente.
-- **Principal reconnu** a `agent_type` sophia sans `agent_id`. Statut : Suppose
-  (M7).
+- **Principal reconnu** a `agent_type` = nom de l'agent (reglage `agent` ou
+  `--agent`), **jamais d'`agent_id`** ; sous-agents : `agent_type` + `agent_id`
+  (17 hex) sur tous leurs evenements, y compris leurs `PreToolUse`/`PostToolUse`.
+  Statut : Mesure en `-p` (2026-11-09, registre de mesures, M7) ; sous
+  `--remote-control` : non mesure (M4).
+- **Cles de `tool_input` d'`Agent`** : `{description, prompt, run_in_background,
+  subagent_type}` ; `run_in_background` present 8 fois sur 8. L'ensemble ferme
+  `{description, prompt, subagent_type}` (`CLES_DELEGUER` du crochet) est
+  **contredit** : en l'etat, toute delegation serait refusee. Sans
+  `subagent_type`, le moteur lance `general-purpose` meme si un agent principal
+  est regle ; `subagent_type: ""` donne `Agent type '' not found`. Statut :
+  Mesure (2026-11-09, registre de mesures, M11, haiku).
+- `PostToolUse` d'`Agent` voit le texte rendu par le sous-agent en clair
+  (`tool_response.content`, avec `agentType`/`agentId`). Statut : Mesure
+  (2026-11-09, registre de mesures, M5).
 
 ## Pieges connus
 
@@ -108,6 +169,10 @@ M11 restent a faire (`RESTE_A_FAIRE.md`).
   le fait. `--bare` et `--safe-mode` sont exclus. Statut : Documente.
 - Le deny de permissions s'applique au principal **et** aux sous-agents.
   Statut : Documente.
-- `~/.claude/CLAUDE.md` et le `CLAUDE.md` de l'atelier peuvent fuir dans Sophia
-  par remontee des parents : verifier la propriete du repertoire d'execution.
-  Statut : voir ci-dessus (M1).
+- `$CLAUDE_CONFIG_DIR/CLAUDE.md` et tout `CLAUDE.md` d'ancetre (celui de
+  l'atelier compris) fuient dans Sophia ; `~/.claude/CLAUDE.md` du compte, non.
+  D'ou le refus `CONTEXTE_INTERDIT` et la propriete du repertoire d'execution.
+  Statut : Mesure (2026-11-09, registre de mesures, M1).
+- Sans `subagent_type`, `Agent` lance `general-purpose` : l'absence doit rester un
+  refus (le `deny` `Agent(general-purpose)` le couvre aussi). Statut : Mesure
+  (2026-11-09, M11).

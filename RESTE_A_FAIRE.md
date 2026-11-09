@@ -31,8 +31,36 @@
     - fin `23:59:59` et fin exclusive iCalendar d'une journee entiere a mesurer ;
     - grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans source, a confirmer ;
     - raffinement « IBAN inconnu pour emetteur connu » (lien emetteur→IBAN absent du domaine) ;
-    - mesures VM (schema de sortie `-p`, agent_id des agents internes) ;
-    - refus du mode auto.
+    - refus du mode auto ;
+    - **(a) `run_in_background` (decision a prendre)** : M11 (2026-11-09) mesure
+      `tool_input` d'`Agent` = {description, prompt, run_in_background,
+      subagent_type}, `run_in_background` 8/8 ; `CLES_DELEGUER` du crochet ne
+      l'admet pas -> **toute delegation de Sophia est refusee en l'etat**. Decider
+      s'il est admis (a `false` seulement ?) ; l'absence de `subagent_type` reste un
+      refus (le moteur lancerait `general-purpose`) ;
+    - **(b) `StructuredOutput` pour le Lecteur** : M5 mesure que `--json-schema` en
+      `-p` exige l'outil `StructuredOutput`, sinon le schema est ignore en silence
+      (`subtype: success`, texte libre). Aujourd'hui il est dans le
+      `disallowedTools` rendu du Lecteur, et `politique.decider` ne permet que
+      `Agent` et `Read` au crochet. A faire : l'autoriser a l'agent et au crochet,
+      traiter l'absence de `structured_output` comme un echec, `tool_input` de
+      `StructuredOutput` au journal en empreinte seulement ;
+    - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** (deduit de M2, a
+      confirmer en lancant le lanceur) : le moteur cree `<config>/skills/`
+      (synchro claude.ai) des qu'une session tourne avec la synchro active, et le
+      laisse non vide (`.trash/`) apres `syncClaudeAiSkills: false` -> un
+      lancement serait refuse (`extensions interdites`). Les mesures du
+      2026-11-09 l'ont retire ; toute session hors lanceur le recreera ;
+    - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
+      l'entree `PostToolUse` d'un `Read` porte l'image ou le PDF entier en
+      base64 ; au-dela de ~750 Kio de document (depot accepte 10 Mio),
+      `TAILLE_MAX_ENTREE` est depassee et la ligne de journal manque, sans
+      signal. A mesurer avec un gros fichier, puis decider ;
+    - **(e) mesure a programmer avant le branchement** : reglages invalides en
+      `-p` « silently ignored » (lu dans `claude --help` 2.1.319, non mesure) — un
+      `.claude/settings.json` rejete ferait disparaitre `deny` et crochets sans
+      erreur ; mesurer avec un reglage volontairement invalide. Aussi : sortie
+      hors schema en `-p` (retry, `is_error`, `subtype`) non mesuree.
   - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
     (jeton de longue duree pour abonnement ; existence verifiee dans
     `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
@@ -41,8 +69,10 @@
     sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
     Pas de script qui rejoue la connexion interactive.
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
-  code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09, lanceur non lance, aucune
-  mesure M1-M6). **Fait** (constate sur la machine) : VM `sophia` sur le NAS
+  code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09, lanceur non lance) ;
+  mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
+  `/home/aschnt/projets/registres/sophia-mesures-vm.md`, portees dans
+  `docs/DOMAINE.md`) ; restent M4 et M6-piece jointe, avec la personne. **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
   Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
   virtio sur `eno1`, MAC fixee `00:a0:98:53:61:1f`, DHCP 192.168.0.149, rien
@@ -63,15 +93,21 @@
   - §3.7 `kernel.yama.ptrace_scope` = 0 aujourd'hui (a decider : 1 ou 2) ;
   - §3.8 confiance du dossier : `hasTrustDialogAccepted` de `/srv/sophia/run`
     absent du `.claude.json` de `/srv/sophia/config` -> les hooks ne s'executeraient
-    pas ; qui l'accepte reste a decider ;
+    pas en interactif (en `-p` ils s'executent sans confiance : mesure M7 du
+    2026-11-09) ; qui l'accepte reste a decider, prealable a M4 ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
-    `.claude.json`, `sessions/`, `settings.json`) ;
-  - mesures M1 (fuite CLAUDE.md), M2 (plugins/connecteurs), M3 (`tools`
-    vide/errone, MCP), M4 (`agent: sophia` sous `--remote-control`), M5 (sortie
-    du Lecteur, hook PostToolUse), M6 (pieces jointes) sur la VM, a porter dans
-    `docs/DOMAINE.md` ;
+    `.claude.json`, `sessions/`, `settings.json`). A savoir : le moteur
+    **renouvelle `.credentials.json` a l'usage** (mesure le 2026-11-09, expiration
+    portee au 2026-12-08) ; ne jamais le restaurer depuis une copie ;
+  - **mesures avec la personne** (telephone ; protocoles dans le registre de
+    mesures) : M4 (`agent: sophia` sous `--remote-control`, apres decision §3.8,
+    dans un repertoire de test) et M6-piece jointe depuis le telephone (ou atterrit
+    le fichier, passe-t-il par `Read`, peut-il atteindre `boite_entree` sans
+    `sophia-deposer`). M1, M2, M3, M5, M6-lecture : faites (2026-11-09) ;
+    restes non mesures : `CLAUDE.local.md`, `AGENTS.md`, `omitClaudeMd`, session
+    interactive, `tools` partiellement errone ;
   - reservation DHCP de 192.168.0.149 sur le routeur ou Pi-hole, par la
     personne, sinon l'adresse peut changer ;
   - Tailscale dans la VM pour l'acces hors reseau local (invariant tailnet) : a
@@ -128,16 +164,28 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   SIGINT deja recu a l'instant du masque dans `point_d_entree` (fenetre de
   quelques octets de bytecode, banc deterministe impossible) ; nom ecrit sur un
   fd 1 rouvert par un `open` (aucun tel descripteur aujourd'hui).
-- **Mesures M7 a M11 sur la VM** (+ effet de `claude --version` sur le config
-  dir et sa duree, `O_RDWR|O_APPEND` sous `chattr +a`, lecture des reglages
-  geres) : liste dans `docs/EXPLOITATION.md` §5, resultats a porter dans
-  `docs/DOMAINE.md`.
+- **Mesures M7 a M11 sur la VM** : faites le 2026-11-09 en `-p` — M7 partielle
+  (principal sans `agent_id`, crochets sans confiance), M11 (contredit
+  l'ensemble ferme : voir V0-2b2b (a)), lecture des reglages geres
+  (`disableSideloadFlags`). Restent : M7 en interactif, M8, M9, M10,
+  `allowManagedModsOnly`, effet de `claude --version` sur le config dir et sa
+  duree, `O_RDWR|O_APPEND` sous `chattr +a`. Liste : `docs/EXPLOITATION.md` §5.
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
 - **Confiance du dossier et plugins du config dir** (non decides) : le lanceur
   doit-il verifier `hasTrustDialogAccepted` (sans ecrire) et refuser sinon, et
-  qui l'accepte la premiere fois ; refus des plugins du config dir (attend M2).
+  qui l'accepte la premiere fois ; controle de `<config>/plugins/` par le lanceur
+  (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
+  (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le
+  connecteur claude.ai, 13 skills claude.ai et 5 plugins integres ;
+  `disableClaudeAiConnectors: true` retire le connecteur, `syncClaudeAiSkills:
+  false` les skills (parades deja rendues) ; **les 5 plugins integres restent**
+  (`cc-plugin-agents-md`, `-sec-default`, `-telemetry`, `-privacy`,
+  `-plugin-authoring`), aucun reglage rendu ne les retire. `plugins/` contient la
+  place de marche officielle auto-installee, `store/`, `synced/`, aucun plugin
+  installe. A decider : controler `plugins/`, et que faire des integres. Lie a
+  V0-2b2b (c).
 - **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
   `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
   precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
