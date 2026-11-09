@@ -90,11 +90,11 @@
     automatisation) : la VM porte main@dee3276 ;
   - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
     `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
-  - §3.7 `kernel.yama.ptrace_scope` = 0 aujourd'hui (a decider : 1 ou 2) ;
-  - §3.8 confiance du dossier : `hasTrustDialogAccepted` de `/srv/sophia/run`
-    absent du `.claude.json` de `/srv/sophia/config` -> les hooks ne s'executeraient
-    pas en interactif (en `-p` ils s'executent sans confiance : mesure M7 du
-    2026-11-09) ; qui l'accepte reste a decider, prealable a M4 ;
+  - §3.8 confiance du dossier (decision 2026-11-09 : a + c) : **(a) a faire par la
+    personne**, prealable a M4 : accepter une fois le dialogue de confiance en
+    lancant le lanceur interactivement par ssh (`hasTrustDialogAccepted` de
+    `/srv/sophia/run` absent aujourd'hui du `.claude.json` de `/srv/sophia/config`) ;
+    **(c) chantier de code** : voir l'entree « Confiance du dossier » ci-dessous ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
@@ -102,7 +102,7 @@
     **renouvelle `.credentials.json` a l'usage** (mesure le 2026-11-09, expiration
     portee au 2026-12-08) ; ne jamais le restaurer depuis une copie ;
   - **mesures avec la personne** (telephone ; protocoles dans le registre de
-    mesures) : M4 (`agent: sophia` sous `--remote-control`, apres decision §3.8,
+    mesures) : M4 (`agent: sophia` sous `--remote-control`, apres le geste (a) de §3.8,
     dans un repertoire de test) et M6-piece jointe depuis le telephone (ou atterrit
     le fichier, passe-t-il par `Read`, peut-il atteindre `boite_entree` sans
     `sophia-deposer`). M1, M2, M3, M5, M6-lecture : faites (2026-11-09) ;
@@ -135,9 +135,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
   la frontiere du 2026-11-09 exclut le code arbitraire sous le compte `sophia`
   (journal substituable, FUSE, ptrace ; `docs/EXPLOITATION.md` §1).
-- **Gestes root du deploiement** : §3.1 a §3.4 FAITS le 2026-11-09 ; restent
-  (a decider, personne) retrait de FUSE au compte `sophia` (§3.6),
-  `kernel.yama.ptrace_scope` (§3.7, constate a 0), confiance du dossier (§3.8).
+- **Gestes root du deploiement** : §3.1 a §3.4 FAITS le 2026-11-09 ; §3.7 `ptrace_scope` = 1 FAIT
+  le 2026-11-09 (decision de la personne ; le 2 ecarte) ; restent : retrait de FUSE
+  au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
+  (a) a faire par la personne, (c) chantier de code).
   Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
 - **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
   sous `/opt/sophia/python` (Debian 13 fournit 3.13.5, confirme ; 3.14.10 pose par uv le 2026-11-09) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
@@ -173,9 +174,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
-- **Confiance du dossier et plugins du config dir** (non decides) : le lanceur
-  doit-il verifier `hasTrustDialogAccepted` (sans ecrire) et refuser sinon, et
-  qui l'accepte la premiere fois ; controle de `<config>/plugins/` par le lanceur
+- **Confiance du dossier (chantier §3.8 c, decide le 2026-11-09, non commence)** :
+  le lanceur verifie en lecture seule `projects["<repertoire d'execution>"].hasTrustDialogAccepted`
+  dans le `.claude.json` du config dir et refuse de demarrer sinon, en nommant le
+  geste (a) (la personne accepte le dialogue une fois, par ssh). Lot de l'atelier,
+  a cadrer (rattachable a V0-2b2b ; le cadrage dira s'il s'applique aussi au
+  lancement `-p` du Lecteur, ou les crochets tournent sans confiance : M7).
+- **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
   (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le
   connecteur claude.ai, 13 skills claude.ai et 5 plugins integres ;
