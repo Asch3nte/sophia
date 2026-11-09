@@ -52,9 +52,10 @@ class DefinitionAgent:
     """Un agent.
 
     `contexte_isole` : il ne recoit aucun contexte de projet. `contrat_sortie` : le
-    schema que sa sortie devrait respecter. Le rendu ne lit que sa presence, qui
-    donne l'outil de sortie structuree (`rendu_claude_code.outils_de`) ; le schema
-    lui-meme, rien ne le lit aujourd'hui (ni rendu, ni crochet, ni validation :
+    schema que sa sortie devrait respecter. Rendu et politique ne lisent que sa
+    presence : elle donne l'outil de sortie structuree (`rendu_claude_code.outils_de`)
+    et le droit de rendre sa sortie, au fil principal seul (`politique.decider`) ; le
+    schema lui-meme, rien ne le lit aujourd'hui (ni rendu, ni crochet, ni validation :
     verifie par `grep`). Il n'exempte de rien la regle de deux, voir
     `verifier_fermeture`.
     """

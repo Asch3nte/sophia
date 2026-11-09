@@ -42,6 +42,14 @@ d'erreur n'y entre.
 
 Une ligne decide (`Verdict` de la politique) ou constate (`Constat`) : apres un
 outil, rien ne se decide plus, et la ligne ne se fait pas passer pour un refus.
+
+Chaque ligne de version `VERSION` nomme le principal attendu de la session qui l'a
+ecrite (`principal`, dans `agents.PRINCIPAUX`) : il vient des arguments du crochet,
+rendus par nous, pas de l'entree recue. `appelant` vaut `APPELANT_PRINCIPAL` pour
+son fil principal. Les lignes de version `VERSION_SANS_PRINCIPAL`, d'avant cette
+attribution (registre V0-2b2b, decision D8), se relisent et se chainent encore, dans
+leur grammaire d'alors ; elles ne s'ecrivent plus, et aucune ne suit une ligne de
+version `VERSION` (`verifier_chaine`).
 """
 
 import fcntl
@@ -57,12 +65,13 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from sophia.agents import NOM_AGENT
+from sophia.agents import NOM_AGENT, PRINCIPAUX
 from sophia.politique import ClasseAction, Motif, Verdict
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict
 
 FICHIER = "journal.jsonl"
-VERSION = 1
+VERSION = 2
+VERSION_SANS_PRINCIPAL = 1
 LIGNE_MAX = 4096
 PREC_INITIAL = "0" * 64
 
@@ -88,6 +97,7 @@ CLES = (
     "t",
     "evenement",
     "session",
+    "principal",
     "appelant",
     "outil",
     "classe",
@@ -98,6 +108,9 @@ CLES = (
     "tool_use_id",
     "prec",
 )
+CLES_SANS_PRINCIPAL = tuple(cle for cle in CLES if cle != "principal")
+# Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas.
+_CLASSES_APRES_V1 = frozenset({ClasseAction.SORTIE})
 
 
 class Evenement(StrEnum):
@@ -244,13 +257,17 @@ class Entree:
     """Une decision a journaliser. Toute valeur hors grammaire leve `ValueError`.
 
     Les champs bornes valent `ABSENT`, une valeur de leur grammaire ou `h:<sha256>`
-    (`borner`). `appelant` : `APPELANT_PRINCIPAL` ou un nom d'agent. `motif` est
-    `None` hors refus et hors constat d'une entree en defaut ; il s'ecrit `ABSENT`.
-    Verdict, classe et motif vont ensemble selon l'evenement (`_coherente`).
+    (`borner`). `appelant` : `APPELANT_PRINCIPAL` ou un nom d'agent. `principal` :
+    le principal attendu, dans `PRINCIPAUX` ; `ABSENT` seulement avec
+    `ERREUR_INTERNE` (le crochet n'en avait pas de valide) ; `None` pour une ligne
+    relue de version `VERSION_SANS_PRINCIPAL`, qui ne s'ecrit plus (`ecrire`).
+    `motif` est `None` hors refus et hors constat d'une entree en defaut ; il s'ecrit
+    `ABSENT`. Verdict, classe et motif vont ensemble selon l'evenement (`_coherente`).
     """
 
     evenement: Evenement
     session: str
+    principal: str | None
     appelant: str
     outil: str
     classe: ClasseAction | SansObjet
@@ -269,6 +286,14 @@ class Entree:
             and (self.motif is None or isinstance(self.motif, (Motif, MotifInterne)))
             and _horodatage(self.t)
             and _borne(self.session, SESSION)
+            and (
+                self.principal is None
+                or (type(self.principal) is str and self.principal in PRINCIPAUX)
+                or (
+                    self.principal == ABSENT
+                    and self.motif is MotifInterne.ERREUR_INTERNE
+                )
+            )
             and _borne(self.appelant, NOM_AGENT)
             and _borne(self.outil, OUTIL)
             and _borne(self.mode, MODE)
@@ -285,12 +310,17 @@ class Entree:
 
 
 def _ligne(entree: Entree, prec: str) -> bytes:
-    """La ligne de `entree`, fin de ligne comprise. ASCII par construction."""
-    valeurs = {
-        "v": VERSION,
+    """La ligne de `entree`, fin de ligne comprise. ASCII par construction.
+
+    Sans `principal`, la ligne de version `VERSION_SANS_PRINCIPAL`, cles d'alors :
+    sert a relire, `ecrire` ne la rend pas.
+    """
+    valeurs: dict[str, object] = {
+        "v": VERSION if entree.principal is not None else VERSION_SANS_PRINCIPAL,
         "t": entree.t,
         "evenement": entree.evenement.value,
         "session": entree.session,
+        "principal": entree.principal,
         "appelant": entree.appelant,
         "outil": entree.outil,
         "classe": entree.classe.value,
@@ -301,6 +331,8 @@ def _ligne(entree: Entree, prec: str) -> bytes:
         "tool_use_id": entree.tool_use_id,
         "prec": prec,
     }
+    if entree.principal is None:
+        del valeurs["principal"]
     texte = json.dumps(valeurs, ensure_ascii=True, separators=(",", ":"))
     return texte.encode("ascii") + b"\n"
 
@@ -313,16 +345,26 @@ def _enumere(valeur: object, *enumerations: type[StrEnum]) -> StrEnum:
     raise ValueError("valeur hors enumeration")
 
 
-def _relire(ligne: bytes) -> str | None:
-    """`prec` de `ligne` (sans sa fin), si elle est exactement ce que `_ligne` ecrit.
+def _relire(ligne: bytes) -> tuple[int, str] | None:
+    """Version et `prec` de `ligne` (sans sa fin), si elle est exactement ce que
+    `_ligne` ecrit, dans l'une des deux versions.
 
     Rebatie puis comparee octet a octet : ordre des cles, blancs et valeurs compris.
+    Une ligne de `VERSION_SANS_PRINCIPAL` n'a que sa grammaire d'alors : ni la cle
+    `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`).
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
     except SortieRejetee:
         return None
-    if type(donnees) is not dict or list(donnees) != list(CLES):
+    if type(donnees) is not dict:
+        return None
+    version = donnees.get("v")
+    # `type is int` : `True == 1` ; la comparaison des octets le refuserait aussi.
+    if type(version) is not int or version not in (VERSION, VERSION_SANS_PRINCIPAL):
+        return None
+    attribuee = version == VERSION
+    if list(donnees) != list(CLES if attribuee else CLES_SANS_PRINCIPAL):
         return None
     prec = donnees["prec"]
     motif = donnees["motif"]
@@ -330,6 +372,7 @@ def _relire(ligne: bytes) -> str | None:
         entree = Entree(
             evenement=Evenement(donnees["evenement"]),
             session=donnees["session"],
+            principal=donnees["principal"] if attribuee else None,
             appelant=donnees["appelant"],
             outil=donnees["outil"],
             classe=_enumere(donnees["classe"], ClasseAction, SansObjet),
@@ -342,11 +385,16 @@ def _relire(ligne: bytes) -> str | None:
         )
     except ValueError, TypeError:
         return None
+    if not attribuee and entree.classe in _CLASSES_APRES_V1:
+        return None
+    # Une ligne attribuee porte une chaine : `None` ne vaut que pour l'ancienne.
+    if attribuee and entree.principal is None:
+        return None
     if type(prec) is not str or _SHA256.fullmatch(prec) is None:
         return None
     if _ligne(entree, prec) != ligne + b"\n":
         return None
-    return prec
+    return version, prec
 
 
 def _queue(descripteur: int, taille: int) -> str:
@@ -442,9 +490,13 @@ def ecrire(
     refusera ; apres un `write` entier et un `fsync` qui echoue, la ligne entiere,
     sans garantie qu'elle dure. Toute autre exception (l'alarme d'un appelant) traverse
     telle quelle, avant ou apres le `write` : la ligne peut alors etre ecrite.
+    `TypeError`, sans rien ouvrir, sur une `entree` sans `principal` : la version
+    `VERSION_SANS_PRINCIPAL` se relit, elle ne s'ecrit plus.
     """
     if not isinstance(entree, Entree):
         raise TypeError("entree : Entree")
+    if entree.principal is None:
+        raise TypeError("entree sans principal : ancienne version, relue seulement")
     probleme = None
     try:
         descripteur = _ouvrir(repertoire, lire_attributs)
@@ -476,19 +528,24 @@ def verifier_chaine(fichier: Path) -> int:
     Chaque ligne doit etre entiere, conforme et porter l'empreinte de la precedente.
     `OSError` si le fichier ne s'ouvre pas ; un fichier non regulier est altere a la
     ligne 0. Le message ne porte que le numero de ligne. Une queue coupee juste apres
-    une ligne entiere ne se voit pas (docstring du module).
+    une ligne entiere ne se voit pas (docstring du module). La chaine traverse le
+    passage de `VERSION_SANS_PRINCIPAL` a `VERSION` ; une ligne de la premiere apres
+    une ligne de la seconde est une alteration.
     """
     descripteur = os.open(fichier, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descripteur, "rb") as entree:
         if not stat.S_ISREG(os.fstat(descripteur).st_mode):
             raise JournalAltere(0)
         attendu = PREC_INITIAL
+        version_min = VERSION_SANS_PRINCIPAL
         numero = 0
         while ligne := entree.readline(LIGNE_MAX + 1):
             numero += 1
             if len(ligne) > LIGNE_MAX or not ligne.endswith(b"\n"):
                 raise JournalAltere(numero)
-            if _relire(ligne[:-1]) != attendu:
+            relue = _relire(ligne[:-1])
+            if relue is None or relue[1] != attendu or relue[0] < version_min:
                 raise JournalAltere(numero)
+            version_min = relue[0]
             attendu = hashlib.sha256(ligne[:-1]).hexdigest()
     return numero

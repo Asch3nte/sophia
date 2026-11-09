@@ -2,9 +2,11 @@
 
 Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks`,
 en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
-<rep>`. Sauf mention « lu » ou « mesure », ce qui est dit ici du protocole vient de
-l'avis expert du registre V0-2a §1 (documentation lue, rien execute) : non verifie
-ici, a confirmer par les mesures M7 a M11.
+<rep> --principal <agent>`. `--principal` est le fil principal attendu du profil, dans
+`agents.PRINCIPAUX` : le seul que le crochet reconnaisse ; absent ou hors ensemble,
+tout evenement est refuse. Sauf mention « lu » ou « mesure », ce qui est dit ici du
+protocole vient de l'avis expert du registre V0-2a §1 (documentation lue, rien
+execute) : non verifie ici, a confirmer par les mesures M7 a M11.
 
 Protocole retenu : code 2 bloque l'appel et montre stderr au modele ; code 0 sans
 sortie ne decide rien, les regles du moteur s'appliquent ensuite. Le crochet ne
@@ -29,8 +31,8 @@ from types import FrameType
 from typing import TextIO
 
 from sophia.agents import (
-    AGENT_PRINCIPAL,
     NOM_AGENT,
+    PRINCIPAUX,
     DefinitionAgent,
     charger_agents,
     verifier_definitions,
@@ -63,6 +65,7 @@ from sophia.politique import (
     LireDocument,
     Motif,
     Operation,
+    RendreSortie,
     Verdict,
     decider,
     refus,
@@ -107,6 +110,10 @@ CLES_LIRE = frozenset({"file_path", "offset", "limit"})
 ARRIERE_PLAN = "run_in_background"
 CLES_DELEGUER = frozenset({"description", "prompt", "subagent_type", ARRIERE_PLAN})
 
+# StructuredOutput n'a pas d'ensemble : son entree est la sortie typee elle-meme,
+# jugee a la reception par le contrat de sortie, pas ici (registre V0-2b2b, contrat
+# SL2 point 3).
+
 REFUS = "sophia: refus"
 # PermissionRequest n'honore pas le code 2 : le refus passe par la decision JSON.
 REFUS_PERMISSION = (
@@ -138,17 +145,19 @@ def _issue_en_echec(evenement: str, motif: Motif | None = None) -> Issue:
     return _refus(motif)
 
 
-def _appelant(donnees: Mapping[str, object]) -> Appelant:
+def _appelant(donnees: Mapping[str, object], principal: str) -> Appelant:
     """Le fil principal n'a pas d'`agent_id` ; un sous-agent a les deux champs.
 
-    Que le fil principal porte `agent_type` « sophia » sous le reglage `agent` est
-    suppose (avis expert §1, M7) : sinon tout appel du principal est refuse.
+    Seul `principal`, le principal attendu, est reconnu comme fil principal : un
+    autre `agent_type` sans `agent_id` est un appelant inconnu. Que le fil principal
+    porte en `agent_type` le nom rendu dans le reglage `agent` est suppose (avis
+    expert §1, M7) : sinon tout appel du principal est refuse.
     """
     agent_type = donnees.get("agent_type")
     if type(agent_type) is not str:
         return Appelant(None, False)
     if "agent_id" not in donnees:
-        if agent_type == AGENT_PRINCIPAL:
+        if agent_type == principal:
             return Appelant(agent_type, True)
         return Appelant(None, False)
     agent_id = donnees["agent_id"]
@@ -165,8 +174,9 @@ def _entier_positif(entree: Mapping[str, object], cle: str, minimum: int) -> boo
 def _operation(outil: str, entree: Mapping[str, object]) -> Operation | None:
     """L'operation que demande `outil`, `None` si son entree est invalide.
 
-    Seuls Read et Agent ont une traduction ; tout autre nom, a la casse ou au blanc
-    pres, est une operation inconnue.
+    Seuls Read, Agent et StructuredOutput ont une traduction ; tout autre nom, a la
+    casse ou au blanc pres, est une operation inconnue. De StructuredOutput, rien
+    n'est lu : `entree` est deja un objet sous les bornes de `decoder_strict`.
     """
     if outil == "Read":
         chemin = entree.get("file_path")
@@ -199,6 +209,8 @@ def _operation(outil: str, entree: Mapping[str, object]) -> Operation | None:
         ):
             return None
         return Deleguer(entree["subagent_type"])
+    if outil == "StructuredOutput":
+        return RendreSortie()
     return Inconnue(empreinte(outil))
 
 
@@ -234,6 +246,7 @@ def _consigne(decision: Decision) -> Consigne:
 def _entree_journal(
     evenement: Evenement,
     donnees: Mapping[str, object],
+    principal: str,
     appelant: Appelant,
     consigne: Consigne,
 ) -> Entree:
@@ -242,6 +255,7 @@ def _entree_journal(
     return Entree(
         evenement=evenement,
         session=_champ(donnees, "session_id", SESSION),
+        principal=principal,
         appelant=_nom_journal(appelant),
         outil=_champ(donnees, "tool_name", OUTIL),
         classe=classe,
@@ -262,12 +276,13 @@ def _journaliser(journal: Path, entree: Entree, lire_attributs: LireAttributs) -
 
 
 def _journaliser_erreur(
-    journal: Path, evenement: str, lire_attributs: LireAttributs
+    journal: Path, evenement: str, principal: object, lire_attributs: LireAttributs
 ) -> None:
     """Au mieux, la ligne qui dit qu'une ligne manque : enumerations fixes, rien recu.
 
     Aucun champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
-    peut pas faire echouer celle-ci.
+    peut pas faire echouer celle-ci. `principal` n'y entre que s'il est dans
+    `PRINCIPAUX`, `ABSENT` sinon.
     """
     if evenement not in EVENEMENTS:
         return
@@ -281,6 +296,11 @@ def _journaliser_erreur(
             Entree(
                 evenement=EVENEMENTS[evenement],
                 session=ABSENT,
+                principal=(
+                    principal
+                    if type(principal) is str and principal in PRINCIPAUX
+                    else ABSENT
+                ),
                 appelant=ABSENT,
                 outil=ABSENT,
                 classe=classe,
@@ -305,9 +325,10 @@ def _decider(
     donnees: Mapping[str, object],
     *,
     execution: Path,
+    principal: str,
     agents: tuple[DefinitionAgent, ...],
 ) -> tuple[Appelant, Decision]:
-    appelant = _appelant(donnees)
+    appelant = _appelant(donnees, principal)
     outil = donnees.get("tool_name")
     entree = donnees.get("tool_input")
     if type(outil) is not str or not outil or type(entree) is not dict:
@@ -316,7 +337,11 @@ def _decider(
     if operation is None:
         return appelant, refus(ClasseAction.INCONNUE, Motif.ENTREE_INVALIDE)
     decision = decider(
-        appelant, operation, agents=agents, boite=execution / BOITE_ENTREE
+        appelant,
+        operation,
+        agents=agents,
+        boite=execution / BOITE_ENTREE,
+        principal=principal,
     )
     if decision.verdict is Verdict.A_VALIDER:
         identifiant = donnees.get("tool_use_id")
@@ -336,6 +361,7 @@ def traiter(
     *,
     execution: Path,
     journal: Path,
+    principal: str,
     agents: Iterable[DefinitionAgent] | None = None,
     lire_attributs: LireAttributs = lire_attributs_fd,
 ) -> Issue:
@@ -360,12 +386,21 @@ def traiter(
     change pas en cours de session. PostToolUse et PostToolUseFailure : constat
     journalise au mieux, rien ne se decide (l'outil a deja tourne). Une erreur
     interne donne le refus de l'evenement et, au mieux, une ligne `ERREUR_INTERNE`.
-    `execution` est le repertoire d'execution resolu.
+    `execution` est le repertoire d'execution resolu. `principal` : le principal
+    attendu, seul fil principal reconnu et nomme sur chaque ligne ; hors
+    `PRINCIPAUX`, rien n'est lu de l'entree et c'est l'erreur interne, sans principal
+    au journal. StructuredOutput n'est permis qu'au fil principal qui a un contrat
+    de sortie (`politique.decider`) ; son entree n'entre au journal que par son
+    empreinte, comme toute autre.
     """
     try:
-        return _traiter(evenement, entree, execution, journal, agents, lire_attributs)
+        if type(principal) is not str or principal not in PRINCIPAUX:
+            raise ValueError("principal attendu hors ensemble")
+        return _traiter(
+            evenement, entree, execution, journal, principal, agents, lire_attributs
+        )
     except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
-        _journaliser_erreur(journal, evenement, lire_attributs)
+        _journaliser_erreur(journal, evenement, principal, lire_attributs)
         return _issue_en_echec(evenement)
 
 
@@ -388,6 +423,7 @@ def _traiter(
     entree: bytes,
     execution: Path,
     journal: Path,
+    principal: str,
     agents: Iterable[DefinitionAgent] | None,
     lire_attributs: LireAttributs,
 ) -> Issue:
@@ -413,20 +449,22 @@ def _traiter(
     elif evenement == AVANT_OUTIL and _mode_refuse(donnees):
         # Avant le chargement des definitions : le refus ne depend que du mode, et
         # des definitions invalides ne doivent pas le masquer par ERREUR_INTERNE.
-        appelant = _appelant(donnees)
+        appelant = _appelant(donnees, principal)
         consigne = _consigne(refus(ClasseAction.INCONNUE, Motif.MODE_REFUSE))
     elif evenement == AVANT_OUTIL:
         # Charge ici seulement : seul PreToolUse decide d'apres les definitions.
         agents = charger_agents() if agents is None else tuple(agents)
         verifier_definitions(agents)
-        appelant, decision = _decider(donnees, execution=execution, agents=agents)
+        appelant, decision = _decider(
+            donnees, execution=execution, principal=principal, agents=agents
+        )
         consigne = _consigne(decision)
     else:
-        appelant = _appelant(donnees)
+        appelant = _appelant(donnees, principal)
         consigne = CONSTAT if apres_coup else REFUS_FIXE
     consigne_prise = _journaliser(
         journal,
-        _entree_journal(EVENEMENTS[evenement], donnees, appelant, consigne),
+        _entree_journal(EVENEMENTS[evenement], donnees, principal, appelant, consigne),
         lire_attributs,
     )
     if evenement == DEMANDE_PERMISSION:
@@ -442,7 +480,9 @@ def _traiter(
         refus_journal = (Verdict.REFUSE, classe, Motif.JOURNAL_INDISPONIBLE)
         _journaliser(
             journal,
-            _entree_journal(EVENEMENTS[evenement], donnees, appelant, refus_journal),
+            _entree_journal(
+                EVENEMENTS[evenement], donnees, principal, appelant, refus_journal
+            ),
             lire_attributs,
         )
         return _refus(Motif.JOURNAL_INDISPONIBLE)
@@ -457,10 +497,19 @@ def _alarme(numero: int, cadre: FrameType | None) -> None:
     raise _Echeance
 
 
-def _arguments(argv: Sequence[str]) -> tuple[str, Path, Path] | None:
-    if len(argv) != 5 or argv[1] != "--execution" or argv[3] != "--journal":
+def _arguments(argv: Sequence[str]) -> tuple[str, Path, Path, str] | None:
+    """Evenement, execution, journal et principal, dans l'ordre rendu ; `None` sinon.
+
+    La forme seule : l'appartenance du principal a `PRINCIPAUX` se juge dans `traiter`.
+    """
+    if (
+        len(argv) != 7
+        or argv[1] != "--execution"
+        or argv[3] != "--journal"
+        or argv[5] != "--principal"
+    ):
         return None
-    return argv[0], Path(argv[2]), Path(argv[4])
+    return argv[0], Path(argv[2]), Path(argv[4]), argv[6]
 
 
 def _sortir(issue: Issue) -> int:
@@ -507,13 +556,14 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
         arguments = _arguments(argv)
         if arguments is None:
             return _issue_en_echec(argv[0] if argv else "")
-        evenement, execution, journal = arguments
+        evenement, execution, journal, principal = arguments
         entree = sys.stdin.buffer.read(TAILLE_MAX_ENTREE + 1)
         return traiter(
             evenement,
             entree,
             execution=execution,
             journal=journal,
+            principal=principal,
             lire_attributs=lire_attributs,
         )
     finally:

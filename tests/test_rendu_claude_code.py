@@ -821,8 +821,12 @@ FERMES = ["PreToolUse", "PermissionRequest", "ConfigChange"]
 NON_BLOQUANTS = ["PostToolUse", "PostToolUseFailure"]
 
 
-def hooks_rendus(commande=COMMANDE, execution=EXECUTION, journal=JOURNAL):
-    return rendre_hooks(commande, execution=execution, journal=journal)
+def hooks_rendus(
+    commande=COMMANDE, execution=EXECUTION, journal=JOURNAL, principal="sophia"
+):
+    return rendre_hooks(
+        commande, execution=execution, journal=journal, principal=principal
+    )
 
 
 def crochet_de(evenement, **kw):
@@ -883,6 +887,57 @@ def test_les_args_portent_l_isolation_le_module_l_evenement_et_les_chemins(evene
     assert args[args.index("--execution") + 1] == str(EXECUTION)
     assert args[args.index("--journal") + 1] == str(JOURNAL)
     assert args.count("--execution") == args.count("--journal") == 1
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+@pytest.mark.parametrize("evenement", EVENEMENTS)
+def test_les_args_sont_exactement_la_forme_que_le_crochet_lit(evenement, principal):
+    """Le crochet lit ses arguments par position (`_arguments`) : un ordre different,
+    un argument de plus ou de moins, et tout evenement est refuse."""
+    args = crochet_de(evenement, principal=principal)["args"]
+    assert args == [
+        "-I", "-m", "sophia.crochet_claude_code", evenement,
+        "--execution", str(EXECUTION), "--journal", str(JOURNAL),
+        "--principal", principal,
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "principal",
+    ["", "Sophia", "LECTEUR", "comptable", "operateur", "principal", " sophia",
+     "sophia\n", "-", None, 1, b"sophia", ("sophia",)],
+    ids=ascii,
+)  # fmt: skip
+def test_un_principal_de_hook_hors_ensemble_est_refuse(principal):
+    with pytest.raises(DefinitionInvalide):
+        hooks_rendus(principal=principal)
+
+
+def test_une_sous_classe_de_str_n_est_pas_un_principal_de_hook():
+    class Nom(str):
+        pass
+
+    with pytest.raises(DefinitionInvalide):
+        hooks_rendus(principal=Nom("sophia"))
+
+
+def test_le_principal_des_hooks_est_obligatoire_et_nomme():
+    with pytest.raises(TypeError):
+        rendre_hooks(COMMANDE, execution=EXECUTION, journal=JOURNAL)
+    with pytest.raises(TypeError):
+        rendre_hooks(COMMANDE, EXECUTION, JOURNAL, "sophia")
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_chaque_profil_rend_des_hooks_portant_son_propre_principal(principal):
+    """Les hooks du profil nomment le principal du profil, et lui seul : un profil
+    lecteur dont le crochet attendrait sophia reconnaitrait le mauvais fil."""
+    attendus = hooks_rendus(principal=principal)
+    assert json.loads(rendre_settings_projet(principal))["hooks"] == attendus
+    profil = rendre_profil(principal=principal).fichiers_execution
+    assert json.loads(profil[".claude/settings.json"])["hooks"] == attendus
+    autre = "lecteur" if principal == "sophia" else "sophia"
+    assert attendus != hooks_rendus(principal=autre)
 
 
 @pytest.mark.parametrize("evenement", EVENEMENTS)
@@ -1018,6 +1073,7 @@ def tous_les_reglages():
     yield "projet-lecteur", rendre_settings_projet("lecteur")
     yield from rendre_profil(principal="lecteur").fichiers_execution.items()
     yield "hooks", json.dumps(hooks_rendus())
+    yield "hooks-lecteur", json.dumps(hooks_rendus(principal="lecteur"))
 
 
 @pytest.mark.parametrize("nom,texte", list(tous_les_reglages()), ids=lambda x: x[:30])

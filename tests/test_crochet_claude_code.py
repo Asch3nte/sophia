@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 import pytest
-from definitions_banc import agents_avec_lecteur
 
 from sophia import crochet_claude_code as cc
 from sophia.agents import Capacite, DefinitionAgent, Droit, charger_agents
@@ -50,33 +49,28 @@ def avec_append(descripteur):
     return FS_APPEND_FL
 
 
-# V0-2b2b SL1 : le Lecteur reel n'a plus de principal. Par defaut, un banc en
-# processus se juge sur le jeu qui rend son acte atteignable : tout `Read` sous les
-# definitions de banc (`definitions_banc`, qui portent un Lecteur lisant la boite) ;
-# tout autre acte (delegation a comptable, Bash...) sous les definitions reelles.
-# Piege : un Read d'un sous-agent reel (contradicteur, comptable, operateur) tombe
-# donc sous LECTURE, ou il est inconnu (appelant_inconnu) ; un banc qui veut le
-# motif des definitions reelles (droit_absent) passe `agents=REELLES`. `REELLES` (None : le crochet charge les siennes) et
-# `LECTURE` se passent explicitement quand un banc veut l'un ou l'autre ; `main`, en
-# sous-processus, n'a que les reelles.
-LECTURE = agents_avec_lecteur()
+# V0-2b2b SL2b : le crochet recoit le principal attendu de la session (`--principal`)
+# et ne reconnait que lui comme fil principal. Les definitions sont toujours les
+# reelles. Faute de `principal` explicite, un banc en processus se juge dans la
+# session ou vit son appelant : celle du Lecteur si `agent_type` vaut « lecteur »
+# (avec ou sans agent_id), celle de sophia sinon (sophia et ses sous-agents, et tout
+# appelant douteux). Les bancs qui croisent les sessions (contrat SL2 point 2) passent
+# `principal` explicitement.
 REELLES = None
-PAR_DEFAUT = object()
 
 
-def _jeu_par_defaut(entree):
-    """LECTURE pour un Read, REELLES pour tout le reste (y compris l'illisible)."""
+def _session_de(entree):
+    """Le principal de la session ou l'entree a ete forgee (voir plus haut)."""
     try:
-        nom = json.loads(entree).get("tool_name")
+        agent_type = json.loads(entree).get("agent_type")
     except ValueError, AttributeError, TypeError, RecursionError:
-        return REELLES
-    return LECTURE if nom == "Read" else REELLES
+        return "sophia"
+    return "lecteur" if agent_type == "lecteur" else "sophia"
 
 
-def traiter(evenement, entree, *, lire_attributs=avec_append, agents=PAR_DEFAUT, **kw):
+def traiter(evenement, entree, *, lire_attributs=avec_append, agents=REELLES, **kw):
     """`traiter` sur un journal que le banc dit en ajout seul."""
-    if agents is PAR_DEFAUT:
-        agents = _jeu_par_defaut(entree)
+    kw.setdefault("principal", _session_de(entree))
     return traiter_reel(
         evenement, entree, lire_attributs=lire_attributs, agents=agents, **kw
     )
@@ -167,9 +161,8 @@ def _donnees(outil, tool_input, *, agent_type=None, agent_id=None, evenement=PRE
 
 
 def _lire(chemin, **cles):
-    return _donnees(
-        "Read", {"file_path": str(chemin), **cles}, agent_type="lecteur", agent_id="a1"
-    )
+    """Un Read du fil principal du Lecteur (sans agent_id), dans sa session."""
+    return _donnees("Read", {"file_path": str(chemin), **cles}, agent_type="lecteur")
 
 
 def _deleguer(cible="comptable", **cles):
@@ -188,7 +181,7 @@ def _brut(donnees):
     return json.dumps(donnees).encode()
 
 
-def _appel(lieux, entree, evenement=PRE, agents=PAR_DEFAUT):
+def _appel(lieux, entree, evenement=PRE, agents=REELLES, principal=None):
     if not isinstance(entree, bytes):
         entree = _brut(entree)
     return traiter(
@@ -197,6 +190,7 @@ def _appel(lieux, entree, evenement=PRE, agents=PAR_DEFAUT):
         execution=lieux["execution"],
         journal=lieux["journal"],
         agents=agents,
+        principal=_session_de(entree) if principal is None else principal,
     )
 
 
@@ -227,7 +221,13 @@ def test_le_lecteur_lit_dans_la_boite(lieux):
     _permis(_appel(lieux, donnees))
     (ligne,) = _journal(lieux)
     assert ligne["evenement"] == "avant_outil"
-    assert ligne["appelant"] == "lecteur"
+    # SL2b (D8) : le Lecteur est le fil principal de sa session ; la ligne le dit
+    # par `principal`, `appelant` nomme le fil principal.
+    assert (ligne["v"], ligne["principal"], ligne["appelant"]) == (
+        2,
+        "lecteur",
+        "principal",
+    )
     assert ligne["outil"] == "Read"
     assert ligne["classe"] == "lecture"
     assert ligne["verdict"] == "permis"
@@ -271,7 +271,7 @@ def test_un_refus_est_journalise(lieux):
 
 
 def _nominal(lieux):
-    """Le Read nominal du Lecteur : permis sous `LECTURE`, pas sous les reelles."""
+    """Le Read nominal : le fil principal du Lecteur lit la boite, dans sa session."""
     return _lire(lieux["boite"] / DOC)
 
 
@@ -421,11 +421,11 @@ OUTILS_REFUSES = [
 
 @pytest.mark.parametrize("outil", OUTILS_REFUSES, ids=repr)
 def test_outil_hors_liste_refuse(lieux, outil):
-    # Jeu explicite par variante : le Read de la boite sous LECTURE (le Lecteur y
-    # existe), la delegation sous REELLES. Le refus vient alors de l'outil.
-    for donnees, jeu in ((_nominal(lieux), LECTURE), (_deleguer(), REELLES)):
+    # Chaque variante dans la session de son appelant reconnu (le Lecteur pour le
+    # Read, sophia pour la delegation) : le refus vient alors de l'outil seul.
+    for donnees, principal in ((_nominal(lieux), "lecteur"), (_deleguer(), "sophia")):
         donnees["tool_name"] = outil
-        issue = _appel(lieux, donnees, agents=jeu)
+        issue = _appel(lieux, donnees, principal=principal)
         _refuse(issue)
         assert issue.stderr == "sophia: refus operation_inconnue"
 
@@ -466,21 +466,31 @@ def test_delegation_par_un_appelant_douteux_refusee(lieux, appelant):
 @pytest.mark.parametrize(
     "appelant",
     [
-        {"agent_type": "lecteur"},
+        {"agent_type": "lecteur", "agent_id": "a1"},
+        {"agent_type": "lecteur", "agent_id": ""},
+        {"agent_type": "lecteur", "agent_id": None},
         {"agent_id": "a1"},
         {"agent_type": "lecteur", "agent_id": 1},
         {"agent_type": "lecteur", "agent_id": ["a1"]},
         {"agent_type": "Lecteur", "agent_id": "a1"},
         {"agent_type": "lecteur ", "agent_id": "a1"},
         {"agent_type": "lеcteur", "agent_id": "a1"},
+        {"agent_type": "Lecteur"},
+        {"agent_type": "lecteur "},
+        {"agent_type": "lеcteur"},
+        {"agent_type": ["lecteur"]},
         {},
     ],
     ids=repr,
 )
 def test_lecture_par_un_appelant_douteux_refusee(lieux, appelant):
-    # Le lecteur n'existe qu'en sous-agent : sans agent_id, ce n'est pas lui.
+    # V0-2b2b SL2b : avant, le Lecteur n'existait qu'en sous-agent et ce banc
+    # refusait `agent_type: lecteur` sans agent_id. Le Lecteur est desormais le fil
+    # principal de sa session (sans agent_id) : c'est le nominal. Dans cette session,
+    # tout autre appelant, sous-agent « lecteur » compris, est inconnu.
     donnees = _avec_appelant(_nominal(lieux), **appelant)
-    _refuse(_appel(lieux, donnees))
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
 
 
 # --- Agent -----------------------------------------------------------------------
@@ -514,17 +524,15 @@ def test_delegation_sans_subagent_type_refusee(lieux):
 @pytest.mark.parametrize("sous_agent", ["lecteur", "comptable", "operateur"])
 def test_delegation_depuis_un_sous_agent_refusee(lieux, sous_agent):
     donnees = _avec_appelant(_deleguer(), agent_type=sous_agent, agent_id="a1")
-    # Le Lecteur n'existe pas dans les definitions reelles (appelant inconnu) ; sous
-    # le jeu qui le porte, la delegation est interdite. Comptable et operateur sont
-    # des delegues reels sans le droit DELEGUER.
+    # Session sophia : le Lecteur n'est pas un de ses delegues (appelant inconnu) ;
+    # comptable et operateur le sont, sans le droit DELEGUER.
     motif = "delegation_interdite" if sous_agent != "lecteur" else "appelant_inconnu"
-    issue = _appel(lieux, donnees, agents=REELLES)
+    issue = _appel(lieux, donnees, principal="sophia")
     _refuse(issue)
     assert issue.stderr == f"sophia: refus {motif}"
-    issue = _appel(lieux, donnees, agents=LECTURE)
-    _refuse(issue)
-    attendu = "delegation_interdite" if sous_agent == "lecteur" else "appelant_inconnu"
-    assert issue.stderr == f"sophia: refus {attendu}"
+    # Session lecteur : il ne delegue a personne, tout sous-agent y est inconnu.
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
 
 
 @pytest.mark.parametrize(
@@ -919,7 +927,7 @@ def test_exception_du_journal_refuse_le_permis(lieux, monkeypatch):
 DELAI_PROCESSUS = 20
 
 
-def _commande_reelle(lieux, evenement=PRE):
+def _commande_reelle(lieux, evenement=PRE, principal="sophia"):
     """La commande du moteur : `python -I -m`, lecture reelle de l'attribut."""
     return [
         sys.executable,
@@ -931,10 +939,12 @@ def _commande_reelle(lieux, evenement=PRE):
         str(lieux["execution"]),
         "--journal",
         str(lieux["journal"]),
+        "--principal",
+        principal,
     ]
 
 
-def _commande(lieux, evenement=PRE):
+def _commande(lieux, evenement=PRE, principal="sophia"):
     """`main` en `-I` par l'amorce : le journal porte +a selon le registre du banc."""
     return [
         sys.executable,
@@ -946,6 +956,8 @@ def _commande(lieux, evenement=PRE):
         str(lieux["execution"]),
         "--journal",
         str(lieux["journal"]),
+        "--principal",
+        principal,
     ]
 
 
@@ -1464,6 +1476,8 @@ def _lancer_amorce(lieux, tmp_path, point, sortie, evenement, entree):
         str(lieux["execution"]),
         "--journal",
         str(lieux["journal"]),
+        "--principal",
+        "sophia",
     ]
     return subprocess.run(
         commande,
@@ -1779,7 +1793,8 @@ def _lancer_etats(lieux, dossier, evenement, entree, etats, journal_prive):
     journal = dossier / "journal"
     journal.mkdir(mode=0o700)
     journal_prive(journal)
-    commande = [*_commande(lieux, evenement)[:-1], str(journal)]
+    commande = _commande(lieux, evenement)
+    commande[commande.index("--journal") + 1] = str(journal)
     fermes = []
     a_fermer = []
     flux = {}
@@ -2143,6 +2158,7 @@ def _pre(lieux, journal, lire_attributs, donnees=None):
         _brut(donnees or _deleguer()),
         execution=lieux["execution"],
         journal=journal,
+        principal="sophia",
         lire_attributs=lire_attributs,
     )
 
@@ -2241,6 +2257,7 @@ def test_t6_un_journal_substitue_n_ecrit_ni_post_ni_permission(
             _brut(donnees),
             execution=lieux["execution"],
             journal=profond,
+            principal="sophia",
             lire_attributs=lire,
         )
     assert (profond / FICHIER).read_bytes() == b""
@@ -2426,7 +2443,8 @@ def test_t6_main_par_l_amorce_voit_la_substitution_et_le_chattr_moins_a(
     # d'attributs nomme le seul objet pose par root.
     etat = os.stat(profond / FICHIER)
     lieux["attributs"].write_text(f"{etat.st_dev}:{etat.st_ino}\n")
-    commande = [*_commande(lieux)[:-1], str(profond)]
+    commande = _commande(lieux)
+    commande[commande.index("--journal") + 1] = str(profond)
     entree = _brut(_deleguer())
     assert _main(lieux, tmp_path, entree, commande).returncode == 0
     # chattr -a par root en cours de session : l'appel suivant est refuse.
@@ -2523,10 +2541,14 @@ def test_d1_vers_le_lecteur_le_false_ne_suffit_pas(lieux):
     assert issue == Issue(2, "", "sophia: refus delegation_interdite")
 
 
-# Contrat 4 : un sous-agent « lecteur » n'a plus de principal reel qui le delegue.
+# Contrat 4 (SL1) : un sous-agent « lecteur » n'a pas de principal qui le delegue,
+# ni sophia (contrat SL1), ni le Lecteur lui-meme (il ne delegue a personne).
 APPELS_DU_LECTEUR = {
-    "read_boite": lambda l: _lire(l["boite"] / DOC),
-    "read_offset": lambda l: _lire(l["boite"] / DOC, offset=0, limit=1),
+    "read_boite": lambda l: {**_lire(l["boite"] / DOC), "agent_id": "a1"},
+    "read_offset": lambda l: {
+        **_lire(l["boite"] / DOC, offset=0, limit=1),
+        "agent_id": "a1",
+    },
     "agent": lambda l: _avec_appelant(_deleguer(), agent_type="lecteur", agent_id="a1"),
     "bash": lambda l: _donnees(
         "Bash", {"command": "ls"}, agent_type="lecteur", agent_id="a1"
@@ -2534,23 +2556,28 @@ APPELS_DU_LECTEUR = {
 }
 
 
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
 @pytest.mark.parametrize("appel", APPELS_DU_LECTEUR)
-def test_le_lecteur_sous_agent_est_un_appelant_inconnu(lieux, appel):
+def test_le_lecteur_sous_agent_est_un_appelant_inconnu(lieux, appel, principal):
     donnees = APPELS_DU_LECTEUR[appel](lieux)
-    issue = _appel(lieux, donnees, agents=REELLES)
+    issue = _appel(lieux, donnees, principal=principal)
     assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
     (ligne,) = _journal(lieux)
     assert ligne["motif"] == "appelant_inconnu"
+    assert ligne["principal"] == principal
 
 
-def test_le_read_du_lecteur_reste_permis_sous_les_definitions_de_banc(lieux):
-    # Temoin du banc precedent : meme entree, le Lecteur atteint, permis.
-    _permis(_appel(lieux, _lire(lieux["boite"] / DOC)))
+def test_le_read_du_lecteur_principal_est_permis_dans_sa_session(lieux):
+    # Temoin du banc precedent : la meme lecture, sans agent_id, session lecteur.
+    _permis(_appel(lieux, _lire(lieux["boite"] / DOC), principal="lecteur"))
 
 
 def test_main_le_lecteur_lit_la_boite_est_refuse_appelant_inconnu(lieux, tmp_path):
+    # Session sophia : un fil principal qui se dit lecteur n'est pas reconnu.
     fini = _main(lieux, tmp_path, _brut(_lire(lieux["boite"] / DOC)))
     _refuse_processus(fini, "appelant_inconnu")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["motif"]) == ("sophia", "appelant_inconnu")
 
 
 # D4 : `permission_mode == "auto"` exactement refuse tout PreToolUse a entree valide
@@ -2584,17 +2611,18 @@ def _deleguer_sans_arriere_plan():
     return donnees
 
 
-@pytest.mark.parametrize("jeu", ["lecture", "reelles"])
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
 @pytest.mark.parametrize("cas", OUTILS_AUTO)
-def test_d4_mode_auto_refuse_tout_pre_tool_use(lieux, journal_prive, cas, jeu):
-    agents = LECTURE if jeu == "lecture" else REELLES
+def test_d4_mode_auto_refuse_tout_pre_tool_use(lieux, journal_prive, cas, principal):
+    # SL2b : le jeu de definitions de banc est retire ; la variante porte sur la
+    # session (principal attendu). Le refus du mode ne depend d'aucune des deux.
     donnees = OUTILS_AUTO[cas](lieux)
-    if cas in PERMIS_HORS_AUTO and jeu == "lecture":
+    if cas in PERMIS_HORS_AUTO and principal == _session_de(_brut(donnees)):
         # Temoin, sur un journal a part : hors mode auto, le meme appel est permis.
         temoin = {**lieux, "journal": _journal_temoin(lieux, journal_prive)}
-        _permis(_appel(temoin, donnees))
+        _permis(_appel(temoin, donnees, principal=principal))
     donnees["permission_mode"] = "auto"
-    issue = _appel(lieux, donnees, agents=agents)
+    issue = _appel(lieux, donnees, principal=principal)
     assert issue == Issue(2, "", "sophia: refus mode_refuse")
     (ligne,) = _journal(lieux)
     assert ligne["evenement"] == "avant_outil"
@@ -2640,12 +2668,12 @@ def test_d4_main_temoin_hors_auto_permet(lieux, tmp_path):
 )
 def test_d4_les_voisins_de_auto_ne_sont_pas_mode_refuse(lieux, mode):
     # Comportement d'avant pour eux : le mode ne decide pas, l'appel nominal passe.
-    for donnees, agents in (
-        (_deleguer(), REELLES),
-        (_lire(lieux["boite"] / DOC), LECTURE),
+    for donnees, principal in (
+        (_deleguer(), "sophia"),
+        (_lire(lieux["boite"] / DOC), "lecteur"),
     ):
         donnees["permission_mode"] = mode
-        _permis(_appel(lieux, donnees, agents=agents))
+        _permis(_appel(lieux, donnees, principal=principal))
     assert all(ligne["motif"] != "mode_refuse" for ligne in _journal(lieux))
     assert all(ligne["mode"] != "auto" for ligne in _journal(lieux))
 
@@ -2790,3 +2818,432 @@ def test_f1_une_imbrication_extreme_par_main(lieux, tmp_path, mode):
     _refuse_processus(fini, "entree_invalide")
     (ligne,) = _journal(lieux)
     assert _verdict_classe_motif(ligne) == ("refuse", "inconnue", "entree_invalide")
+
+
+# --- V0-2b2b SL2b : principal attendu (contrat SL2 point 2) -----------------------
+
+TOUS_EVENEMENTS = [PRE, "PermissionRequest", *EVENEMENTS_POST, "ConfigChange"]
+
+
+def _sans_decision(fini, evenement):
+    """Le refus propre a l'evenement : rien n'y est permis, rien n'y est decide."""
+    assert b"Traceback" not in fini.stderr
+    if evenement == "PermissionRequest":
+        assert (fini.returncode, fini.stdout.decode(), fini.stderr) == (
+            0,
+            REFUS_PERMISSION,
+            b"",
+        )
+    elif evenement in EVENEMENTS_POST:
+        # Apres l'outil, rien ne se bloque (code 0) : le crochet ne decide rien.
+        assert (fini.returncode, fini.stdout) == (0, b"")
+    else:
+        _refuse_processus(fini)
+
+
+def _octets_du_journal(lieux):
+    f = lieux["journal"] / FICHIER
+    return f.read_bytes() if f.exists() else b""
+
+
+ARGV_SANS_PRINCIPAL = {
+    "absent": lambda c: c[:-2],
+    "sans_valeur": lambda c: c[:-1],
+    "drapeau_seul_en_tete": lambda c: [*c[:-6], "--principal", "sophia", *c[-6:-2]],
+    "drapeau_mal_ecrit": lambda c: [*c[:-2], "--Principal", "sophia"],
+    "drapeau_egal": lambda c: [*c[:-2], "--principal=sophia"],
+    "en_double": lambda c: [*c, "--principal", "sophia"],
+    "argument_en_plus": lambda c: [*c, "--en-plus"],
+}
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+@pytest.mark.parametrize("forme", ARGV_SANS_PRINCIPAL)
+def test_main_sans_principal_bien_forme_refuse_tout_evenement_sans_ligne(
+    lieux, tmp_path, forme, evenement
+):
+    donnees = {**_deleguer(), "hook_event_name": evenement}
+    commande = ARGV_SANS_PRINCIPAL[forme](_commande(lieux, evenement))
+    fini = _main(lieux, tmp_path, _brut(donnees), commande)
+    _sans_decision(fini, evenement)
+    assert _octets_du_journal(lieux) == b""
+
+
+PRINCIPAUX_HORS_ENSEMBLE = [
+    "", "nimporte", "Sophia", "SOPHIA", "Lecteur", " sophia", "sophia ", "lecteur\t",
+    "comptable", "operateur", "contradicteur", "principal", "-", "sоphia",
+    "sophia,lecteur", "general-purpose",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+@pytest.mark.parametrize("principal", PRINCIPAUX_HORS_ENSEMBLE, ids=ascii)
+def test_main_un_principal_hors_ensemble_refuse_tout_evenement(
+    lieux, tmp_path, principal, evenement
+):
+    # L'entree est l'acte que la session sophia permet : seul le principal change.
+    donnees = {
+        **_deleguer(prompt=TEMOIN),
+        "hook_event_name": evenement,
+        "session_id": TEMOIN,
+    }
+    fini = _main(
+        lieux, tmp_path, _brut(donnees), _commande(lieux, evenement, principal)
+    )
+    _sans_decision(fini, evenement)
+    # Journal sain : la ligne d'erreur interne, sans principal ni rien de l'entree.
+    (ligne,) = _journal(lieux)
+    assert ligne["verdict"] != "permis"
+    assert (ligne["motif"], ligne["principal"]) == ("erreur_interne", "-")
+    assert ligne["session"] == ligne["appelant"] == ligne["outil"] == "-"
+    assert TEMOIN.encode() not in _octets_du_journal(lieux)
+
+
+def test_main_temoin_le_meme_acte_avec_le_principal_sophia_est_permis(lieux, tmp_path):
+    fini = _main(lieux, tmp_path, _brut(_deleguer(prompt=TEMOIN)))
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["verdict"]) == ("sophia", "permis")
+
+
+@pytest.mark.parametrize("principal", [None, b"sophia", 1, "comptable", "", "Sophia"])
+def test_traiter_un_principal_hors_ensemble_ne_lit_rien_de_l_entree(lieux, principal):
+    # Rien n'est lu : une entree illisible ou un acte permis donnent le meme refus.
+    for entree in (_brut(_deleguer()), b"\xff", b"[" * 100_000):
+        issue = traiter_reel(
+            PRE,
+            entree,
+            execution=lieux["execution"],
+            journal=lieux["journal"],
+            principal=principal,
+            lire_attributs=avec_append,
+        )
+        _refuse(issue)
+    for ligne in _journal(lieux):
+        assert (ligne["motif"], ligne["principal"]) == ("erreur_interne", "-")
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+@pytest.mark.parametrize("principal", ["comptable", "-", None, "Sophia"], ids=ascii)
+def test_traiter_hors_ensemble_ni_decodage_ni_definitions(
+    lieux, monkeypatch, evenement, principal
+):
+    # « Rien de l'entree n'est lu » : le decodeur et le chargement des definitions
+    # ne sont pas appeles. Sans cette garde, la politique et `Entree` refuseraient
+    # aussi, mais apres avoir lu l'entree.
+    appels = []
+    monkeypatch.setattr(cc, "decoder_strict", lambda *a, **k: appels.append("d"))
+    monkeypatch.setattr(cc, "charger_agents", lambda: appels.append("c"))
+    donnees = {**_deleguer(), "hook_event_name": evenement}
+    traiter_reel(
+        evenement,
+        _brut(donnees),
+        execution=lieux["execution"],
+        journal=lieux["journal"],
+        principal=principal,
+        lire_attributs=avec_append,
+    )
+    assert appels == []
+    # Temoin : le meme appel, principal attendu valide, decode l'entree.
+    traiter_reel(
+        evenement,
+        _brut(donnees),
+        execution=lieux["execution"],
+        journal=lieux["journal"],
+        principal="sophia",
+        lire_attributs=avec_append,
+    )
+    assert "d" in appels
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_l_erreur_interne_d_un_principal_valide_le_nomme(lieux, principal):
+    # Le principal attendu, valide, vient de nos arguments : la ligne d'erreur interne
+    # le porte (D8, chaque ligne attribuee) ; seul un principal invalide donne « - ».
+    issue = _appel(lieux, _deleguer(), agents=Explose(), principal=principal)
+    _refuse(issue)
+    (ligne,) = _journal(lieux)
+    assert (ligne["motif"], ligne["principal"]) == ("erreur_interne", principal)
+
+
+def test_traiter_exige_le_principal_nomme(lieux):
+    with pytest.raises(TypeError):
+        traiter_reel(
+            PRE,
+            _brut(_deleguer()),
+            execution=lieux["execution"],
+            journal=lieux["journal"],
+        )
+
+
+# Contrat SL2 point 2 : les sessions ne se croisent pas.
+OPERATIONS_CROISEES = {
+    "read_boite": lambda l: _lire(l["boite"] / DOC),
+    "agent": lambda l: _deleguer(),
+    "structured_output": lambda l: _donnees("StructuredOutput", {"champ": 1}),
+    "bash": lambda l: _donnees("Bash", {"command": "ls"}),
+}
+
+
+@pytest.mark.parametrize("operation", OPERATIONS_CROISEES)
+def test_session_sophia_un_fil_principal_lecteur_est_inconnu(lieux, operation):
+    donnees = _avec_appelant(
+        OPERATIONS_CROISEES[operation](lieux), agent_type="lecteur"
+    )
+    issue = _appel(lieux, donnees, principal="sophia")
+    assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["motif"]) == ("sophia", "appelant_inconnu")
+
+
+@pytest.mark.parametrize("operation", OPERATIONS_CROISEES)
+@pytest.mark.parametrize(
+    "agent_type", ["sophia", "comptable", "operateur", "contradicteur", "principal"]
+)
+def test_session_lecteur_un_autre_fil_principal_est_inconnu(
+    lieux, operation, agent_type
+):
+    donnees = _avec_appelant(
+        OPERATIONS_CROISEES[operation](lieux), agent_type=agent_type
+    )
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["motif"]) == ("lecteur", "appelant_inconnu")
+
+
+@pytest.mark.parametrize("operation", OPERATIONS_CROISEES)
+@pytest.mark.parametrize("agent_type", ["lecteur", "sophia", "comptable"])
+def test_session_lecteur_tout_agent_id_est_inconnu(lieux, operation, agent_type):
+    donnees = _avec_appelant(
+        OPERATIONS_CROISEES[operation](lieux), agent_type=agent_type, agent_id="a1"
+    )
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus appelant_inconnu")
+
+
+@pytest.mark.parametrize(
+    "cible", ["comptable", "operateur", "contradicteur", "lecteur"]
+)
+def test_session_lecteur_le_lecteur_ne_delegue_pas(lieux, cible):
+    donnees = _avec_appelant(_deleguer(cible), agent_type="lecteur")
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus delegation_interdite")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["appelant"], ligne["classe"]) == (
+        "lecteur",
+        "principal",
+        "delegation",
+    )
+
+
+def test_session_lecteur_hors_boite_et_document_altere(lieux):
+    issue = _appel(
+        lieux, _lire(lieux["config"] / ".credentials.json"), principal="lecteur"
+    )
+    assert issue == Issue(2, "", "sophia: refus hors_boite")
+    altere = lieux["boite"] / DOC
+    altere.chmod(0o600)
+    altere.write_bytes(CONTENU_PDF + b"x")
+    altere.chmod(0o400)
+    issue = _appel(lieux, _lire(altere), principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus document_invalide")
+    assert [ligne["principal"] for ligne in _journal(lieux)] == ["lecteur", "lecteur"]
+
+
+@pytest.mark.parametrize("outil", ["Bash", "Write", "Edit", "WebFetch", "mcp__x__y"])
+def test_session_lecteur_un_autre_outil_est_une_operation_inconnue(lieux, outil):
+    donnees = _donnees(outil, {"x": 1}, agent_type="lecteur")
+    issue = _appel(lieux, donnees, principal="lecteur")
+    assert issue == Issue(2, "", "sophia: refus operation_inconnue")
+
+
+def test_main_session_lecteur_les_cas_croises(lieux, tmp_path):
+    """Les memes cas par le chemin du moteur : `--principal lecteur`, definitions
+    reelles chargees par le crochet."""
+    commande = _commande(lieux, principal="lecteur")
+    cas = [
+        (_lire(lieux["boite"] / DOC), None),
+        (_avec_appelant(_lire(lieux["boite"] / DOC), agent_type="sophia"),
+         "appelant_inconnu"),
+        ({**_lire(lieux["boite"] / DOC), "agent_id": "a1"}, "appelant_inconnu"),
+        (_avec_appelant(_deleguer(), agent_type="lecteur"), "delegation_interdite"),
+        (_donnees("Bash", {"command": "ls"}, agent_type="lecteur"),
+         "operation_inconnue"),
+        (_lire(lieux["config"] / ".credentials.json"), "hors_boite"),
+    ]  # fmt: skip
+    for donnees, motif in cas:
+        fini = _main(lieux, tmp_path, _brut(donnees), commande)
+        if motif is None:
+            assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+        else:
+            _refuse_processus(fini, motif)
+    lignes = _journal(lieux)
+    assert [ligne["principal"] for ligne in lignes] == ["lecteur"] * len(cas)
+    assert [ligne["motif"] for ligne in lignes] == [
+        "-" if motif is None else motif for _, motif in cas
+    ]
+
+
+# --- V0-2b2b SL2b : StructuredOutput (contrat SL2 point 3) ------------------------
+
+MARQUEUR = "MARQUEUR_SO_x91Fq"
+
+
+def _sortie(tool_input=None, **appelant):
+    """StructuredOutput du fil principal du Lecteur, sauf appelant donne."""
+    donnees = _donnees(
+        "StructuredOutput",
+        {"champ": 1} if tool_input is None else tool_input,
+        agent_type="lecteur",
+    )
+    return _avec_appelant(donnees, **appelant) if appelant else donnees
+
+
+def test_le_principal_lecteur_rend_sa_sortie(lieux):
+    donnees = _sortie({"montant": "12.00", "texte": MARQUEUR})
+    _permis(_appel(lieux, donnees, principal="lecteur"))
+    (ligne,) = _journal(lieux)
+    assert (
+        ligne["principal"],
+        ligne["appelant"],
+        ligne["outil"],
+        ligne["classe"],
+        ligne["verdict"],
+    ) == ("lecteur", "principal", "StructuredOutput", "sortie", "permis")
+    assert ligne["empreinte_entree"] == empreinte(donnees["tool_input"])
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [{}, {"a": None}, {"a": [1, 2, {"b": "c"}]}, {"cle inconnue": "x" * 1000}],
+    ids=repr,
+)
+def test_le_crochet_ne_juge_pas_le_contenu_de_la_sortie(lieux, tool_input):
+    # Point 3 : pas de controle de contenu au crochet (valider_sortie seul juge).
+    _permis(_appel(lieux, _sortie(tool_input), principal="lecteur"))
+
+
+@pytest.mark.parametrize(
+    "appelant,principal,motif",
+    [
+        ({"agent_type": "sophia"}, "sophia", "droit_absent"),
+        ({"agent_type": "comptable", "agent_id": "a1"}, "sophia", "droit_absent"),
+        ({"agent_type": "operateur", "agent_id": "a1"}, "sophia", "droit_absent"),
+        ({"agent_type": "contradicteur", "agent_id": "a1"}, "sophia", "droit_absent"),
+        ({"agent_type": "lecteur", "agent_id": "a1"}, "lecteur", "appelant_inconnu"),
+        ({"agent_type": "lecteur", "agent_id": "a1"}, "sophia", "appelant_inconnu"),
+        ({"agent_type": "lecteur"}, "sophia", "appelant_inconnu"),
+        ({"agent_type": "sophia"}, "lecteur", "appelant_inconnu"),
+        ({}, "lecteur", "appelant_inconnu"),
+    ],
+    ids=repr,
+)
+def test_structured_output_refuse_hors_du_principal_lecteur(
+    lieux, appelant, principal, motif
+):
+    donnees = _sortie(**appelant) if appelant else _avec_appelant(_sortie())
+    issue = _appel(lieux, donnees, principal=principal)
+    assert issue == Issue(2, "", f"sophia: refus {motif}")
+    (ligne,) = _journal(lieux)
+    assert (ligne["classe"], ligne["motif"], ligne["principal"]) == (
+        "sortie",
+        motif,
+        principal,
+    )
+
+
+@pytest.mark.parametrize("tool_input", [[], "texte", 1, None, [{"a": 1}]], ids=repr)
+def test_structured_output_dont_l_entree_n_est_pas_un_objet_est_invalide(
+    lieux, tool_input
+):
+    donnees = _sortie()
+    donnees["tool_input"] = tool_input
+    assert _appel(lieux, donnees, principal="lecteur") == REFUS_ENTREE
+
+
+@pytest.mark.parametrize("cle", ["a\x00", "\n", "a\x1bb", " "], ids=ascii)
+def test_structured_output_une_cle_de_controle_est_invalide(lieux, cle):
+    for tool_input in ({cle: 1}, {"a": {cle: 1}}, {"a": [{cle: 1}]}):
+        donnees = _sortie(tool_input)
+        assert _appel(lieux, donnees, principal="lecteur") == REFUS_ENTREE
+
+
+def _sortie_imbriquee(niveaux):
+    """tool_input a `niveaux` objets imbriques : le plus profond est a `niveaux + 1`
+    (l'entree elle-meme est au niveau 1)."""
+    brut = _brut(_sortie({"@": 1}))
+    assert brut.count(b'{"@": 1}') == 1
+    return brut.replace(b'{"@": 1}', b'{"a": ' * niveaux + b"1" + b"}" * niveaux)
+
+
+def test_structured_output_sous_la_borne_de_profondeur(lieux):
+    # 63 niveaux dans tool_input : 64 en tout, la borne. Permis.
+    _permis(_appel(lieux, _sortie_imbriquee(63), principal="lecteur"))
+    # Un de plus : entree invalide, comme toute entree (decoder_strict).
+    assert _appel(lieux, _sortie_imbriquee(64), principal="lecteur") == REFUS_ENTREE
+    lignes = _journal(lieux)
+    assert [ligne["verdict"] for ligne in lignes] == ["permis", "refuse"]
+    assert lignes[1]["motif"] == "entree_invalide"
+
+
+def test_main_structured_output_sous_la_borne_de_taille(lieux, tmp_path):
+    commande = _commande(lieux, principal="lecteur")
+    valide = _brut(_sortie({"texte": MARQUEUR}))
+    juste = valide + b" " * (TAILLE_MAX_ENTREE - len(valide))
+    fini = _main(lieux, tmp_path, juste, commande)
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+    _refuse_processus(_main(lieux, tmp_path, juste + b" ", commande))
+    # Un tool_input qui porte a lui seul plus d'un Mio.
+    gros = _brut(_sortie({"texte": MARQUEUR * (TAILLE_MAX_ENTREE // len(MARQUEUR))}))
+    _refuse_processus(_main(lieux, tmp_path, gros, commande))
+    premier, *suivants = (ligne["verdict"] for ligne in _journal(lieux))
+    assert premier == "permis"
+    assert "permis" not in suivants
+
+
+@pytest.mark.parametrize(
+    "appelant,principal",
+    [({}, "lecteur"), ({"agent_type": "sophia"}, "sophia"),
+     ({"agent_type": "lecteur", "agent_id": "a1"}, "lecteur")],
+    ids=["permis_lecteur", "refuse_sophia", "refuse_sous_agent"],
+)  # fmt: skip
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_main_aucun_texte_de_structured_output_n_entre_au_journal(
+    lieux, tmp_path, evenement, appelant, principal
+):
+    """Point 3 et 5 : marqueur dans les valeurs et les cles de tool_input (Pre) et de
+    tool_response (Post) ; aucun octet n'en entre au journal, permis ou refuse."""
+    tool_input = {
+        "texte": MARQUEUR,
+        MARQUEUR: [MARQUEUR, {"cle": MARQUEUR}],
+        "imbrique": {"x": f"avant {MARQUEUR} apres"},
+    }
+    donnees = _sortie(tool_input, **appelant) if appelant else _sortie(tool_input)
+    donnees["hook_event_name"] = evenement
+    if evenement in EVENEMENTS_POST:
+        donnees["tool_response"] = {
+            "structured_output": tool_input,
+            "texte": MARQUEUR,
+        }
+        if evenement == "PostToolUseFailure":
+            donnees["error"] = MARQUEUR
+    fini = _main(
+        lieux, tmp_path, _brut(donnees), _commande(lieux, evenement, principal)
+    )
+    assert MARQUEUR.encode() not in fini.stdout + fini.stderr
+    octets = _octets_du_journal(lieux)
+    assert octets, "le crochet n'a rien journalise"
+    assert MARQUEUR.encode() not in octets
+    (ligne,) = _journal(lieux)
+    assert ligne["principal"] == principal
+    if evenement == PRE:
+        assert ligne["empreinte_entree"] == empreinte(tool_input)
+    if (evenement, appelant) == (PRE, {}):
+        assert (fini.returncode, ligne["verdict"]) == (0, "permis")
+
+
+def test_main_structured_output_refuse_a_sophia(lieux, tmp_path):
+    # Mordant « StructuredOutput permis a sophia -> rouge », definitions reelles.
+    fini = _main(lieux, tmp_path, _brut(_sortie(agent_type="sophia")))
+    _refuse_processus(fini, "droit_absent")

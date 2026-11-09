@@ -7,13 +7,14 @@ definitions synthetiques qui isolent la capacite en jeu.
 
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from definitions_banc import agents_avec_lecteur
 
 from sophia.agents import (
     AGENT_PRINCIPAL,
+    PRINCIPAUX,
     Capacite,
     DefinitionAgent,
     Droit,
@@ -29,18 +30,30 @@ from sophia.politique import (
     Inconnue,
     LireDocument,
     Motif,
+    RendreSortie,
     Verdict,
-    decider,
     refus,
 )
+from sophia.politique import decider as decider_reel
 
 AGENTS = charger_agents()
 PAR_NOM = {a.nom: a for a in AGENTS}
-# V0-2b2b SL1 : le Lecteur n'a plus de principal reel. Les regles de lecture de la
-# boite (§2.2, inchangees) se prouvent sur ces definitions de banc, ou il en a un.
-AGENTS_LECTURE = agents_avec_lecteur()
+# V0-2b2b SL2b : le Lecteur est le fil principal de sa propre session (principal
+# attendu « lecteur ») ; les regles de lecture de la boite (§2.2, inchangees) se
+# prouvent sur les definitions reelles, dans cette session.
 PRINCIPAL = Appelant(AGENT_PRINCIPAL, True)
-LECTEUR = Appelant("lecteur", False)
+LECTEUR = Appelant("lecteur", True)
+LECTEUR_SOUS_AGENT = Appelant("lecteur", False)
+
+
+def decider(appelant, operation, *, agents, boite, principal=AGENT_PRINCIPAL):
+    """`decider` dans la session sophia, sauf `principal` explicite. Les bancs du
+    principal attendu lui-meme (obligatoire, type, ensemble) appellent `decider_reel`."""
+    return decider_reel(
+        appelant, operation, agents=agents, boite=boite, principal=principal
+    )
+
+
 EMPREINTE = "ab" * 32
 
 # Le document de la boite : nom `<sha256>.<ext>` du contenu (contrat V0-2b1 C1).
@@ -62,8 +75,15 @@ def boite(tmp_path):
     return racine
 
 
-def _lire(appelant, chemin, boite, agents=AGENTS_LECTURE):
-    return decider(appelant, LireDocument(Path(chemin)), agents=agents, boite=boite)
+def _lire(appelant, chemin, boite, agents=AGENTS, principal="lecteur"):
+    """Un Read, par defaut dans la session du Lecteur."""
+    return decider(
+        appelant,
+        LireDocument(Path(chemin)),
+        agents=agents,
+        boite=boite,
+        principal=principal,
+    )
 
 
 def _refuse(decision, motif=None):
@@ -122,6 +142,68 @@ def test_decider_refuse_les_arguments_mal_types(boite):
         decider(PRINCIPAL, "Deleguer", agents=AGENTS, boite=boite)
 
 
+@pytest.mark.parametrize("principal", [None, b"sophia", 1, ("sophia",), ["sophia"]])
+def test_decider_refuse_un_principal_qui_n_est_pas_une_chaine(principal, boite):
+    with pytest.raises(TypeError):
+        decider_reel(
+            PRINCIPAL,
+            Deleguer("comptable"),
+            agents=AGENTS,
+            boite=boite,
+            principal=principal,
+        )
+
+
+def test_le_principal_de_decider_est_obligatoire_et_nomme(boite):
+    with pytest.raises(TypeError):
+        decider_reel(PRINCIPAL, Deleguer("comptable"), agents=AGENTS, boite=boite)
+    with pytest.raises(TypeError):
+        decider_reel(PRINCIPAL, Deleguer("comptable"), AGENTS, boite, "sophia")
+
+
+OPERATIONS = {
+    "lire": lambda b: LireDocument(b / DOC),
+    "deleguer": lambda b: Deleguer("comptable"),
+    "sortie": lambda b: RendreSortie(),
+    "inconnue": lambda b: Inconnue(EMPREINTE),
+    "envoi": lambda b: Action(ClasseAction.ENVOI, EMPREINTE),
+}
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+@pytest.mark.parametrize(
+    "principal",
+    ["", "Sophia", "LECTEUR", "lecteur ", "comptable", "operateur", "contradicteur",
+     "principal", "-", "inconnu"],
+    ids=repr,
+)  # fmt: skip
+def test_un_principal_hors_ensemble_ne_reconnait_personne(principal, operation, boite):
+    """Contrat SL2 point 2 : hors `PRINCIPAUX`, tout appel est refuse appelant_inconnu,
+    y compris le fil principal qui porte ce nom et existe dans les definitions
+    (comptable) : il n'est pas un principal pour autant."""
+    assert principal not in PRINCIPAUX
+    op = OPERATIONS[operation](boite)
+    appelants = [Appelant(principal, True), Appelant(principal, False)]
+    appelants += [Appelant(p, True) for p in sorted(PRINCIPAUX)]
+    appelants += [Appelant(a.nom, False) for a in AGENTS]
+    for appelant in appelants:
+        d = decider(appelant, op, agents=AGENTS, boite=boite, principal=principal)
+        _refuse(d, Motif.APPELANT_INCONNU)
+
+
+@pytest.mark.parametrize("principal", sorted(PRINCIPAUX))
+def test_seul_le_principal_attendu_est_le_fil_principal(principal, boite):
+    """L'autre principal de l'ensemble, annonce comme fil principal, est inconnu :
+    la session ne reconnait que le sien (contrat SL2 point 2)."""
+    (autre,) = PRINCIPAUX - {principal}
+    for op in OPERATIONS.values():
+        d = decider(
+            Appelant(autre, True), op(boite), agents=AGENTS, boite=boite,
+            principal=principal,
+        )  # fmt: skip
+        _refuse(d, Motif.APPELANT_INCONNU)
+
+
 # --- Delegation ------------------------------------------------------------------
 
 
@@ -160,40 +242,47 @@ def test_les_delegues_reels_sont_exactement_trois(cible, boite):
     assert d == Decision(Verdict.PERMIS, ClasseAction.DELEGATION, None)
 
 
-@pytest.mark.parametrize("operation", ["lire", "deleguer", "inconnue", "envoi"])
-def test_le_lecteur_reel_est_un_appelant_inconnu(operation, boite):
-    # Contrat 4 : sous-agent « lecteur » avec agent_id, sans principal qui le
-    # delegue : quel que soit l'appel, appelant_inconnu.
-    op = {
-        "lire": LireDocument(boite / DOC),
-        "deleguer": Deleguer("comptable"),
-        "inconnue": Inconnue(EMPREINTE),
-        "envoi": Action(ClasseAction.ENVOI, EMPREINTE),
-    }[operation]
-    _refuse(decider(LECTEUR, op, agents=AGENTS, boite=boite), Motif.APPELANT_INCONNU)
+@pytest.mark.parametrize("principal", sorted(PRINCIPAUX))
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_le_lecteur_sous_agent_est_un_appelant_inconnu(operation, principal, boite):
+    # Contrat 4 (SL1), etendu en SL2b : un sous-agent « lecteur » (avec agent_id)
+    # n'a de principal qui le delegue ni chez sophia, ni chez le Lecteur lui-meme.
+    op = OPERATIONS[operation](boite)
+    d = decider(LECTEUR_SOUS_AGENT, op, agents=AGENTS, boite=boite, principal=principal)
+    _refuse(d, Motif.APPELANT_INCONNU)
 
 
 @pytest.mark.parametrize("nom", ["lecteur", "comptable", "operateur", "contradicteur"])
 def test_un_sous_agent_ne_delegue_pas(nom, boite):
-    # Motif par jeu : un sous-agent absent du `delegue_a` du principal est un appelant
-    # inconnu (le Lecteur dans les definitions reelles, tout sauf le Lecteur dans le
-    # jeu de banc, dont le principal ne delegue qu'au Lecteur) ; un sous-agent connu
-    # qui delegue est une delegation interdite. Cible : `comptable` sous les reelles,
-    # `lecteur` sous le jeu de banc (la seule delegation que ce principal permet).
-    inconnus = {("lecteur", "reelles")} | {
-        (n, "lecture") for n in ("comptable", "operateur", "contradicteur")
-    }
-    for jeu, agents, cible in (
-        ("reelles", AGENTS, "comptable"),
-        ("lecture", AGENTS_LECTURE, "lecteur"),
-    ):
-        d = decider(Appelant(nom, False), Deleguer(cible), agents=agents, boite=boite)
-        _refuse(
-            d,
-            Motif.APPELANT_INCONNU
-            if (nom, jeu) in inconnus
-            else Motif.DELEGATION_INTERDITE,
-        )
+    # SL2b : le jeu de banc est retire, la variante porte sur la session. Session
+    # sophia : un sous-agent hors de son `delegue_a` (le Lecteur) est inconnu, un
+    # delegue reel qui delegue est une delegation interdite. Session lecteur : le
+    # Lecteur ne delegue a personne, tout sous-agent y est inconnu.
+    d = decider(Appelant(nom, False), Deleguer("comptable"), agents=AGENTS, boite=boite)
+    _refuse(
+        d,
+        Motif.APPELANT_INCONNU if nom == "lecteur" else Motif.DELEGATION_INTERDITE,
+    )
+    d = decider(
+        Appelant(nom, False),
+        Deleguer("comptable"),
+        agents=AGENTS,
+        boite=boite,
+        principal="lecteur",
+    )
+    _refuse(d, Motif.APPELANT_INCONNU)
+
+
+@pytest.mark.parametrize(
+    "cible", ["comptable", "operateur", "contradicteur", "lecteur", "sophia"]
+)
+def test_le_lecteur_principal_ne_delegue_pas(cible, boite):
+    """Contrat SL2 point 2 : session lecteur + Agent -> refus (il n'a pas DELEGUER)."""
+    d = decider(
+        LECTEUR, Deleguer(cible), agents=AGENTS, boite=boite, principal="lecteur"
+    )
+    _refuse(d, Motif.DELEGATION_INTERDITE)
+    assert d.classe is ClasseAction.DELEGATION
 
 
 def test_sophia_hors_fil_principal_ne_delegue_pas(boite):
@@ -214,9 +303,16 @@ def test_un_principal_qui_n_est_pas_sophia_ne_delegue_pas(appelant, boite):
 @pytest.mark.parametrize("nom", [None, "inconnu", "general-purpose", "Sophia"])
 def test_appelant_inconnu_refuse(nom, boite):
     for operation in (Deleguer("comptable"), LireDocument(boite / DOC)):
-        for agents in (AGENTS, AGENTS_LECTURE):
-            d = decider(Appelant(nom, False), operation, agents=agents, boite=boite)
-            _refuse(d, Motif.APPELANT_INCONNU)
+        for principal in sorted(PRINCIPAUX):
+            for est_principal in (True, False):
+                d = decider(
+                    Appelant(nom, est_principal),
+                    operation,
+                    agents=AGENTS,
+                    boite=boite,
+                    principal=principal,
+                )
+                _refuse(d, Motif.APPELANT_INCONNU)
 
 
 def test_noms_en_double_refusent_tout_appel(boite):
@@ -227,7 +323,7 @@ def test_noms_en_double_refusent_tout_appel(boite):
     )
     # Temoin : sans le doublon, la meme lecture est permise.
     assert _lire(LECTEUR, boite / DOC, boite).verdict is Verdict.PERMIS
-    lecture_doublon = (*AGENTS_LECTURE, PAR_NOM["lecteur"])
+    lecture_doublon = (*AGENTS, PAR_NOM["lecteur"])
     _refuse(_lire(LECTEUR, boite / DOC, boite, lecture_doublon), Motif.APPELANT_INCONNU)
 
 
@@ -241,8 +337,10 @@ def test_un_agent_defini_mais_hors_delegue_a_n_appelle_pas(boite):
         droits=frozenset({Droit.LIRE_DOCUMENTS}),
         prompt="banc",
     )
-    for agents in (AGENTS, AGENTS_LECTURE):
-        d = _lire(Appelant("intrus", False), boite / DOC, boite, (*agents, intrus))
+    for principal in sorted(PRINCIPAUX):
+        d = _lire(
+            Appelant("intrus", False), boite / DOC, boite, (*AGENTS, intrus), principal
+        )
         _refuse(d, Motif.APPELANT_INCONNU)
 
 
@@ -269,35 +367,39 @@ def test_la_boite_se_compare_resolue(tmp_path, boite):
 
 @pytest.mark.parametrize("nom", ["sophia", "contradicteur", "comptable", "operateur"])
 def test_lire_sans_le_droit_refuse(nom, boite):
+    # Session sophia : chacun y est reconnu, aucun n'a LIRE_DOCUMENTS.
     principal = nom == AGENT_PRINCIPAL
-    d = _lire(Appelant(nom, principal), boite / DOC, boite, AGENTS)
-    _refuse(d)
+    d = _lire(Appelant(nom, principal), boite / DOC, boite, AGENTS, "sophia")
+    _refuse(d, Motif.DROIT_ABSENT)
     assert d.classe is ClasseAction.LECTURE
 
 
-def test_seul_le_lecteur_peut_lire(boite):
-    # Garde l'invariant sur toutes les definitions, pas sur une liste fixe : seul un
-    # agent qui a le droit, et qu'un principal atteint, lit.
+def test_le_principal_lecteur_lit_personne_d_autre(boite):
+    # Contrat SL2 point 5 : garde l'invariant sur toutes les definitions reelles,
+    # chaque session de l'ensemble, chaque forme d'appelant (fil principal ou
+    # sous-agent) : un seul couple lit, le fil principal « lecteur » dans sa session.
     assert [a.nom for a in AGENTS if Droit.LIRE_DOCUMENTS in a.droits] == ["lecteur"]
-    principal = next(a for a in AGENTS_LECTURE if a.nom == AGENT_PRINCIPAL)
-    for agent in AGENTS_LECTURE:
-        appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        d = _lire(appelant, boite / DOC, boite)
-        attendu = Droit.LIRE_DOCUMENTS in agent.droits and (
-            agent.nom in principal.delegue_a
-        )
-        assert (d.verdict is Verdict.PERMIS) is attendu, agent.nom
+    noms = [a.nom for a in AGENTS] + ["inconnu", "principal"]
+    for principal in sorted(PRINCIPAUX):
+        for nom in noms:
+            for est_principal in (True, False):
+                appelant = Appelant(nom, est_principal)
+                d = _lire(appelant, boite / DOC, boite, AGENTS, principal)
+                attendu = (principal, appelant) == ("lecteur", LECTEUR)
+                assert (d.verdict is Verdict.PERMIS) is attendu, (principal, appelant)
 
 
-def test_definitions_reelles_personne_ne_lit_la_boite(boite):
-    # V0-2b2b SL1, contrat 4 : sans principal, le Lecteur reel est un appelant
-    # inconnu ; aucun autre agent reel n'a le droit. Le temoin est le meme Read
-    # permis sous les definitions de banc.
+def test_session_sophia_personne_ne_lit_la_boite(boite):
+    # Contrat SL2 point 2 : session sophia + agent_type lecteur sans agent_id ->
+    # appelant_inconnu, Read de la boite compris ; sophia et ses delegues n'ont pas
+    # le droit. Temoin : le meme Read, session lecteur, est permis.
     assert _lire(LECTEUR, boite / DOC, boite).verdict is Verdict.PERMIS
-    _refuse(_lire(LECTEUR, boite / DOC, boite, AGENTS), Motif.APPELANT_INCONNU)
+    _refuse(
+        _lire(LECTEUR, boite / DOC, boite, AGENTS, "sophia"), Motif.APPELANT_INCONNU
+    )
     for agent in AGENTS:
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        _refuse(_lire(appelant, boite / DOC, boite, AGENTS))
+        _refuse(_lire(appelant, boite / DOC, boite, AGENTS, "sophia"))
 
 
 @pytest.mark.parametrize(
@@ -474,22 +576,107 @@ def test_action_d_une_autre_classe_refusee(classe, boite):
     _refuse(d)
 
 
-@pytest.mark.parametrize("jeu", ["reelles", "lecture"])
-def test_operation_inconnue_refusee(boite, jeu):
-    agents = AGENTS if jeu == "reelles" else AGENTS_LECTURE
-    principal = next(a for a in agents if a.nom == AGENT_PRINCIPAL)
-    for agent in agents:
-        appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        d = decider(appelant, Inconnue(EMPREINTE), agents=agents, boite=boite)
-        atteint = appelant.principal or agent.nom in principal.delegue_a
+@pytest.mark.parametrize("principal", sorted(PRINCIPAUX))
+def test_operation_inconnue_refusee(boite, principal):
+    attendu = PAR_NOM[principal]
+    for agent in AGENTS:
+        appelant = Appelant(agent.nom, agent.nom == principal)
+        d = decider(
+            appelant,
+            Inconnue(EMPREINTE),
+            agents=AGENTS,
+            boite=boite,
+            principal=principal,
+        )
+        atteint = appelant.principal or agent.nom in attendu.delegue_a
         _refuse(d, Motif.OPERATION_INCONNUE if atteint else Motif.APPELANT_INCONNU)
         assert d.classe is ClasseAction.INCONNUE
 
 
-def test_aucune_decision_a_valider_pour_lire_ou_deleguer(boite):
-    for agents in (AGENTS, AGENTS_LECTURE):
-        for agent in agents:
-            appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-            for op in (Deleguer("comptable"), LireDocument(boite / DOC)):
-                d = decider(appelant, op, agents=agents, boite=boite)
+def test_aucune_decision_a_valider_pour_lire_deleguer_ou_rendre_sa_sortie(boite):
+    for principal in sorted(PRINCIPAUX):
+        for agent in AGENTS:
+            appelant = Appelant(agent.nom, agent.nom == principal)
+            for op in (
+                Deleguer("comptable"),
+                LireDocument(boite / DOC),
+                RendreSortie(),
+            ):
+                d = decider(
+                    appelant, op, agents=AGENTS, boite=boite, principal=principal
+                )
                 assert d.verdict is not Verdict.A_VALIDER
+
+
+# --- StructuredOutput (contrat SL2 point 3) ---------------------------------------
+
+
+def test_le_principal_lecteur_rend_sa_sortie(boite):
+    d = decider(
+        LECTEUR, RendreSortie(), agents=AGENTS, boite=boite, principal="lecteur"
+    )
+    assert d == Decision(Verdict.PERMIS, ClasseAction.SORTIE, None)
+
+
+def test_sophia_reelle_n_a_pas_de_contrat_de_sortie_et_ne_rend_pas_de_sortie(boite):
+    # Mordant « StructuredOutput permis a sophia -> rouge », sur les definitions
+    # reelles (arbitrage SL2b : le droit derive de `contrat_sortie`).
+    assert PAR_NOM["sophia"].contrat_sortie is None
+    d = decider(PRINCIPAL, RendreSortie(), agents=AGENTS, boite=boite)
+    _refuse(d, Motif.DROIT_ABSENT)
+    assert d.classe is ClasseAction.SORTIE
+
+
+@pytest.mark.parametrize("nom", ["comptable", "operateur", "contradicteur"])
+def test_un_sous_agent_de_sophia_ne_rend_pas_de_sortie(nom, boite):
+    d = decider(Appelant(nom, False), RendreSortie(), agents=AGENTS, boite=boite)
+    _refuse(d, Motif.DROIT_ABSENT)
+    assert d.classe is ClasseAction.SORTIE
+
+
+@pytest.mark.parametrize("principal", sorted(PRINCIPAUX))
+def test_le_lecteur_avec_agent_id_ne_rend_pas_de_sortie(principal, boite):
+    d = decider(
+        LECTEUR_SOUS_AGENT,
+        RendreSortie(),
+        agents=AGENTS,
+        boite=boite,
+        principal=principal,
+    )
+    _refuse(d, Motif.APPELANT_INCONNU)
+    assert d.classe is ClasseAction.SORTIE
+
+
+def test_le_lecteur_en_session_sophia_ne_rend_pas_de_sortie(boite):
+    d = decider(LECTEUR, RendreSortie(), agents=AGENTS, boite=boite)
+    _refuse(d, Motif.APPELANT_INCONNU)
+
+
+def test_un_lecteur_sans_contrat_de_sortie_ne_rend_pas_de_sortie(boite):
+    # Arbitrage SL2b : le droit vient du contrat de sortie, comme l'outil au rendu,
+    # pas du nom. Retire, le meme fil principal est refuse.
+    sans = tuple(
+        replace(a, contrat_sortie=None) if a.nom == "lecteur" else a for a in AGENTS
+    )
+    assert PAR_NOM["lecteur"].contrat_sortie is not None
+    d = decider(LECTEUR, RendreSortie(), agents=sans, boite=boite, principal="lecteur")
+    _refuse(d, Motif.DROIT_ABSENT)
+
+
+def test_un_sous_agent_qui_aurait_un_contrat_ne_rend_pas_sa_sortie_pour_autant(boite):
+    # Seul le fil principal rend sa sortie (politique.py, case RendreSortie) : un
+    # delegue atteint qui porterait un contrat de sortie est refuse. Definitions
+    # synthetiques : aucun delegue reel n'a de contrat.
+    lecteur = PAR_NOM["lecteur"]
+    delegue = replace(lecteur, nom="extracteur")
+    principal = replace(PAR_NOM["sophia"], delegue_a=("extracteur",))
+    agents = (principal, delegue)
+    temoin = decider(
+        Appelant("extracteur", False), Deleguer("x"), agents=agents, boite=boite
+    )
+    _refuse(temoin, Motif.DELEGATION_INTERDITE)  # il est bien atteint
+    d = decider(
+        Appelant("extracteur", False), RendreSortie(), agents=agents, boite=boite
+    )
+    _refuse(d, Motif.DROIT_ABSENT)
+    assert delegue.contrat_sortie is not None

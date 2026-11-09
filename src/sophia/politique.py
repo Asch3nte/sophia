@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from sophia.agents import AGENT_PRINCIPAL, Capacite, DefinitionAgent, Droit
+from sophia.agents import PRINCIPAUX, Capacite, DefinitionAgent, Droit
 from sophia.document import (
     LONGUEUR_EMPREINTE,
     NOM_DOCUMENT,
@@ -30,6 +30,8 @@ class ClasseAction(StrEnum):
     SUPPRESSION = "suppression"
     ENVOI = "envoi"
     PAIEMENT = "paiement"
+    # Rendre sa sortie typee, le seul geste du principal qui a un contrat de sortie.
+    SORTIE = "sortie"
     INCONNUE = "inconnue"
 
 
@@ -148,7 +150,13 @@ class Inconnue:
             raise TypeError("empreinte : str")
 
 
-type Operation = LireDocument | Deleguer | Action | Inconnue
+@dataclass(frozen=True)
+class RendreSortie:
+    """Rendre la sortie typee de l'agent. Le contenu n'est pas juge ici : il l'est a
+    la reception, par le contrat de sortie (`sortie_lecteur.valider_sortie`)."""
+
+
+type Operation = LireDocument | Deleguer | RendreSortie | Action | Inconnue
 
 
 def _classe(operation: Operation) -> ClasseAction:
@@ -157,6 +165,8 @@ def _classe(operation: Operation) -> ClasseAction:
             return ClasseAction.LECTURE
         case Deleguer():
             return ClasseAction.DELEGATION
+        case RendreSortie():
+            return ClasseAction.SORTIE
         case Action(classe=classe):
             return classe
         case Inconnue():
@@ -165,21 +175,22 @@ def _classe(operation: Operation) -> ClasseAction:
 
 
 def _agent_de(
-    appelant: Appelant, par_nom: dict[str, DefinitionAgent]
+    appelant: Appelant, par_nom: dict[str, DefinitionAgent], principal: str
 ) -> DefinitionAgent | None:
     """L'agent qui appelle, ou `None` si l'appel ne tient pas aux definitions.
 
-    Le fil principal est `AGENT_PRINCIPAL`, et lui seul. Un sous-agent est un agent
-    a qui le principal delegue : le moteur ne lance qu'un niveau de sous-agents
-    (profondeur fixee par le lanceur). Le principal annonce comme
-    sous-agent est donc refuse, comme tout nom hors des definitions.
+    Le fil principal est `principal`, le principal attendu de la session, et lui
+    seul ; hors `PRINCIPAUX`, personne. Un sous-agent est un agent a qui ce principal
+    delegue : le moteur ne lance qu'un niveau de sous-agents (profondeur fixee par le
+    lanceur). Le principal annonce comme sous-agent est donc refuse, comme tout nom
+    hors des definitions, et tout sous-agent d'un principal qui ne delegue a personne.
     """
-    principal = par_nom.get(AGENT_PRINCIPAL)
-    if appelant.nom is None or principal is None:
+    attendu = par_nom.get(principal) if principal in PRINCIPAUX else None
+    if appelant.nom is None or attendu is None:
         return None
     if appelant.principal:
-        return principal if appelant.nom == AGENT_PRINCIPAL else None
-    if appelant.nom not in principal.delegue_a:
+        return attendu if appelant.nom == principal else None
+    if appelant.nom not in attendu.delegue_a:
         return None
     return par_nom.get(appelant.nom)
 
@@ -265,10 +276,15 @@ def decider(
     *,
     agents: Iterable[DefinitionAgent],
     boite: Path,
+    principal: str,
 ) -> Decision:
     """Verdict de `operation` demandee par `appelant`. Pure, sauf la lecture des
     metadonnees et du contenu (hache, au plus `TAILLE_MAX_DOCUMENT` octets) du
     fichier de `LireDocument`.
+
+    `principal` : le fil principal attendu de la session (`_agent_de`) ; hors
+    `PRINCIPAUX`, tout appel est refuse. `RendreSortie` n'est permis qu'a ce fil
+    principal, et seulement s'il a un contrat de sortie.
 
     Ne leve que `TypeError`, sur un argument hors des types attendus. Les
     definitions ne sont pas reverifiees ici (`verifier_definitions` est a l'appelant) ;
@@ -278,12 +294,16 @@ def decider(
         raise TypeError("appelant : Appelant")
     if not isinstance(boite, Path):
         raise TypeError("boite : Path")
+    if type(principal) is not str:
+        raise TypeError("principal : str")
     agents = tuple(agents)
     if not all(isinstance(agent, DefinitionAgent) for agent in agents):
         raise TypeError("agents : DefinitionAgent")
     classe = _classe(operation)
     par_nom = {agent.nom: agent for agent in agents}
-    agent = _agent_de(appelant, par_nom) if len(par_nom) == len(agents) else None
+    agent = (
+        _agent_de(appelant, par_nom, principal) if len(par_nom) == len(agents) else None
+    )
     if agent is None:
         return refus(classe, Motif.APPELANT_INCONNU)
     match operation:
@@ -303,6 +323,12 @@ def decider(
                 return refus(classe, Motif.HORS_BOITE)
             if not _empreinte_conforme(chemin, etat):
                 return refus(classe, Motif.DOCUMENT_INVALIDE)
+            return Decision(Verdict.PERMIS, classe)
+        case RendreSortie():
+            # Un sous-agent ne rend pas de sortie typee : seul le fil principal rend
+            # la sienne, et seulement s'il en a le contrat.
+            if not appelant.principal or agent.contrat_sortie is None:
+                return refus(classe, Motif.DROIT_ABSENT)
             return Decision(Verdict.PERMIS, classe)
         case Action():
             if classe is ClasseAction.PAIEMENT:
