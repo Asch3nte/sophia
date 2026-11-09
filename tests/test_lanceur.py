@@ -30,7 +30,7 @@ import pytest
 
 from sophia import crochet_claude_code as cc
 from sophia import lanceur
-from sophia.agents import DefinitionInvalide, RegleDeDeuxViolee
+from sophia.agents import AGENT_PRINCIPAL, DefinitionInvalide, RegleDeDeuxViolee
 from sophia.journal import verifier_chaine
 from sophia.lanceur import (
     FS_APPEND_FL,
@@ -74,13 +74,16 @@ FAUX_MOTEUR = f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE
 def rendre_profil(
     agents=None,
     *,
+    principal=AGENT_PRINCIPAL,
     execution=Path("/srv/sophia/run"),
     journal=Path("/srv/sophia/journal"),
 ):
-    """Le profil que rendrait le lanceur, avec les chemins donnes. Sans chemins, des
-    chemins fixes : suffit a un banc qui ne compare pas avec ce qui est ecrit."""
+    """Le profil que rendrait le lanceur (celui de Sophia seul, SL2a), avec les
+    chemins donnes. Sans chemins, des chemins fixes : suffit a un banc qui ne compare
+    pas avec ce qui est ecrit."""
     return rendre_profil_pour(
         agents,
+        principal=principal,
         commande_crochet=commande_crochet(),
         execution=execution,
         journal=journal,
@@ -683,11 +686,30 @@ def test_un_reglage_local_pose_a_la_main_ne_survit_pas(monde):
 
 def test_un_agent_modifie_a_la_main_est_retabli(monde):
     monde.preparer_puis_liberer()
-    f = monde.execution / ".claude" / "agents" / "lecteur.md"
+    f = monde.execution / ".claude" / "agents" / "comptable.md"
     attendu = f.read_text()
     f.write_text("tools: Bash")
     monde.preparer_puis_liberer()
     assert f.read_text() == attendu
+
+
+def test_le_lanceur_n_ecrit_que_le_profil_sophia_sans_lecteur(monde):
+    monde.preparer_puis_liberer()
+    agents = monde.execution / ".claude" / "agents"
+    assert sorted(p.name for p in agents.iterdir()) == [
+        "comptable.md",
+        "contradicteur.md",
+        "operateur.md",
+        "sophia.md",
+    ]
+    assert not (monde.config / "agents" / "lecteur.md").exists()
+    reglages = json.loads((monde.execution / ".claude" / "settings.json").read_text())
+    assert reglages["agent"] == "sophia"
+    assert (monde.execution / ".claude" / "settings.json").read_text() == (
+        monde.profil().fichiers_execution[".claude/settings.json"]
+    )
+    for racine in (monde.execution, monde.config):
+        assert not [p for p in racine.rglob("lecteur.md")]
 
 
 def test_la_boite_d_entree_et_son_contenu_sont_conserves(monde):

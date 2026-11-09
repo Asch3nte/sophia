@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sophia.agents import (
-    AGENT_PRINCIPAL,
     CAPACITES_PAR_DROIT,
+    PRINCIPAUX,
     Capacite,
     DefinitionAgent,
     DefinitionInvalide,
@@ -38,11 +38,13 @@ _TOUT = frozenset(Capacite)
 # interprete. Documentation, completee par les noms lus dans le binaire 2.1.319 ;
 # de Tmux et WebBrowser, seules des references sont lues, activation non verifiee.
 #
-# Read ne porte pas DONNEES_PRIVEES alors que le repertoire d'execution en contient :
-# .claude/agents/sophia.md porte le texte de la personne, et un lancement interrompu
-# en laisse copie dans .profil-*. Ce sont les regles Read de REFUS_PROJET qui les
-# retirent, a tous les agents (seul le Lecteur a Read) ; leur effet n'est pas mesure
-# (M3). Agent porte ACTION_EXTERIEURE : c'est le « demande seulement » de Sophia.
+# Read ne porte pas DONNEES_PRIVEES alors qu'un repertoire d'execution peut en
+# contenir : .claude/agents/sophia.md porte le texte de la personne, et un lancement
+# interrompu en laisse copie dans .profil-*. Le profil sophia refuse Read en entier
+# (aucun de ses agents ne l'a, voir `refus_du_profil`) ; dans le profil lecteur, seul
+# a avoir Read, ce sont les regles Read de `_REFUS_EXPLICITES` qui les retirent, et
+# leur effet n'est pas mesure (M3). Agent porte ACTION_EXTERIEURE : c'est le
+# « demande seulement » de Sophia.
 # Les capacites ne se propagent pas ici par delegation : `verifier_fermeture` s'en
 # charge, sur les definitions.
 CAPACITES_PAR_OUTIL: Mapping[str, frozenset[Capacite]] = {
@@ -126,13 +128,6 @@ _REFUS_EXPLICITES = (
     "Agent(fork)",
 )
 
-# Chaque nom de la table est refuse, sauf ceux que Sophia ou le Lecteur utilisent.
-# Ordre stable : les regles explicites, puis les noms de la table par ordre alphabetique.
-_NON_REFUSES = frozenset({"Read", "Agent", "ListAgents", "StructuredOutput"})
-REFUS_PROJET = _REFUS_EXPLICITES + tuple(
-    sorted(CAPACITES_PAR_OUTIL.keys() - _NON_REFUSES - set(_REFUS_EXPLICITES))
-)
-
 
 class OutilNonClasse(ValueError):
     """Un outil, `mcp__` compris, n'a pas de classement par capacite."""
@@ -162,12 +157,20 @@ def capacites_des_outils(outils: Iterable[str]) -> frozenset[Capacite]:
 
 
 def outils_de(agent: DefinitionAgent) -> tuple[str, ...]:
-    """Traduit les droits abstraits de `agent` en outils, dans un ordre stable."""
+    """Traduit les droits abstraits de `agent` en outils, dans un ordre stable.
+
+    Un `contrat_sortie` donne StructuredOutput, l'outil de sortie structuree du
+    moteur (son usage avec `--json-schema` : non verifie ici, mesure prevue avant
+    SL4b). Il vient de la definition, pas du nom de l'agent, et `verifier_capacites`
+    le voit comme les autres.
+    """
     outils = []
     if Droit.LIRE_DOCUMENTS in agent.droits:
         outils.append("Read")
     if Droit.DELEGUER in agent.droits:
         outils.append(f"Agent({', '.join(agent.delegue_a)})")
+    if agent.contrat_sortie is not None:
+        outils.append("StructuredOutput")
     return tuple(outils)
 
 
@@ -181,6 +184,18 @@ def verifier_capacites(agent: DefinitionAgent) -> None:
     """Leve `CapaciteNonDeclaree` si les outils depassent les capacites declarees."""
     if not capacites_des_outils(outils_de(agent)) <= agent.capacites:
         raise CapaciteNonDeclaree(agent.nom)
+
+
+def refus_du_profil(agents: Iterable[DefinitionAgent]) -> tuple[str, ...]:
+    """Le `deny` d'un profil : chaque nom de la table, sauf les outils de ses agents.
+
+    Ordre stable : les regles explicites, puis les noms de la table par ordre
+    alphabetique.
+    """
+    permis = {outil.partition("(")[0] for agent in agents for outil in outils_de(agent)}
+    return _REFUS_EXPLICITES + tuple(
+        sorted(CAPACITES_PAR_OUTIL.keys() - permis - set(_REFUS_EXPLICITES))
+    )
 
 
 def _scalaire(valeur: str) -> str:
@@ -282,12 +297,46 @@ def rendre_hooks(
     return hooks
 
 
+def agents_du_profil(
+    principal: str, agents: Iterable[DefinitionAgent] | None = None
+) -> tuple[DefinitionAgent, ...]:
+    """`principal` et ce qu'il peut commander, de proche en proche.
+
+    Dans l'ordre d'`agents` ; sans `agents`, les definitions reelles.
+    `DefinitionInvalide` si `principal` est hors `PRINCIPAUX` ou absent, ou si
+    l'ensemble entier ne passe pas `verifier_definitions` : un profil ne se tire que
+    d'un ensemble valide.
+    """
+    if type(principal) is not str or principal not in PRINCIPAUX:
+        raise DefinitionInvalide(f"principal hors ensemble : {principal!r}")
+    agents = charger_agents() if agents is None else tuple(agents)
+    verifier_definitions(agents)
+    par_nom = {agent.nom: agent for agent in agents}
+    if principal not in par_nom:
+        raise DefinitionInvalide(f"agent principal absent : {principal}")
+    vus: set[str] = set()
+    a_voir = [principal]
+    while a_voir:
+        nom = a_voir.pop()
+        if nom not in vus:
+            vus.add(nom)
+            a_voir.extend(par_nom[nom].delegue_a)
+    return tuple(agent for agent in agents if agent.nom in vus)
+
+
 def rendre_settings_projet(
-    *, commande_crochet: Sequence[str], execution: Path, journal: Path
+    agents: Iterable[DefinitionAgent] | None = None,
+    *,
+    principal: str,
+    commande_crochet: Sequence[str],
+    execution: Path,
+    journal: Path,
 ) -> str:
+    """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`."""
+    profil = agents_du_profil(principal, agents)
     return _json(
         {
-            "agent": AGENT_PRINCIPAL,
+            "agent": principal,
             "autoMemoryEnabled": False,
             "disableClaudeAiConnectors": True,
             "hooks": rendre_hooks(
@@ -297,7 +346,7 @@ def rendre_settings_projet(
                 "blockReadsOutsideWorkingDirectories": True,
                 "disableBypassPermissionsMode": "disable",
                 "defaultMode": "dontAsk",
-                "deny": list(REFUS_PROJET),
+                "deny": list(refus_du_profil(profil)),
             },
         }
     )
@@ -333,24 +382,27 @@ def rendre_settings_managed() -> str:
 def rendre_profil(
     agents: Iterable[DefinitionAgent] | None = None,
     *,
+    principal: str,
     commande_crochet: Sequence[str],
     execution: Path,
     journal: Path,
 ) -> ProfilRendu:
-    """Rend tout le profil, de facon deterministe ; refuse un ensemble invalide.
+    """Rend le profil de `principal`, deterministe ; refuse un ensemble invalide.
 
-    Sans `agents`, les definitions reelles. Un ensemble sans l'agent principal est
-    refuse : les reglages rendus le designent. `commande_crochet`, `execution` et
+    Sans `agents`, les definitions reelles. Seuls `principal` et ce qu'il peut
+    commander sont rendus, voir `agents_du_profil` : le profil sophia ne porte pas le
+    Lecteur, celui du Lecteur ne porte que lui. `commande_crochet`, `execution` et
     `journal` : voir `rendre_hooks`.
     """
-    agents = charger_agents() if agents is None else tuple(agents)
-    verifier_definitions(agents)
-    if AGENT_PRINCIPAL not in {agent.nom for agent in agents}:
-        raise DefinitionInvalide(f"agent principal absent : {AGENT_PRINCIPAL}")
+    profil = agents_du_profil(principal, agents)
     fichiers = {
-        f".claude/agents/{agent.nom}.md": rendre_agent(agent) for agent in agents
+        f".claude/agents/{agent.nom}.md": rendre_agent(agent) for agent in profil
     }
     fichiers[".claude/settings.json"] = rendre_settings_projet(
-        commande_crochet=commande_crochet, execution=execution, journal=journal
+        profil,
+        principal=principal,
+        commande_crochet=commande_crochet,
+        execution=execution,
+        journal=journal,
     )
     return ProfilRendu(fichiers, rendre_settings_utilisateur())

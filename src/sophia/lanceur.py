@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, TextIO
 
+from sophia.agents import AGENT_PRINCIPAL
 from sophia.journal import FICHIER as FICHIER_JOURNAL
 from sophia.journal import (
     FS_APPEND_FL,
@@ -825,7 +826,10 @@ def preparer_lancement(
         repertoire_journal, execution=execution, config=config, depot=depot, home=home
     )
     profil = rendre_profil(
-        commande_crochet=commande_crochet(), execution=execution, journal=journal
+        principal=AGENT_PRINCIPAL,
+        commande_crochet=commande_crochet(),
+        execution=execution,
+        journal=journal,
     )
     environnement = construire_environnement(base, config)
     commande = construire_commande(environnement)
