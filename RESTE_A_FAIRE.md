@@ -13,14 +13,8 @@
 
 - **V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots. Prealable a
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
-  - **V0-2a Noyau des garde-fous** : code ecrit, portes vertes, **ni commite ni
-    fusionne** (branche `v0-2a-garde-fous`). Politique de refus par defaut
-    (`politique.py`), validation humaine a canal absent (`validation.py`),
-    journal chaine en ajout seul (`journal.py`), crochet en echec ferme
-    (`crochet_claude_code.py`), hooks rendus (`rendre_hooks`), reglages geres
-    (`rendre_settings_managed`, rendu seul), lanceur (`--journal`,
-    `exiger_journal_protege`, version moteur >= 2.1.295), `zones_de_risque` de
-    `.claude/project.json`. Reste : commit, fusion.
+  - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
+    ouverts dans « A faire ». Restent V0-2b et V0-2c.
   - **V0-2b Branchement du Lecteur** (a faire) : `valider_sortie` et le Lecteur ;
     noms de fichiers de `boite_entree` (empreinte, refus des liens), sans quoi
     constat C1 ; fenetre TOCTOU de `boite_entree` entre la decision du crochet et
@@ -75,7 +69,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2 est en cours (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b et V0-2c restent en cours (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -85,7 +79,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   paquet sous `/opt`, reglages geres `/etc/claude-code/managed-settings.json`,
   `/srv/sophia/journal` + `journal.jsonl` pre-cree avec `chattr +a`, retrait de
   FUSE au compte `sophia`, `kernel.yama.ptrace_scope >= 1`, confiance du dossier.
-  Commandes : `docs/EXPLOITATION.md` §3. Depend de la fusion de V0-2a.
+  Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
+- **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
+  sous `/opt/sophia/python` (Debian 13 fournit 3.13, `docs/EXPLOITATION.md` §3,
+  a verifier) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
+  crochet (§3.7) ; dette de test : le banc root `+a` reel
+  (`test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque`) saute
+  sans root, a executer sur la VM.
 - **Mesures M7 a M11 sur la VM** (+ effet de `claude --version` sur le config
   dir et sa duree, `O_RDWR|O_APPEND` sous `chattr +a`, lecture des reglages
   geres) : liste dans `docs/EXPLOITATION.md` §5, resultats a porter dans

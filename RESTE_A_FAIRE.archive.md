@@ -2,3 +2,7 @@
 ### En cours — archive le 2026-11-08
 
 - ~~**V0-1 Socle du profil** : repertoire d'execution distinct du depot de dev, personnalite et ton, sous-agents declares avec leurs listes d'outils selon le tableau §4, dont le Lecteur (`src/sophia/` : `agents.py`, `lanceur.py`, `lecture.py`, `rendu_claude_code.py`, `sortie_lecteur.py`, `prompts/`). 1142 bancs, porte pre-commit verte, trois passes hostiles (derniere : classe C5, corrigee). Non prouve par le lot : aucune mesure sur le moteur reel (M1 a M6) ; exemption du Lecteur declarative tant que V0-2 n'a pas branche `valider_sortie` ; bancs non verifies par mutation.~~ ✅ **fait** (2026-11-08) — fusionne dans main, commit 1bec1c8 (decisions de cadrage : 37273f5).
+
+### En cours — V0-2 — archive le 2026-11-09
+
+- ~~**V0-2a Noyau des garde-fous** : politique de refus par defaut (`politique.py`), validation humaine a canal absent (`validation.py`), journal chaine en ajout seul (`journal.py`), crochet en echec ferme (`crochet_claude_code.py`), hooks rendus (`rendre_hooks`), reglages geres (`rendre_settings_managed`, rendu seul), lanceur (`--journal`, `exiger_journal_protege`, version moteur >= 2.1.295), `zones_de_risque` de `.claude/project.json`.~~ ✅ **fait** (2026-11-09) — PR #1 (`v0-2a-garde-fous`) fusionnee le 2026-11-09, commit de fusion 0468f8a (255713d + correctif du banc bc5a09d) ; CI verte au run 42552140010.
