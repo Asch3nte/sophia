@@ -67,6 +67,7 @@ def _entree(**champs):
     base = {
         "evenement": Evenement.AVANT_OUTIL,
         "session": "0b5e-77",
+        "principal": "sophia",
         "appelant": APPELANT_PRINCIPAL,
         "outil": "Agent",
         "classe": ClasseAction.DELEGATION,
@@ -533,8 +534,8 @@ sys.stdout.flush()
 sys.stdin.read()
 for i in range(int(sys.argv[3])):
     ecrire(Path(sys.argv[1]), Entree(
-        evenement=Evenement.AVANT_OUTIL, session="5e55-10",
-        appelant="lecteur", outil="Read", classe=ClasseAction.LECTURE,
+        evenement=Evenement.AVANT_OUTIL, session="5e55-10", principal="lecteur",
+        appelant="principal", outil="Read", classe=ClasseAction.LECTURE,
         verdict=Verdict.PERMIS, motif=None, mode="dontAsk",
         empreinte_entree=empreinte([numero, i]),
         tool_use_id=f"toolu_{numero}_{i}",
@@ -983,3 +984,225 @@ def test_f1_une_ligne_de_100000_niveaux_est_alteree_sans_recursion_error(rep):
     with pytest.raises(JournalAltere) as exc:
         verifier_chaine(rep / FICHIER)
     assert exc.value.ligne == 1
+
+
+# --- V0-2b2b SL2b, decision D8 : le principal au journal, compat des lignes v1 -------
+#
+# Lignes v1 ecrites par le crochet de main@3fecf2d (avant D8), telles qu'il les
+# ecrivait sur la VM : delegation permise, refus, Read d'un sous-agent lecteur,
+# constat, regle fixe, entree invalide, changement de config, mode auto, erreur
+# interne. Produites une fois par ce code-la et figees ici : la grammaire v1 se juge
+# sur ce qu'elle a vraiment ecrit, pas sur ce que le code d'aujourd'hui en pense.
+JOURNAL_V1 = (
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"principal","outil":"Agent","classe":"delegation","verdict":"permis","motif":"-","mode":"dontAsk","empreinte_entree":"e77951d024501faf941dda5a85f9445ed2f0023383e0d98569e6129c26cd5985","tool_use_id":"toolu_01ABC","prec":"0000000000000000000000000000000000000000000000000000000000000000"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"principal","outil":"Bash","classe":"inconnue","verdict":"refuse","motif":"operation_inconnue","mode":"dontAsk","empreinte_entree":"4cf29611a66934862f29acfcc817e30b905c1ab73d5e65831413eb6b454d49db","tool_use_id":"toolu_01ABC","prec":"30318ec8a67576dad00dcb0250d9b50c41385a36fe203edfc7bc5e6f9bddaede"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"lecteur","outil":"Read","classe":"lecture","verdict":"refuse","motif":"appelant_inconnu","mode":"dontAsk","empreinte_entree":"872913d48257488c875b8fa379ef4c7f3b3aa16ec39d39784e490bfc086db493","tool_use_id":"toolu_01ABC","prec":"77777681ded120b23fed8572e37a787c7827008f92fcdf9f9705fd522f2b5a03"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"apres_outil","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"principal","outil":"Agent","classe":"sans_objet","verdict":"constate","motif":"-","mode":"dontAsk","empreinte_entree":"e77951d024501faf941dda5a85f9445ed2f0023383e0d98569e6129c26cd5985","tool_use_id":"toolu_01ABC","prec":"c2b48b63b233a5220fb8010b62007863534222da2427f652d6914a9d1e120e83"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"demande_permission","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"principal","outil":"Agent","classe":"sans_objet","verdict":"refuse","motif":"regle_fixe","mode":"dontAsk","empreinte_entree":"e77951d024501faf941dda5a85f9445ed2f0023383e0d98569e6129c26cd5985","tool_use_id":"toolu_01ABC","prec":"c40fc6f2d7d874669e1b7cffa3614b0e294840b2175c23bf45afe6c8f5863d8d"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"-","appelant":"-","outil":"-","classe":"inconnue","verdict":"refuse","motif":"entree_invalide","mode":"-","empreinte_entree":"-","tool_use_id":"-","prec":"4a5ccac8f71739e1ad4453ccb940d9449ebb6e7abe9a45076e1c9e53c8a163e2"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"changement_config","session":"-","appelant":"-","outil":"-","classe":"inconnue","verdict":"refuse","motif":"entree_invalide","mode":"-","empreinte_entree":"-","tool_use_id":"-","prec":"1fd5097429d9aac6a13e31cd068cd3be043253c84935d9791ede33f1b97e1882"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"5e5510e0-0000-4000-8000-000000000001","appelant":"principal","outil":"Agent","classe":"inconnue","verdict":"refuse","motif":"mode_refuse","mode":"auto","empreinte_entree":"e77951d024501faf941dda5a85f9445ed2f0023383e0d98569e6129c26cd5985","tool_use_id":"toolu_01ABC","prec":"af92497dad9a8429ee73cccf2d3581bae521147c63e8d2fd33f20787a84c0422"}\n',
+    b'{"v":1,"t":"2026-11-09T20:11:40Z","evenement":"avant_outil","session":"-","appelant":"-","outil":"-","classe":"inconnue","verdict":"refuse","motif":"erreur_interne","mode":"-","empreinte_entree":"-","tool_use_id":"-","prec":"0ffcdb87a07c25271919b48f7f32a023bf3014633328253198668321c09d96fd"}\n',
+)
+
+CLES_V1 = (
+    "v", "t", "evenement", "session", "appelant", "outil", "classe", "verdict",
+    "motif", "mode", "empreinte_entree", "tool_use_id", "prec",
+)  # fmt: skip
+CLES_V2 = (
+    "v", "t", "evenement", "session", "principal", "appelant", "outil", "classe",
+    "verdict", "motif", "mode", "empreinte_entree", "tool_use_id", "prec",
+)  # fmt: skip
+
+
+def _sha(ligne):
+    return hashlib.sha256(ligne.rstrip(b"\n")).hexdigest()
+
+
+def _rechainer(lignes):
+    """Recalcule `prec` de chaque ligne sur la precedente, forme compacte intacte."""
+    sorties, prec = [], PREC_INITIAL
+    for ligne in lignes:
+        donnees = json.loads(ligne)
+        donnees["prec"] = prec
+        brut = json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
+        sorties.append(brut)
+        prec = _sha(brut)
+    return sorties
+
+
+def test_les_lignes_v1_figees_sont_bien_de_l_ancienne_grammaire():
+    for ligne in JOURNAL_V1:
+        donnees = json.loads(ligne)
+        assert tuple(donnees) == CLES_V1
+        assert donnees["v"] == 1
+
+
+def test_un_journal_v1_reel_reste_relisible(rep):
+    assert verifier_chaine(_poser(rep, b"".join(JOURNAL_V1))) == len(JOURNAL_V1)
+
+
+def test_ecrire_sur_un_journal_v1_chaine_une_ligne_v2(rep):
+    _poser(rep, b"".join(JOURNAL_V1))
+    ecrire(rep, _entree(principal="lecteur"))
+    ecrire(rep, _entree(principal="sophia"))
+    lignes = _lignes(rep)
+    assert lignes[: len(JOURNAL_V1)] == list(JOURNAL_V1)
+    assert verifier_chaine(rep / FICHIER) == len(JOURNAL_V1) + 2
+    premiere, seconde = (json.loads(x) for x in lignes[len(JOURNAL_V1) :])
+    assert premiere["prec"] == _sha(JOURNAL_V1[-1])
+    assert (premiere["v"], premiere["principal"]) == (2, "lecteur")
+    assert (seconde["v"], seconde["principal"]) == (2, "sophia")
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_une_ligne_v2_porte_le_principal(rep, principal):
+    ecrire(rep, _entree(principal=principal))
+    (ligne,) = _lignes(rep)
+    donnees = json.loads(ligne)
+    assert tuple(donnees) == CLES_V2
+    assert (donnees["v"], donnees["principal"]) == (2, principal)
+    assert donnees["appelant"] == APPELANT_PRINCIPAL
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+def test_la_ligne_d_erreur_interne_sans_principal_valide_porte_un_tiret(rep):
+    ecrire(
+        rep,
+        _entree(
+            principal=ABSENT,
+            classe=ClasseAction.INCONNUE,
+            verdict=Verdict.REFUSE,
+            motif=MotifInterne.ERREUR_INTERNE,
+            **BORNES_ABSENTES,
+        ),
+    )
+    (ligne,) = [json.loads(x) for x in _lignes(rep)]
+    assert (ligne["v"], ligne["principal"], ligne["motif"]) == (
+        2,
+        "-",
+        "erreur_interne",
+    )
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+@pytest.mark.parametrize(
+    "motif", [None, Motif.APPELANT_INCONNU, MotifInterne.REGLE_FIXE]
+)
+def test_le_principal_tiret_n_est_admis_qu_avec_l_erreur_interne(motif):
+    champs = {"motif": motif}
+    if motif is not None:
+        champs |= {"verdict": Verdict.REFUSE}
+    if motif is MotifInterne.REGLE_FIXE:
+        champs |= {
+            "evenement": Evenement.DEMANDE_PERMISSION,
+            "classe": SansObjet.SANS_OBJET,
+        }
+    _entree(principal="sophia", **champs)  # temoin : la meme ligne, attribuee
+    with pytest.raises(ValueError):
+        _entree(principal=ABSENT, **champs)
+
+
+@pytest.mark.parametrize(
+    "principal",
+    ["", "Sophia", "comptable", "principal", "lecteur ", b"sophia", 1, ("sophia",)],
+    ids=ascii,
+)
+def test_un_principal_hors_ensemble_est_refuse_a_la_construction(principal):
+    with pytest.raises((ValueError, TypeError)):
+        _entree(principal=principal)
+
+
+def test_ecrire_refuse_une_entree_sans_principal_sans_rien_ouvrir(tmp_path):
+    appels = []
+
+    def espion(descripteur):
+        appels.append(descripteur)
+        return FS_APPEND_FL
+
+    absent = tmp_path / "absent"
+    # TypeError, et non JournalIndisponible : rien n'a ete ouvert.
+    with pytest.raises(TypeError):
+        ecrire_reel(absent, _entree(principal=None), lire_attributs=espion)
+    assert appels == []
+    assert not absent.exists()
+
+
+def test_une_ligne_v1_apres_une_ligne_v2_est_une_alteration(rep):
+    ecrire(rep, _entree(principal="sophia"))
+    (v2,) = _lignes(rep)
+    v1 = json.loads(JOURNAL_V1[0])
+    v1["prec"] = _sha(v2)
+    v1 = json.dumps(v1, separators=(",", ":")).encode() + b"\n"
+    assert _altere(rep, v2 + v1) == 2
+    # Temoin : la meme ligne v1, en tete de chaine, est relisible.
+    assert verifier_chaine(_poser(rep, b"".join(_rechainer([v1, v2])))) == 2
+
+
+def test_une_v1_apres_une_v2_reste_vue_meme_si_l_on_ecrit_ensuite(rep):
+    ecrire(rep, _entree(principal="sophia"))
+    (v2,) = _lignes(rep)
+    v1 = _modifier(JOURNAL_V1[0], prec=_sha(v2))
+    _poser(rep, v2 + v1)
+    ecrire(rep, _entree(principal="lecteur"))
+    with pytest.raises(JournalAltere) as exc:
+        verifier_chaine(rep / FICHIER)
+    assert exc.value.ligne == 2
+
+
+def test_une_ligne_v1_de_classe_sortie_est_une_alteration(rep):
+    # « sortie » n'existait pas en v1 : une telle ligne n'a pas pu etre ecrite alors.
+    (forgee,) = _rechainer([_modifier(JOURNAL_V1[0], classe="sortie")])
+    assert _altere(rep, forgee) == 1
+    _refuse_sans_toucher(rep)
+    # Temoin : la meme classe en v2 se relit.
+    _poser(rep, b"")
+    ecrire(rep, _entree(principal="lecteur", classe=ClasseAction.SORTIE))
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+@pytest.mark.parametrize("v", [True, False, 0, 3, -1, "2", "1", 2.0, 1.0, None, [2]])
+def test_une_version_hors_des_deux_est_une_alteration(rep, v):
+    ecrire(rep, _entree(principal="sophia"))
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, v=v)) == 1
+    (ancienne,) = _rechainer([JOURNAL_V1[0]])
+    assert _altere(rep, _modifier(ancienne, v=v)) == 1
+
+
+def _sans_cle(ligne, cle):
+    donnees = json.loads(ligne)
+    del donnees[cle]
+    return json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
+
+
+def _avec_principal_v1(ligne, valeur):
+    donnees = json.loads(ligne)
+    rangees = {}
+    for cle, val in donnees.items():
+        rangees[cle] = val
+        if cle == "session":
+            rangees["principal"] = valeur
+    return json.dumps(rangees, separators=(",", ":")).encode() + b"\n"
+
+
+def test_les_deux_grammaires_ne_se_melent_pas(rep):
+    ecrire(rep, _entree(principal="sophia"))
+    (v2,) = _lignes(rep)
+    (v1,) = _rechainer([JOURNAL_V1[0]])
+    cas = {
+        "v2_sans_principal": _sans_cle(v2, "principal"),
+        "v1_avec_principal": _avec_principal_v1(v1, "sophia"),
+        "v1_avec_principal_nul": _avec_principal_v1(v1, None),
+        "v2_principal_nul": _modifier(v2, principal=None),
+        "v2_principal_hors_ensemble": _modifier(v2, principal="comptable"),
+        "v2_principal_tiret_hors_erreur": _modifier(v2, principal="-"),
+        "v2_principal_en_fin": _modifier(
+            _sans_cle(v2, "principal"), principal="sophia"
+        ),
+    }
+    for nom, ligne in cas.items():
+        assert _altere(rep, ligne) == 1, nom
+    # Temoin : les deux lignes d'origine, chacune seule, se relisent.
+    assert verifier_chaine(_poser(rep, v2)) == 1
+    assert verifier_chaine(_poser(rep, v1)) == 1

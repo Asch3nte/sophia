@@ -5,8 +5,10 @@ celui des temoins) : sans cela, un refus pourrait venir d'un autre controle que 
 que le banc nomme. Les memes cas passent par la politique (`decider`) et par le
 crochet de bout en bout (`traiter`), dont le journal ne doit porter ni chemin ni nom.
 
-Depuis V0-2b2b SL1, le Lecteur reel n'a plus de principal : ces regles, inchangees,
-se prouvent sur les definitions de banc (`definitions_banc`), ou il en a un.
+Depuis V0-2b2b SL2b, le Lecteur est le fil principal de sa propre session (principal
+attendu « lecteur », argument `--principal` du crochet) : ces regles, inchangees, se
+prouvent sur les definitions reelles, dans cette session, et par `main` en
+sous-processus (lecture reelle des definitions, comme le moteur).
 """
 
 import hashlib
@@ -19,17 +21,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from definitions_banc import agents_avec_lecteur
 
 from sophia import politique
 from sophia.agents import AGENT_PRINCIPAL, Droit, charger_agents
 from sophia.crochet_claude_code import Issue, traiter
-from sophia.journal import FICHIER, FS_APPEND_FL
+from sophia.journal import FICHIER, FS_APPEND_FL, verifier_chaine
 from sophia.politique import Appelant, LireDocument, Motif, Verdict, decider
 
 AGENTS = charger_agents()
-AGENTS_LECTURE = agents_avec_lecteur()
-LECTEUR = Appelant("lecteur", False)
+LECTEUR = Appelant("lecteur", True)  # le fil principal de la session du Lecteur
 MIO = 1024 * 1024
 TAILLE_MAX = 10 * MIO  # decision de la personne du 2026-11-09, recopiee, pas importee
 # C1 : « motif existant ou nouveau, ferme ». Les deux motifs de la boite.
@@ -215,8 +215,14 @@ TEMOINS = {
 }
 
 
-def _decider(l, chemin, appelant=LECTEUR, agents=AGENTS_LECTURE):
-    return decider(appelant, LireDocument(Path(chemin)), agents=agents, boite=l.boite)
+def _decider(l, chemin, appelant=LECTEUR, agents=AGENTS, principal="lecteur"):
+    return decider(
+        appelant,
+        LireDocument(Path(chemin)),
+        agents=agents,
+        boite=l.boite,
+        principal=principal,
+    )
 
 
 def _refuse_boite(decision):
@@ -244,9 +250,10 @@ def test_un_document_conforme_sans_le_droit_est_refuse(lieux):
     sans_droit = [a for a in AGENTS if Droit.LIRE_DOCUMENTS not in a.droits]
     assert sans_droit
     for agent in sans_droit:
+        # Chacun dans la session sophia, ou il est reconnu : le refus tient au droit.
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
-        d = _decider(lieux, chemin, appelant, AGENTS)
-        assert d.verdict is Verdict.REFUSE, agent.nom
+        d = _decider(lieux, chemin, appelant, AGENTS, "sophia")
+        assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.DROIT_ABSENT), agent.nom
 
 
 def _sans_blocage(fonction, fifo):
@@ -326,17 +333,17 @@ def _lire(chemin):
         "tool_input": {"file_path": chemin},
         "tool_use_id": "toolu_01ABC",
         "agent_type": "lecteur",
-        "agent_id": "a1",
     }
 
 
-def _traiter(l, chemin):
+def _traiter(l, chemin, principal="lecteur"):
     return traiter(
         "PreToolUse",
         json.dumps(_lire(chemin)).encode(),
         execution=l.execution,
         journal=l.journal,
-        agents=AGENTS_LECTURE,
+        principal=principal,
+        agents=None,
         lire_attributs=_avec_append,
     )
 
@@ -423,29 +430,9 @@ AMORCE_ECHEANCE = """
 import sys
 import time
 
-from dataclasses import replace
-
 import sophia.crochet_claude_code as cc
 import sophia.politique as pol
-from sophia.agents import Capacite, Droit, charger_agents
 from sophia.journal import FS_APPEND_FL
-
-# Definitions de banc (copie de `definitions_banc`, hors de portee sous -I) : le
-# principal [AE] + DELEGUER delegue au Lecteur seul. `main` n'offre pas d'injection ; l'amorce
-# remplace le chargement, et `traiter` les verifie encore.
-reelles = charger_agents()
-banc = tuple(
-    replace(
-        a,
-        capacites=frozenset({Capacite.ACTION_EXTERIEURE}),
-        droits=frozenset({Droit.DELEGUER}),
-        delegue_a=("lecteur",),
-    )
-    if a.nom == "sophia"
-    else a
-    for a in reelles
-)
-cc.charger_agents = lambda: banc
 
 reelle = pol.empreinte_descripteur
 
@@ -459,15 +446,6 @@ pol.empreinte_descripteur = lente
 cc.ECHEANCE_S = float(sys.argv[1])
 sys.exit(cc.main(sys.argv[3:], lire_attributs=lambda descripteur: FS_APPEND_FL))
 """
-
-
-def test_l_amorce_d_echeance_porte_les_definitions_de_definitions_banc():
-    # L'amorce recopie `agents_avec_lecteur` (hors de portee sous -I) : cette garde
-    # fait rougir si les deux jeux divergent.
-    prefixe = AMORCE_ECHEANCE.split("cc.charger_agents = lambda: banc")[0]
-    espace = {}
-    exec(prefixe, espace)  # noqa: S102 - texte de ce fichier, sans entree externe
-    assert espace["banc"] == agents_avec_lecteur()
 
 
 def _lancer_echeance(l, tmp_path, chemin, echeance, sommeil):
@@ -484,6 +462,8 @@ def _lancer_echeance(l, tmp_path, chemin, echeance, sommeil):
         str(l.execution),
         "--journal",
         str(l.journal),
+        "--principal",
+        "lecteur",
     ]
     return subprocess.run(
         commande,
@@ -508,3 +488,122 @@ def test_le_banc_d_echeance_permet_sans_echeance(lieux, tmp_path):
     document = _deposer(lieux.boite)
     fini = _lancer_echeance(lieux, tmp_path, str(document), 5, 0.1)
     assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b""), fini
+
+
+# --- Dette SL1 levee (contrat SL2 point 5) : les memes regles par `main` ------------
+#
+# Le crochet tel que le moteur le lance (`python -I`), definitions reelles chargees par
+# lui-meme (`charger_agents`, rien d'injecte), principal par `--principal`. Seule la
+# lecture de l'attribut ajout seul est remplacee (root seul le pose) : « ajout » le
+# donne a tout fichier ouvert, « sans » a aucun.
+AMORCE_MAIN = """
+import sys
+
+import sophia.crochet_claude_code as cc
+from sophia.journal import FS_APPEND_FL
+
+ajout = sys.argv[1] == "ajout"
+sys.exit(cc.main(sys.argv[2:], lire_attributs=lambda d: FS_APPEND_FL if ajout else 0))
+"""
+
+
+def _main(l, tmp_path, chemin, principal, attribut="ajout"):
+    amorce = tmp_path / "amorce_main.py"
+    amorce.write_text(AMORCE_MAIN)
+    commande = [
+        sys.executable,
+        "-I",
+        str(amorce),
+        attribut,
+        "PreToolUse",
+        "--execution",
+        str(l.execution),
+        "--journal",
+        str(l.journal),
+        "--principal",
+        principal,
+    ]
+    return subprocess.run(
+        commande,
+        input=json.dumps(_lire(chemin)).encode(),
+        capture_output=True,
+        timeout=DELAI_PROCESSUS,
+        # Le repertoire courant du banc (`_relatif` le place dans la boite).
+        cwd=Path.cwd(),
+        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        check=False,
+    )
+
+
+def _lignes(l):
+    fichier = l.journal / FICHIER
+    if not fichier.exists():
+        return []
+    assert verifier_chaine(fichier) == len(fichier.read_bytes().splitlines())
+    return [json.loads(ligne) for ligne in fichier.read_bytes().splitlines()]
+
+
+@pytest.mark.parametrize("cas", TEMOINS)
+def test_main_le_principal_lecteur_lit_un_document_conforme(
+    lieux, tmp_path, monkeypatch, cas
+):
+    chemin = TEMOINS[cas](lieux, monkeypatch)
+    fini = _main(lieux, tmp_path, chemin, "lecteur")
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b""), fini
+    (ligne,) = _lignes(lieux)
+    assert (
+        ligne["v"],
+        ligne["principal"],
+        ligne["appelant"],
+        ligne["classe"],
+        ligne["verdict"],
+    ) == (2, "lecteur", "principal", "lecture", "permis")
+    _sans_trace(lieux, chemin)
+
+
+@pytest.mark.parametrize("cas", TEMOINS)
+def test_main_les_memes_octets_en_session_sophia_sont_un_appelant_inconnu(
+    lieux, tmp_path, monkeypatch, cas
+):
+    # Contrat SL2 points 2 et 5 : seul le principal attendu change.
+    chemin = TEMOINS[cas](lieux, monkeypatch)
+    fini = _main(lieux, tmp_path, chemin, "sophia")
+    assert (fini.returncode, fini.stdout) == (2, b""), fini
+    assert fini.stderr == b"sophia: refus appelant_inconnu\n"
+    (ligne,) = _lignes(lieux)
+    assert (ligne["principal"], ligne["verdict"], ligne["motif"]) == (
+        "sophia",
+        "refuse",
+        "appelant_inconnu",
+    )
+    _sans_trace(lieux, chemin)
+
+
+@pytest.mark.parametrize("cas", CAS_REFUS)
+def test_main_refuse_un_seul_ecart_au_principal_lecteur(
+    lieux, tmp_path, monkeypatch, cas
+):
+    chemin = CAS_REFUS[cas](lieux, monkeypatch)
+    fini = _main(lieux, tmp_path, chemin, "lecteur")
+    assert (fini.returncode, fini.stdout) == (2, b""), fini
+    motif = fini.stderr.decode().removeprefix("sophia: refus ").rstrip("\n")
+    assert motif in MOTIFS_BOITE, fini.stderr
+    (ligne,) = _lignes(lieux)
+    assert (ligne["principal"], ligne["verdict"], ligne["motif"]) == (
+        "lecteur",
+        "refuse",
+        motif,
+    )
+    _sans_trace(lieux, chemin)
+
+
+def test_main_sans_ligne_au_journal_le_principal_lecteur_ne_lit_pas(lieux, tmp_path):
+    """La ligne s'ecrit avant le permis : journal refuse (pas d'ajout seul), le meme
+    document conforme est refuse, et aucune ligne « permis » n'existe."""
+    chemin = str(_deposer(lieux.boite))
+    fini = _main(lieux, tmp_path, chemin, "lecteur", attribut="sans")
+    assert (fini.returncode, fini.stdout) == (2, b""), fini
+    assert fini.stderr == b"sophia: refus journal_indisponible\n"
+    assert all(ligne["verdict"] != "permis" for ligne in _lignes(lieux))
+    # Temoin : le meme appel, journal en ajout seul, est permis.
+    assert _main(lieux, tmp_path, chemin, "lecteur").returncode == 0

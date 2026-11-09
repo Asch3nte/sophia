@@ -3169,11 +3169,14 @@ def test_les_reglages_ecrits_portent_les_chemins_resolus_et_la_commande_du_croch
         assert crochet["command"] == attendu[0]
         assert crochet["args"][: len(attendu) - 1] == attendu[1:]
         assert crochet["args"][len(attendu) - 1] == evenement
-        assert crochet["args"][-4:] == [
+        # SL2b : le lanceur ecrit le profil sophia, son crochet attend sophia.
+        assert crochet["args"][-6:] == [
             "--execution",
             str(monde.execution),
             "--journal",
             str(monde.journal),
+            "--principal",
+            "sophia",
         ]
 
 
@@ -3893,6 +3896,7 @@ def pre_delegation(execution, journal, lire_attributs):
         DELEGATION,
         execution=execution,
         journal=journal,
+        principal="sophia",
         lire_attributs=lire_attributs,
     )
 
@@ -3950,7 +3954,11 @@ def test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque(
                 with pytest.raises(PermissionError):
                     geste()
             issue = cc.traiter(
-                "PermissionRequest", b"{}", execution=tmp_path, journal=rep
+                "PermissionRequest",
+                b"{}",
+                execution=tmp_path,
+                journal=rep,
+                principal="sophia",
             )
             assert issue.code == 0
             assert len(fichier.read_bytes().splitlines()) == 1

@@ -255,15 +255,17 @@ _EVENEMENTS_CROCHET: Mapping[str, bool] = {
 
 
 def rendre_hooks(
-    commande: Sequence[str], *, execution: Path, journal: Path
+    commande: Sequence[str], *, execution: Path, journal: Path, principal: str
 ) -> dict[str, object]:
     """Les hooks du crochet, un par evenement, tous sur tout outil (`matcher` « * »).
 
     Forme exec, `command` et `args`, sans shell : le repertoire courant du moteur est
     le repertoire d'execution, rien n'y est interprete. `commande[0]` doit etre
     absolu, suivi de `-I` (mode isole), comme `execution` et `journal`, deja resolus par
-    le lanceur ; sinon `DefinitionInvalide`. Les chemins passent par les arguments, pas
-    par l'environnement que le moteur transmet.
+    le lanceur ; `principal`, le fil principal attendu du profil, dans `PRINCIPAUX` ;
+    sinon `DefinitionInvalide`. Chemins et principal passent par les arguments, pas
+    par l'environnement que le moteur transmet : le crochet ne reconnait que ce fil
+    principal (`crochet_claude_code._appelant`).
     """
     commande = tuple(commande)
     if (
@@ -276,6 +278,8 @@ def rendre_hooks(
         or not journal.is_absolute()
     ):
         raise DefinitionInvalide("commande du crochet ou chemins non absolus")
+    if type(principal) is not str or principal not in PRINCIPAUX:
+        raise DefinitionInvalide(f"principal hors ensemble : {principal!r}")
     hooks: dict[str, object] = {}
     for evenement, ferme in _EVENEMENTS_CROCHET.items():
         crochet: dict[str, object] = {
@@ -288,6 +292,8 @@ def rendre_hooks(
                 str(execution),
                 "--journal",
                 str(journal),
+                "--principal",
+                principal,
             ],
             "timeout": DELAI_CROCHET_S,
         }
@@ -340,7 +346,10 @@ def rendre_settings_projet(
             "autoMemoryEnabled": False,
             "disableClaudeAiConnectors": True,
             "hooks": rendre_hooks(
-                commande_crochet, execution=execution, journal=journal
+                commande_crochet,
+                execution=execution,
+                journal=journal,
+                principal=principal,
             ),
             "permissions": {
                 "blockReadsOutsideWorkingDirectories": True,
@@ -391,8 +400,8 @@ def rendre_profil(
 
     Sans `agents`, les definitions reelles. Seuls `principal` et ce qu'il peut
     commander sont rendus, voir `agents_du_profil` : le profil sophia ne porte pas le
-    Lecteur, celui du Lecteur ne porte que lui. `commande_crochet`, `execution` et
-    `journal` : voir `rendre_hooks`.
+    Lecteur, celui du Lecteur ne porte que lui. Les hooks portent `principal` au
+    crochet. `commande_crochet`, `execution` et `journal` : voir `rendre_hooks`.
     """
     profil = agents_du_profil(principal, agents)
     fichiers = {
