@@ -15,17 +15,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; restent V0-2b2a (non fusionne), V0-2b2b et V0-2c.
-  - **V0-2b2a Deux schemas et magasin** — LIVRE SUR LA BRANCHE
-    `v0-2b2-branchement-lecteur`, NON COMMITE, NON FUSIONNE (2026-11-09) ; a
-    archiver une fois valide et fusionne. Architecture C decidee par la personne :
-    Lecteur hors de la boucle de Sophia (session `-p` lancee par notre code).
-    Schema d'entree a textes bornes (`SCHEMA_SORTIE` cote Sophia : references
-    aleatoires `ref_*` attribuees par notre code, jamais de texte) ; magasin
-    0400 sans reecriture (`src/sophia/magasin.py`, `ranger_sortie`). IBAN connu
-    → identifiant local, inconnu → reference + anomalie `iban_inconnu` ;
-    confrontation des textes au `.txt` source ; horodatages UTC / date civile.
-    3 passes adverses (budget predit 2), plus grave C1 corrige.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; restent V0-2b2b et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** (a faire) ; budget de passes
     predit 3 ; claude-security a lancer ici. Apres mesures VM. Contenu : branchement
     `-p`, retrait de `delegue_a`, lecture du magasin par Sophia, declenchement
@@ -88,7 +78,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre sur sa branche, non fusionne ; V0-2b2b et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :

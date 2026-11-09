@@ -10,3 +10,7 @@
 ### En cours — archive le 2026-11-09
 
 - ~~**V0-2b1 Boite d'entree** — noms par empreinte sha256 (`.pdf .png .jpg .txt`, type deduit du contenu), refus des liens et sous-repertoires, reverification de l'empreinte au crochet, 10 Mio, commande `sophia-deposer` (`src/sophia/depot.py`, `document.py`), residu TOCTOU inscrit `docs/EXPLOITATION.md` §1. Valide (passes adverses 1 a 3, budget epuise, cloture decidee par la personne). Restes nes du lot : inscrits dans « A faire ».~~ ✅ **fait** (2026-11-09) — PR #2, merge 2d4b80b, commit du lot c82137d
+
+### En cours — archive le 2026-11-09
+
+- ~~**V0-2b2a Deux schemas et magasin** — Architecture C decidee par la personne : Lecteur hors de la boucle de Sophia (session `-p` lancee par notre code). Schema d'entree a textes bornes (`SCHEMA_SORTIE` cote Sophia : references aleatoires `ref_*` attribuees par notre code, jamais de texte) ; magasin 0400 sans reecriture (`src/sophia/magasin.py`, `ranger_sortie`). IBAN connu → identifiant local, inconnu → reference + anomalie `iban_inconnu` ; confrontation des textes au `.txt` source ; horodatages UTC / date civile. 3 passes adverses (budget predit 2), plus grave C1 corrige.~~ ✅ **fait** (2026-11-09) — PR #3, commit cbb2da9, merge 35e70dd sur main
