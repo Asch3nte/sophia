@@ -4,9 +4,12 @@ Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks
 en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
 <rep> --principal <agent>`. `--principal` est le fil principal attendu du profil, dans
 `agents.PRINCIPAUX` : le seul que le crochet reconnaisse ; absent ou hors ensemble,
-tout evenement est refuse. Sauf mention « lu » ou « mesure », ce qui est dit ici du
-protocole vient de l'avis expert du registre V0-2a §1 (documentation lue, rien
-execute) : non verifie ici, a confirmer par les mesures M7 a M11.
+tout evenement est refuse, avec au mieux une ligne d'erreur interne sans principal.
+Absent, cette ligne ne s'ecrit que pour la forme rendue avant `--principal`
+(`<evenement> --execution <rep> --journal <rep>`) : tout autre argv est refuse sans
+ligne. Sauf mention « lu » ou « mesure », ce qui est dit ici du protocole vient de
+l'avis expert du registre V0-2a §1 (documentation lue, rien execute) : non verifie
+ici, a confirmer par les mesures M7 a M11.
 
 Protocole retenu : code 2 bloque l'appel et montre stderr au modele ; code 0 sans
 sortie ne decide rien, les regles du moteur s'appliquent ensuite. Le crochet ne
@@ -512,6 +515,18 @@ def _arguments(argv: Sequence[str]) -> tuple[str, Path, Path, str] | None:
     return argv[0], Path(argv[2]), Path(argv[4]), argv[6]
 
 
+def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
+    """Le journal d'un argv rendu avant `--principal`, a cinq elements ; `None` sinon.
+
+    Seule cette forme exacte nomme un journal sans principal : une session lancee sur
+    un `settings.json` d'avant le deploiement. Tout autre argv malforme n'en nomme
+    aucun, et rien ne s'ecrit.
+    """
+    if len(argv) != 5 or argv[1] != "--execution" or argv[3] != "--journal":
+        return None
+    return Path(argv[4])
+
+
 def _sortir(issue: Issue) -> int:
     sys.stdout.write(issue.stdout)
     sys.stdout.flush()
@@ -555,6 +570,11 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
     try:
         arguments = _arguments(argv)
         if arguments is None:
+            # Forme d'avant `--principal` : la ligne d'erreur interne, avant toute
+            # lecture de stdin, au principal `ABSENT` ; l'issue reste le refus.
+            journal_seul = _journal_sans_principal(argv)
+            if journal_seul is not None:
+                _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
             return _issue_en_echec(argv[0] if argv else "")
         evenement, execution, journal, principal = arguments
         entree = sys.stdin.buffer.read(TAILLE_MAX_ENTREE + 1)
