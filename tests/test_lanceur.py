@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -3845,12 +3846,19 @@ DELEGATION = json.dumps(
 
 def append_sur(fichier):
     """Lecture d'attributs ou seul l'objet `fichier` (son st_dev, st_ino) porte +a :
-    ce que root aurait pose. Un objet mis a sa place ne l'a pas."""
-    pose = os.stat(fichier)
+    ce que root aurait pose. Un objet mis a sa place ne l'a pas.
+
+    L'objet pose est tenu ouvert (O_PATH) tant que la lecture vit : sans cela, un
+    fichier supprime libere son inode, que ext4 redonne aussitot au fichier cree a sa
+    place (meme st_ino) ; le faux lui preterait alors +a et le banc permettrait
+    (vu en CI, run 42551471424 ; tmpfs, lui, ne reutilise pas le numero)."""
+    garde = os.open(fichier, os.O_PATH)
+    pose = os.fstat(garde)
 
     def lire(descripteur):
         return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
 
+    weakref.finalize(lire, os.close, garde)
     return lire
 
 
