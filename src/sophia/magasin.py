@@ -3,9 +3,9 @@
 Chaque texte que rend le Lecteur (libelle, titre, lieu, texte) et chaque IBAN absent
 du referentiel `comptes` se range dans un fichier nomme par sa reference, tiree ici
 (`nouvelle_reference`) ; seule la reference va a Sophia (`ranger_sortie`). Le magasin
-est un repertoire existant, fourni par l'appelant : ou il vit sous l'execution, et
-qui le cree, relevent du lanceur (V0-2b2b). Ce module n'importe pas le journal :
-aucun texte n'y entre. Aucun message de `MagasinRefuse` ne porte texte ni chemin ;
+est un repertoire existant, fourni par l'appelant : le lanceur le place hors des
+repertoires d'execution et le cree (`--magasin`, V0-2b2b SL4a1). Ce module
+n'importe pas le journal : aucun texte n'y entre. Aucun message de `MagasinRefuse` ne porte texte ni chemin ;
 les `OSError` remontent telles quelles, avec leur `filename` (chemin du magasin ou
 reference). Ce que la personne seule lit, ce sont les textes ranges ici ; ce que
 Sophia lira, ce sont les sorties rebaties, qui ne portent que des references. Que

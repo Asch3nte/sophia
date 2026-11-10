@@ -19,7 +19,7 @@ ACCES_TIERS = 0o077
 def ouvrir_repertoire(nom: str | Path, *, dir_fd: int | None = None) -> int:
     """Descripteur d'un repertoire, sans suivre de lien au dernier composant.
 
-    Partage avec le magasin (`magasin`). `nom` passe par `Path`, qui retire `/` et
+    Partage par le lanceur, le depot et le magasin. `nom` passe par `Path`, qui retire `/` et
     `.` finaux et `//` (mesure le 2026-11-09) : Linux suit un lien nomme `lien/` ou
     `lien/.` malgre `O_NOFOLLOW` (passe adverse 1 de V0-2b2, H4, a2.py). Un dernier
     composant qui n'est pas un nom (`..`, `/`, `.`) est refuse (`EINVAL`) : `O_NOFOLLOW`
@@ -40,8 +40,9 @@ def exiger_repertoire_prive(
 ) -> None:
     """Leve `refus` si `descripteur` n'est pas un repertoire du compte, ferme aux tiers.
 
-    Partage avec le magasin (`magasin`). `libelle` nomme le repertoire dans le
-    message, qui ne porte aucun chemin.
+    Partage par le lanceur, le depot et le magasin. Le message porte `libelle` tel
+    que fourni : le magasin n'y met aucun chemin, le lanceur y met celui du
+    repertoire.
     """
     etat = os.fstat(descripteur)
     if not stat.S_ISDIR(etat.st_mode):
@@ -53,7 +54,8 @@ def exiger_repertoire_prive(
 
 
 def ecrire_tout(descripteur: int, contenu: bytes) -> None:
-    """Ecrit tout `contenu`, ecriture courte reprise. Partage avec le magasin."""
+    """Ecrit tout `contenu`, ecriture courte reprise. Partage par le depot et le
+    magasin."""
     vue = memoryview(contenu)
     while vue:
         vue = vue[os.write(descripteur, vue) :]

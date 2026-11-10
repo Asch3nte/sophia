@@ -1,20 +1,23 @@
 """Depot d'un document dans la boite d'entree, par la personne, hors du modele.
 
-`sophia-deposer --repertoire-execution <run> -- <fichier>`, lance sous le compte de
-Sophia. Aucun outil rendu au moteur ne le lance : le modele n'a ni Bash ni ecriture
-(`rendu_claude_code`). Le document prend le nom `<sha256>.<extension>`, l'extension
-deduite du contenu (`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la
-boite, ni sur stdout, ni dans les messages d'erreur ; l'echo des arguments d'`argparse` est coupe
+`sophia-deposer --repertoire-execution <lecteur> -- <fichier>`, lance sous le compte
+de Sophia. La boite d'entree vit dans le repertoire d'execution du Lecteur, celui que
+le lanceur recoit par `--repertoire-lecteur` (registre V0-2b2b, D5, D14) : c'est lui
+qu'on passe ici, pas celui de Sophia, qui n'a pas de boite. Aucun outil rendu au
+moteur ne le lance : le modele n'a ni Bash ni ecriture (`rendu_claude_code`). Le
+document prend le nom `<sha256>.<extension>`, l'extension deduite du contenu
+(`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la boite, ni sur
+stdout, ni dans les messages d'erreur ; l'echo des arguments d'`argparse` est coupe
 (`_Analyseur.error`).
 
 Publication : le contenu s'ecrit dans un fichier sans nom (`O_TMPFILE`) du
-repertoire d'execution, donc hors de la boite et invisible tant qu'il n'est pas
-publie, puis se lie dans la boite sous son nom. `link` echoue sur un nom present
-(`EEXIST`, mesure le 2026-11-09) : rien n'est jamais ecrase. Un document deja
-depose est verifie (regulier, nlink 1, 0400, empreinte egale au nom) : conforme, c'est
-un succes sans reecriture ; sinon, un refus qui ne touche a rien. Un depot interrompu ne laisse aucun nom, ni
-dans la boite ni dans le repertoire d'execution, dont le lanceur refuse tout contenu
-non prevu (`lanceur._exiger_contenu_ferme`).
+repertoire d'execution du Lecteur, donc hors de la boite et invisible tant qu'il
+n'est pas publie, puis se lie dans la boite sous son nom. `link` echoue sur un nom
+present (`EEXIST`, mesure le 2026-11-09) : rien n'est jamais ecrase. Un document
+deja depose est verifie (regulier, nlink 1, 0400, empreinte egale au nom) : conforme,
+c'est un succes sans reecriture ; sinon, un refus qui ne touche a rien. Un depot
+interrompu ne laisse aucun nom, ni dans la boite ni dans le repertoire d'execution,
+dont le lanceur refuse tout contenu non prevu (`lanceur._exiger_contenu_ferme`).
 """
 
 import argparse
@@ -142,6 +145,7 @@ def _publier(execution: int, boite: int, nom: str, contenu: bytes) -> None:
 def deposer(source: Path, execution: Path) -> str:
     """Depose `source` dans la boite de `execution` ; rend le nom du document.
 
+    `execution` est le repertoire d'execution du Lecteur, qui porte la boite.
     Leve `DepotRefuse`, `OSError`, `ValueError` ou `MemoryError`. `source` est lue
     bornee a `TAILLE_MAX_DOCUMENT` (un lien vers un fichier regulier passe : c'est la
     personne qui la designe).
@@ -262,7 +266,12 @@ def _executer(arguments: Sequence[str] | None) -> int:
         prog="sophia-deposer",
         description="Depose un document dans la boite d'entree de Sophia.",
     )
-    analyseur.add_argument("--repertoire-execution", required=True, action=_UneFois)
+    analyseur.add_argument(
+        "--repertoire-execution",
+        required=True,
+        action=_UneFois,
+        help="repertoire d'execution du Lecteur, qui porte la boite d'entree",
+    )
     analyseur.add_argument("fichier", type=Path)
     options = analyseur.parse_args(arguments)
     # `Path('')` vaut `Path('.')` : une variable vide designerait le repertoire
