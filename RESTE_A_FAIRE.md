@@ -3,8 +3,8 @@
 > Mis a jour le 2026-11-10
 >
 > Etat present : V0-2b2b SL1, SL2a, SL2b et SL2c fusionnes (PR #4, PR #5, PR #6,
-> PR #7, merge 708c2d8) ; SL3 fait sur la branche `v0-2b2b-sl3` (code et bancs), non
-> commite, non fusionne.
+> PR #7, merge 708c2d8) ; SL3 fait sur la branche `v0-2b2b-sl3` (code et bancs), en PR #8,
+> non fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -71,9 +71,9 @@
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
         reste a mesurer avant SL4b. **Reste pour SL4** : preuve de crochet (SL4b).
         L'absence de `structured_output` = echec est fait en SL3 (sur la branche,
-        non fusionne).
-    - **SL3 Contrat de sortie `-p`** — **FAIT sur la branche `v0-2b2b-sl3`, non
-      commite, non fusionne** (session 2026-11-09). A archiver apres fusion. Livre :
+        en PR #8, non fusionnee).
+    - **SL3 Contrat de sortie `-p`** — **FAIT sur la branche `v0-2b2b-sl3`, en PR #8,
+      non fusionnee** (session 2026-11-09). A archiver apres fusion. Livre :
       `src/sophia/sortie_claude_code.py` (schema `--json-schema` derive de
       `SCHEMA_LECTEUR` ; lecteur d'enveloppe `lire_enveloppe` : `subtype` success +
       `is_error` false + `structured_output` objet, `result` jamais lu) ; liste
@@ -148,7 +148,7 @@
       **D9** (referentiels jamais donnes au Lecteur ; `emetteur_id` et
       `organisateur_id` valent `null` seuls) et **D10** (liste etendue des
       invisibles refuses, faux rejets emoji + FE0F assumes) **prises le 2026-11-09**,
-      portees par SL3 (non fusionne). Signe des montants : negatif = debit (decision
+      portees par SL3 (en PR #8, non fusionnee). Signe des montants : negatif = debit (decision
       du 2026-11-09, `docs/DOMAINE.md`). SL3 en un seul lot (decision). A prendre : **D2** confiance en `-p`
       (avant SL4a ; reco : interactif seul) ; **D6** lecture des sorties par
       Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
