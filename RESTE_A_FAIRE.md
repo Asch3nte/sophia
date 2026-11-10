@@ -3,7 +3,8 @@
 > Mis a jour le 2026-11-10
 >
 > Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c, SL3 et SL4a1 fusionnes (PR #4 a
-> PR #9, dernier merge 58ba3f7). Prochain : SL4a2. Restent SL4b, SL5 et V0-2c.
+> PR #9, dernier merge 58ba3f7). SL4a2 (confiance du dossier) fait sur la branche
+> `v0-2b2b-sl4a2`, NON commite et NON fusionne. Restent SL4b, SL5 et V0-2c.
 > Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
 > Moteur de la VM : 2.1.321 (mis a jour seul le 2026-11-10, depuis 2.1.319).
 >
@@ -78,8 +79,13 @@
       sans nom existant, overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin
       d'`executer` (fermable par `fchdir`) ; ACL non lues ; parent du config dir sans
       garde ; `OSError` brute d'`ecrire_profil`/`prendre_verrou`.
-    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : a faire ;
-      SL4a1 fusionne (voir « Confiance du dossier » dans « A faire »). D2 tranchee.
+    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : FAIT SUR
+      LA BRANCHE `v0-2b2b-sl4a2`, non commite, non fusionne (rien a archiver).
+      Livre : `verifier_confiance_dossier` appelee par `preparer_lancement` en 2
+      passes (apres `_verifier_chemins`, puis sous verrou apres
+      `verifier_version_moteur`) ; heritage des ancetres (D13) ; refus
+      « installation incomplete » renvoyant aux gestes root §3 (D15) ; geste (a) =
+      `claude` a la main (D11). Restes : voir « Confiance du dossier » dans « A faire ».
     - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
       sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
       duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
@@ -136,7 +142,13 @@
       portees par SL3 (livre, PR #8, f53ac33). Signe des montants : negatif = debit (decision
       du 2026-11-09, `docs/DOMAINE.md`). SL3 en un seul lot (decision). **D2** (confiance du dossier exigee pour la
       session interactive seule, le `-p` du Lecteur n'en depend pas) **prise le
-      2026-11-10**, portee par SL4a2. A prendre : **D6** lecture des sorties par
+      2026-11-10**, portee par SL4a2. **D11** (geste (a) = `claude` lance a la main,
+      par ssh, une fois ; a simplifier plus tard en 1 clic dans l'app), **D12**
+      (config dir neuf : refus avant toute ecriture, la doc §3.8 le dit
+      honnetement), **D13** (confiance heritee d'un ancetre acceptee comme le
+      moteur 2.1.321, booleen strict ; [Lu], non mesure) et **D15** (le refus
+      renvoie aux gestes root §3 au lieu de calculer des commandes) **prises le
+      2026-11-10**, portees par SL4a2 (fait sur la branche, non fusionne). A prendre : **D6** lecture des sorties par
       Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
       mesure des sessions simultanees).
     - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
@@ -297,12 +309,29 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
-- **Confiance du dossier (chantier §3.8 c, decide le 2026-11-09, non commence ; SL4a2)** :
-  le lanceur verifie en lecture seule `projects["<repertoire d'execution>"].hasTrustDialogAccepted`
-  dans le `.claude.json` du config dir et refuse de demarrer sinon, en nommant le
-  geste (a) (la personne accepte le dialogue une fois, par ssh). Lot de l'atelier,
-  a cadrer (porte par V0-2b2b SL4a2 ; D2 tranchee le 2026-11-10 : confiance exigee
-  pour la session interactive seule, le `-p` du Lecteur n'en depend pas).
+- **Confiance du dossier (chantier §3.8 c ; SL4a2)** : FAIT SUR LA BRANCHE
+  `v0-2b2b-sl4a2`, non commite, non fusionne. Le lanceur lit en lecture seule
+  `.claude.json` du config dir (`verifier_confiance_dossier`, `preparer_lancement`,
+  2 passes, D2 : interactif seul) ; accepte la confiance du repertoire ou d'un
+  ancetre (D13) ; refuse « installation incomplete » (D15) ou nomme le geste (a)
+  (D11). Restes ouverts du lot :
+  - **Simplifier le geste (a) en 1 clic sur l'app** : a faire apres l'app (D11).
+  - **HA8, C3 preexistant, hors SL4a2** : `_exiger_vrai_repertoire` et `_present`
+    comptent EACCES comme present ; un parent de run/config non traversable donne
+    « pas un repertoire reel » ou « marqueur interdit » au lieu de la vraie cause.
+    Correctif : distinguer l'`OSError` de `lstat` (« illisible : <chemin> ») ;
+    §3.4 : « root, traversable par le compte, sans ecriture tierce ».
+  - **Mesures VM non faites** : forme `sudo -u sophia -i env -C … claude` ; premisse
+    « pas de crochets avant confiance en interactif » (M7 reste) ; cle `projects`
+    via lien symbolique.
+  - **Contrainte D13** : le moteur exige la cle exacte (sans heritage) pour
+    `allow`/`additionalDirectories` du projet, hooks/MCP de frontmatter d'agent et
+    `.mcp.json` ; a revoir si le profil en ajoute (aucun aujourd'hui).
+  - **Au deploiement d'une autre installation** : `sudo install -d -o sophia -g
+    sophia -m 0700 /srv/sophia/run /srv/sophia/config` est dans l'en-tete §3 de
+    `docs/EXPLOITATION.md` (rien a faire sur la VM actuelle, deja en place).
+  - **Pour SL4b** : le profil du Lecteur n'est ecrit que par `preparer_lancement`,
+    donc bloque tant que la confiance de Sophia manque.
 - **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
   (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le
@@ -376,10 +405,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
-- **Banc instable** : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire[auto]`
-  rouge 1 fois sur 3 (assert sur la ligne de journal). Cause probable (testeur SL2b,
-  non verifiee) : il compare deux lignes sans exclure `t`, rouge si les deux appels
-  chevauchent un changement de seconde. Correctif probable : exclure `t`. Hors SL2.
+- **Banc instable** (mis a jour le 2026-11-10) : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`,
+  parametres `[dontAsk]` et `[auto]`, assertion en fin de fonction (vers la ligne 2810).
+  Cause constatee : il compare une ligne de journal dont le champ `t` (horodatage a la
+  seconde) differe d'une seconde (15:33:45 vs 15:33:44) quand le passage chevauche un
+  changement de seconde. Anterieur a SL4a2 (fichier non touche par le lot) ; vu deux fois
+  pendant la session SL4a2, sous charge ; deja rouge 1 fois sur 3 sur `[auto]` (testeur SL2b).
+  A corriger par le testeur : temps fige ou comparaison hors `t`.
 
 ## Bloque
 
