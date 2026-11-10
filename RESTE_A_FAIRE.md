@@ -176,8 +176,11 @@
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
     automatisation) : la VM porte main@58ba3f7 (SL4a1) depuis le 2026-11-10 (roue
     sha256 a9bfb66a...3acda, `--reinstall --no-deps`, managed-settings identiques,
-    §3.1). **Reste ouvert : premier lancement reel du code SL4a1** (moteur non demarre ;
-    `preparer_lancement` a six chemins verifie sans refus).
+    §3.1). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
+    capture de la personne, commande de `docs/EXPLOITATION.md` §2.5 a six arguments) :
+    le moteur demarre en session interactive (2.1.321, Opus 5.5, Claude Pro, `@sophia`,
+    `/srv/sophia/run`, mode « don't ask on »), aucun refus du lanceur ; reste non
+    mesure : ce que fait le code SL4a1 en session (outils, journal).
     Gestes root de SL4a1 **FAITS le 2026-11-10** (`/srv/sophia/lecteur`, `magasin`,
     `sorties` en sophia:sophia 0700 ; migration D14 : `run/boite_entree` etait vide,
     retiree par `rmdir`) ; la commande de lancement prend six arguments
@@ -185,7 +188,7 @@
   - etat de `/srv/sophia/run` (constate le 2026-11-10 apres migration D14) : `.claude`
     et `.sophia-verrou` seuls ; journal 0 ligne (aucun outil appele) ;
   - etat de `/srv/sophia/lecteur` (constate le 2026-11-10 apres la verification sans
-    moteur) : `boite_entree/` (0700), `.claude/` et `.sophia-verrou` (sophia, 0600),
+    moteur ; lancement reel fait le 2026-11-10 ensuite, voir « Lancement sur la VM », EXPLOITATION §2.5) : `boite_entree/` (0700), `.claude/` et `.sophia-verrou` (sophia, 0600),
     crees par le lanceur ;
   - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
     `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
@@ -208,7 +211,14 @@
     trois avertissements « Deny rule Tmux / REPL / WebBrowser matches no tool » :
     la liste `deny` rendue (`rendu_claude_code.py`) nomme trois outils que 2.1.319
     ne connait pas (sans effet nuisible, mais bruit, noms peut-etre faux ; a verifier
-    contre le moteur, a rattacher a M11 / reglages) ;
+    contre le moteur, a rattacher a M11 / reglages) .
+    **Constate au lancement du 2026-11-10 (2.1.321)** : l'avertissement affiche est
+    « Deny rule StructuredOutput matches no tool · check for typos » plus « 1 more
+    notice hidden » (non lu) ; les avertissements Tmux / REPL / WebBrowser n'apparaissent
+    pas sur la capture (peut-etre masques : ne pas conclure qu'ils ont disparu).
+    **A faire** : retrouver d'ou vient la regle deny `StructuredOutput` (liste rendue par
+    `rendu_claude_code.py`, managed-settings de la VM, ou autre source) et decider si
+    elle doit rester ; lire la notice cachee ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
@@ -309,7 +319,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
 - **Mise a jour automatique du moteur** (a decider) : le moteur est installe sous
   le compte `sophia`, le lanceur ne la maitrise pas ; les cles lues dans 2.1.319
-  sont a revoir a chaque version. **Constate le 2026-11-10** : le moteur s'est mis a
+  sont a revoir a chaque version. **Reste ouvert (2026-11-10)** : les constats « lus »
+  ou « mesures » dans 2.1.319 (emplacement des cles managed, `disableSideloadFlags`,
+  crochets en `-p`, `onFailure`, etc.) ne sont **pas revalides sur 2.1.321** ; et
+  decider de figer ou non la version du moteur sur la VM. **Constate le 2026-11-10** : le moteur s'est mis a
   jour seul, 2.1.319 -> 2.1.321 (« Update installed »), pendant la mesure (c), donc
   sous le lanceur : la mise a jour est active et les cles lues dans 2.1.319 ne sont
   plus garanties.
