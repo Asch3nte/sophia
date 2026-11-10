@@ -58,7 +58,6 @@ from sophia.journal import (
     empreinte,
     lire_attributs_fd,
 )
-from sophia.lanceur import BOITE_ENTREE
 from sophia.politique import (
     Appelant,
     ClasseAction,
@@ -73,6 +72,7 @@ from sophia.politique import (
     decider,
     refus,
 )
+from sophia.repertoires import BOITE_ENTREE
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict
 from sophia.validation import CanalAbsent, valider
 

@@ -19,7 +19,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from sophia.depot import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
+from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import (
     REFERENCE,
     TEXTE_MAX,
@@ -105,7 +105,7 @@ def ranger(repertoire: Path, textes: Mapping[str, str]) -> None:
     textes (la regle de `TexteBorne` : non vides, sans controle ni separateur de
     ligne, au plus `TEXTE_MAX` caracteres ; UTF-8, `TAILLE_MAX_TEXTE` octets), puis le repertoire,
     ouvert sans suivre de lien au dernier composant et exige au compte, ferme aux
-    tiers (`depot.exiger_repertoire_prive`). Chaque fichier est synchronise, puis le
+    tiers (`repertoires.exiger_repertoire_prive`). Chaque fichier est synchronise, puis le
     repertoire. Un echec en cours de route retire au mieux ce que cet appel a cree,
     puis remonte, portant l'attribut `non_retires` : le tuple des references que le
     retrait n'a pas pu enlever (vide si tout l'a ete). Un arret brutal laisse aussi

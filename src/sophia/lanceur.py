@@ -37,11 +37,11 @@ from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_utilisateur,
 )
+from sophia.repertoires import ACCES_TIERS, BOITE_ENTREE, ECRITURE_TIERCE
 
 MARQUEURS_PROPRES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".git", ".mcp.json")
 MARQUEURS_ANCETRES = (*MARQUEURS_PROPRES, ".claude")
 REPERTOIRE_PROFIL = ".claude"
-BOITE_ENTREE = "boite_entree"
 SETTINGS_UTILISATEUR = "settings.json"
 ETAT_UTILISATEUR = ".claude.json"
 # Present, meme vide, il peut etre retenu a la place de .claude.json : vide avec un
@@ -66,8 +66,6 @@ CONTENU_EXECUTION = frozenset(
         PROFIL_ANCIEN,
     }
 )
-ECRITURE_TIERCE = 0o022
-ACCES_TIERS = 0o077
 # Large pour un etat de compte dedie, sans permettre d'epuiser la memoire.
 TAILLE_MAX_LUE = 16 * 2**20
 MOTEUR = "claude"
