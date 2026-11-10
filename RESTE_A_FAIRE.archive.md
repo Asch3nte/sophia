@@ -70,3 +70,11 @@
         lancement non refuse. La deduction de M2 ne tient donc pas sous les reglages du
         lanceur : sans objet sous le lanceur. Reste vrai qu'une session hors lanceur,
         synchro active, recreerait le repertoire (et le lancement suivant serait refuse).~~ ✅ **fait** (2026-11-10) — PR #9, fusionnee dans `main` (merge 58ba3f7 ; commits 1c8b305, 72ccfb3, b490c2a)
+
+### V0-2 / V0-2b2b — archive le 2026-11-10
+
+- ~~SL4a2 Confiance du dossier (§3.8 c), session interactive seule : FAIT SUR~~ ✅ **fait** (2026-11-10) — PR #10, merge 5841117. Livre : `verifier_confiance_dossier` appelee par `preparer_lancement` en 2 passes (apres `_verifier_chemins`, puis sous verrou apres `verifier_version_moteur`) ; heritage des ancetres (D13) ; refus « installation incomplete » renvoyant aux gestes root §3 (D15) ; geste (a) = `claude` a la main (D11).
+
+### A faire / Confiance du dossier (§3.8 c ; SL4a2) — archive le 2026-11-10
+
+- ~~Confiance du dossier (chantier §3.8 c ; SL4a2) : le lanceur lit en lecture seule `.claude.json` du config dir (`verifier_confiance_dossier`, `preparer_lancement`, 2 passes, D2 : interactif seul) ; accepte la confiance du repertoire ou d'un ancetre (D13) ; refuse « installation incomplete » (D15) ou nomme le geste (a) (D11)~~ ✅ **fait** (2026-11-10) — PR #10, merge 5841117. Les restes ouverts du lot restent dans le fichier actif.

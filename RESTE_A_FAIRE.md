@@ -3,10 +3,17 @@
 > Mis a jour le 2026-11-10
 >
 > Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c, SL3 et SL4a1 fusionnes (PR #4 a
-> PR #9, dernier merge 58ba3f7). SL4a2 (confiance du dossier) fait sur la branche
-> `v0-2b2b-sl4a2`, NON commite et NON fusionne. Restent SL4b, SL5 et V0-2c.
+> PR #9, 58ba3f7) et SL4a2 (confiance du dossier, PR #10, dernier merge 5841117).
+> **SL4b1a (prealables du lancement) fait sur la branche `v0-2b2b-sl4b`, NON commite,
+> NON fusionne.** Restent SL4b1b, SL4b2, SL5 et V0-2c. Mesures VM avant SL4b et
+> decisions D7, D7bis, D16 a D20 + quarantaine faites le 2026-11-10 ; geste root D20
+> (managed-settings.json) fait le 2026-11-10. Prochaine etape : commit/PR de SL4b1a,
+> puis SL4b1b.
+> La VM porte encore main@58ba3f7 (SL4a1) : mise a jour vers 5841117 a faire, puis
+> gestes apres fusion de SL4b1a (voir « Gestes root du deploiement »).
 > Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
-> Moteur de la VM : 2.1.321 (mis a jour seul le 2026-11-10, depuis 2.1.319).
+> Moteur de la VM : 2.1.321 d'apres l'en-tete du 2026-11-10 (mis a jour seul depuis
+> 2.1.319), 2.1.322 d'apres la mesure du meme jour : **a verifier**.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -21,10 +28,10 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7) ; restent SL4a2, SL4b, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a fait sur la branche, non commite, non fusionne ; restent SL4b1b, SL4b2, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
-    conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b, SL5. claude-security
+    conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
     reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
@@ -71,7 +78,7 @@
           neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
         (fusionnee, PR #6). Le rendu SL2a le donne deja au Lecteur
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
-        reste a mesurer avant SL4b. **Reste pour SL4** : preuve de crochet (SL4b).
+        a ete mesure le 2026-11-10 (S1, accepte par le moteur). **Reste pour SL4** : preuve de crochet (SL4b1b).
         L'absence de `structured_output` = echec est fait en SL3 (livre, PR #8,
         f53ac33).
     - **Restes de SL4a1 (livre, PR #9, 58ba3f7), hors frontiere** : consignes dans
@@ -79,53 +86,100 @@
       sans nom existant, overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin
       d'`executer` (fermable par `fchdir`) ; ACL non lues ; parent du config dir sans
       garde ; `OSError` brute d'`ecrire_profil`/`prendre_verrou`.
-    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : FAIT SUR
-      LA BRANCHE `v0-2b2b-sl4a2`, non commite, non fusionne (rien a archiver).
-      Livre : `verifier_confiance_dossier` appelee par `preparer_lancement` en 2
-      passes (apres `_verifier_chemins`, puis sous verrou apres
-      `verifier_version_moteur`) ; heritage des ancetres (D13) ; refus
-      « installation incomplete » renvoyant aux gestes root §3 (D15) ; geste (a) =
-      `claude` a la main (D11). Restes : voir « Confiance du dossier » dans « A faire ».
-    - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
-      sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
-      duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
-      D7) ; **interdire un journal qui capture les variables locales** ; attraper
-      `EnveloppeRejetee` et `SortieRejetee` **nommement** (ni l'une ni l'autre n'est
-      une `ValueError`) ; **preuve de crochet** (sortie acceptee seulement si le journal porte, pour
-      le `session_id`, les `permis` `PreToolUse` Read et StructuredOutput ; neutralise
-      (e)) ; (d) ; option de restriction du Lecteur au document. **Mesures VM avant** :
-      mesure demandee par l'expert : `-p --agent lecteur --json-schema` avec `tools: Read`
-      puis `Read, StructuredOutput` ; (e) reglage invalide en `-p` ; **sessions simultanees sur un meme config dir**
-      (nouvelle, ajout de l'expert : conditionne D7) ; duree reelle `-p` sur
-      txt/pdf/png ; `O_TMPFILE` sur `/srv/sophia/lecteur` (la boite y vit depuis SL4a1).
-      **Prealables de code issus de SL4a1** : `ecrire_profil_lecteur` est un prealable
-      obligatoire du lancement du Lecteur (`.claude` absent de rl n'est jamais refuse
-      par le lanceur) ; le journal unique est ecrit par deux sessions (chainage `prec`,
-      C3 suppose) ; config dir partage ; ouvrir le magasin par fd, pas par chemin.
-      **Restes de SL3 (livre) rattaches ici** :
-      - invisibles hors D10, toujours admis : `Zs` varies, U+2800, U+303F,
-        U+13441-13442, U+16FE4, U+1D159 (consignes dans `docs/EXPLOITATION.md`) ;
-      - rejets de sortie entiere restants : cle IBAN fausse, communication fausse,
-        date impossible, fin < debut (le modele ne sait pas calculer mod 97) ;
-      - devise presente hors enum {EUR, USD, GBP, CHF} sans representation juste
-        (consigne au prompt : `autre` + bloc null) : a mesurer a la VM avant SL4b ;
-      - cote moteur, non reproductible ici : drapeau ECMA `v` et motif `[+-]` de
-        HORODATAGE (erreur de syntaxe sous `v`), `maxLength` compte en UTF-16 (schema
-        plus strict sur les astraux), mots-cles non admis par la sortie structuree ;
-      - **mesure VM avant SL4b** : `-p --agent lecteur --json-schema <schema derive>`,
-        a observer (contrat 7.2) : schema accepte ou refuse par le moteur,
-        `structured_output` present, sortie hors schema (retry, `is_error`, `subtype`),
-        `type` de l'enveloppe, taille de l'enveloppe (`ENVELOPPE_MAX` 1 Mio, parametre).
-      - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
-        l'entree `PostToolUse` d'un `Read` porte l'image ou le PDF entier en base64 ;
-        au-dela de ~750 Kio de document (depot accepte 10 Mio), `TAILLE_MAX_ENTREE`
-        est depassee et la ligne de journal manque, sans signal. A mesurer avec un gros
-        fichier, puis decider.
-      - **(e) mesure avant le branchement** : reglages invalides en `-p` « silently
-        ignored » (lu dans `claude --help` 2.1.319, non mesure) — un
-        `.claude/settings.json` rejete ferait disparaitre `deny` et crochets sans
-        erreur. Aussi : sortie hors schema en `-p` (retry, `is_error`, `subtype`) non
-        mesuree.
+    - **SL4b1a Prealables du lancement** — FAIT SUR LA BRANCHE `v0-2b2b-sl4b`, **NON
+      COMMITE, NON FUSIONNE** (porte pre-commit verte : 4494 reussis ; passes adverses 1 et
+      2 faites, cloture sans passe 3 sur decision de la personne le 2026-11-10 ; a
+      archiver une fois commite, valide et fusionne). Livre dans l'arbre de travail :
+      `DISABLE_AUTOUPDATER=1` dans `lanceur.ENVIRONNEMENT_IMPOSE` (D19) et dans la commande
+      du geste §3.8 (a) rendue par le refus de confiance ; version **exacte**
+      `VERSION_MOTEUR_ATTENDUE = (2, 1, 322)` (`VERSION_MOTEUR_MIN` supprimee) ; moteur
+      resolu par `realpath` une fois, meme chemin pour `--version` et l'exec
+      (`construire_commande`) ; `rendre_settings_managed()` rend octet pour octet le fichier
+      installe (sha256 6365e908…, 1258 o, donnee `tests/donnees/managed-settings.installe.json`),
+      `permissions.deny` derive (`_refus_communs` : 49 regles) ; borne d'entree du crochet
+      par evenement (`borne_entree` : 1 Mio, 8 Mio pour PostToolUse/PostToolUseFailure) ;
+      `document.TAILLE_MAX_PDF` (4 Mio), **non branchee** (SL4b2) ; commentaire de
+      `depot.py` mis a jour (mesure VM) ; `docs/EXPLOITATION.md` §3.2 (rendu dans un
+      temporaire, `.new` puis `mv -f`, `python3 -I`), §3.8 (a), mise a jour du moteur.
+      Restes a **ne pas** croire faits : la procedure §3.2 n'a **pas ete jouee sur la VM** ;
+      « le moteur ne lit que `managed-settings.json` » est **non verifie** ; l'effet sur le
+      moteur de `argv[0]` = fichier versionne (realpath) est **non mesure** (lu dans le
+      binaire 2.1.322 : source Bun, repli seulement).
+    - **SL4b1b Lancement `-p` du Lecteur** — A FAIRE, apres commit/PR de SL4b1a (decide le
+      2026-11-10 : D7, D7bis, D16 a D20, voir « Decisions de la personne » ; mesures faites,
+      registre de mesures
+      `/home/aschnt/projets/registres/sophia-mesures-vm.md`, « Mesures avant SL4b » et
+      « Mesures complementaires SL4b et geste D20 ») ; claude-security **reporte de SL4b1a
+      a SL4b1b** :
+      - **ajoute par decision de la personne (2026-11-10)** : (1) le lanceur compare
+        `/etc/claude-code/managed-settings.json` **installe** au rendu de
+        `rendre_settings_managed()` et **refuse** s'il differe (miroir de F1 de la passe
+        adverse 1, changement de comportement) ; (2) `DISABLE_AUTOUPDATER` **dans
+        managed-settings** (miroir de F2 : a mesurer, change les octets D20, **nouveau
+        geste root** et nouvelle empreinte) ; en outre le Lecteur `-p` doit **reverifier la
+        version a chaque lancement**, sur le meme chemin resolu que l'exec ;
+      - sous-processus a **arguments fixes** (`-p --agent lecteur --output-format json
+        --no-session-persistence --json-schema <schema derive> --model <id fige> --max-turns N`) ;
+        env en **liste blanche** (`ENVIRONNEMENT_IMPOSE` porte deja `DISABLE_AUTOUPDATER=1`,
+        SL4b1a ; `DISABLE_UPDATES` plus forte, refuse aussi `claude update`) ;
+      - `--model` = id fige `claude-haiku-5-5` (D16, provisoire jusqu'a F1 ; le defaut du
+        compte est Opus, ~40x plus cher) ; `--max-turns` borne (D18 b ; nominal 3 tours,
+        marge 4 a 6 ; option absente de `--help`, non documentee : a reverifier a chaque
+        version) ; **timeout 60 s** mur + arret du groupe de processus ; **stdout borne** ;
+      - **preuve de crochet** (D20) : pour le `session_id` de l'enveloppe et
+        `agent_type` lecteur, `PreToolUse` Read permis sur le document attendu ET
+        `PreToolUse` StructuredOutput permis ; `PostToolUse` ecarte ; sortie refusee sinon
+        (un settings projet invalide fait perdre crochets et `deny` propres au projet sans
+        erreur : mesure S3, confirmee apres le geste D20) ;
+      - **profil du Lecteur** rendu, compare au fichier present et reecrit s'il differe,
+        **sous le verrou rl** (D7bis i) ; `ecrire_profil_lecteur` est un prealable
+        obligatoire du lancement (`.claude` absent de rl n'est jamais refuse par le
+        lanceur) ; (`rendre_settings_managed()` aligne et borne du crochet par evenement :
+        livres en SL4b1a, non fusionnes) ;
+      - attraper `EnveloppeRejetee` et `SortieRejetee` **nommement** (ni l'une ni l'autre
+        n'est une `ValueError`) ; **ne jamais journaliser l'enveloppe** (`permission_denials`
+        porte la sortie en clair) et **interdire un journal qui capture les variables
+        locales** ; `ranger_sortie` + ecriture ; **publication** : la forme de `depot.py` (`O_TMPFILE` puis `os.link` par `/proc/self/fd/N` avec `dst_dir_fd` et `follow_symlinks=True`) est **mesuree et fonctionne sur la VM** (2026-11-10) ; reprendre cette forme, pas de ctypes/`linkat` ; ouvrir le magasin par fd, pas par chemin ;
+      - **Pour SL4b1b, issu de SL4a2** : le profil du Lecteur n'est ecrit que par
+        `preparer_lancement`, donc bloque tant que la confiance de Sophia manque ;
+      - **restes de SL3 rattaches ici** : invisibles hors D10, toujours admis (`Zs`
+        varies, U+2800, U+303F, U+13441-13442, U+16FE4, U+1D159 ; consignes dans
+        `docs/EXPLOITATION.md`) ; rejets de sortie entiere restants (cle IBAN fausse,
+        communication fausse, date impossible, fin < debut : le modele ne sait pas calculer
+        mod 97) ; devise hors enum {EUR, USD, GBP, CHF} : mesuree le 2026-11-10 (S7, JPY,
+        un seul echantillon haiku : `autre` + bloc null, conforme) ; cote moteur, non
+        reproductible ici : drapeau ECMA `v` et motif `[+-]` de HORODATAGE, `maxLength`
+        compte en UTF-16, mots-cles non admis par la sortie structuree (le schema derive
+        est accepte par le moteur : S1) ;
+      - **restes non mesures** (a ne pas perdre) : gros `PreToolUse` (seul `PostToolUse` a
+        ete mesure) ; effet d'une vraie mise a jour interactive sous `DISABLE_AUTOUPDATER`
+        (aucune mise a jour disponible pendant la mesure) ; MCP integre `claude-artifacts`
+        (api.anthropic.com), tente a chaque session interactive (404), probablement hors
+        `disableClaudeAiConnectors` ; sessions simultanees avec une session interactive ou un
+        renouvellement de jeton en cours (10/10 en `-p` seul, S4) ; effet de `--max-turns`
+        a reverifier a chaque version du moteur ; un settings invalide n'est journalise
+        qu'en debug.
+    - **SL4b2 Declenchement au depot, reprise, quarantaine** — A FAIRE, apres SL4b1b
+      (claude-security reserve a SL4b) :
+      - **declenchement D7 A** : appel synchrone dans `sophia-deposer`, vide toute la
+        boite sous le verrou rl (bloquant borne, attente bornee du verrou), un document a la
+        fois, ordre de vidage defini ; **commande soeur de reprise** ; « en attente » = nom
+        sans sortie pour son sha256 ; pas de relance automatique (service systemd = C, apres
+        M6) ; consequence : un lancement de Sophia est refuse pendant une lecture (verrou rl
+        tenu pendant tout le `-p`) ; le journal unique est ecrit par deux sessions (chainage
+        `prec`, C3 suppose), config dir partage ;
+      - **quarantaine** (decidee) : 3 essais par empreinte, compteur par empreinte, redepot =
+        compteur a zero ; fiche des raisons = **nos codes seulement** (classe d'erreur,
+        verification refusee, date, nombre d'essais), jamais de texte issu du document ni
+        du modele ; **dossier dedie hors rl** (geste root a prevoir : a ecrire dans
+        `docs/EXPLOITATION.md` §3) ;
+      - **arret du vidage sur echec systemique** (preuve de crochet absente, quota, auth,
+        moteur, version) : ne compte pas, n'incrimine pas le document ;
+      - **restriction du Lecteur au seul document traite** (incluse, decision) : un document
+        injecte peut aujourd'hui faire lire un autre document de la boite ;
+      - **borne PDF au depot ~4 Mio** (D17 c) ;
+      - `depot.py` et `document.py` en `zones_de_risque` (a valider par la personne, voir
+        « A faire ») ; retention de la boite : voir « A faire ».
     - **SL5 Lecture des sorties par Sophia** : decision D6 puis garde ; banc FIFO de
       `lire` (CR6, testeur seul). Mesures avant : M7 interactif, M4. Contrainte : `Read`
       => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
@@ -148,13 +202,22 @@
       honnetement), **D13** (confiance heritee d'un ancetre acceptee comme le
       moteur 2.1.321, booleen strict ; [Lu], non mesure) et **D15** (le refus
       renvoie aux gestes root §3 au lieu de calculer des commandes) **prises le
-      2026-11-10**, portees par SL4a2 (fait sur la branche, non fusionne). A prendre : **D6** lecture des sorties par
-      Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
-      mesure des sessions simultanees).
+      2026-11-10**, portees par SL4a2 (fusionnee, PR #10, 5841117). **Prises le 2026-11-10** (recommandations de l'expert
+      retenues ; registre `sophia-v0-2b2b.md`, « SL4b — decisions de la personne ») :
+      **D7** declenchement A (synchrone dans `sophia-deposer`, sous rl, un document a la
+      fois, commande de reprise ; C systemique apres M6), **D7bis** (profil du Lecteur
+      rendu/compare/reecrit sous verrou), **D16** (modele haiku, id fige), **D17**
+      (borne d'entree du crochet par evenement + borne PDF 4 Mio au depot), **D18**
+      (timeout 60 s + `--max-turns`, sans reessai automatique), **D19** (`DISABLE_AUTOUPDATER`
+      + version exacte), **D20** (preuve de crochet + managed-settings : geste fait) —
+      portees par SL4b1b (D7bis, D16 a D20) et SL4b2 (D7, D17 c) ; **quarantaine** : 3 essais,
+      fiche de codes, arret sur echec systemique, prise ; restriction du Lecteur au seul
+      document incluse, portee par SL4b2. A prendre : **D6** lecture des sorties par
+      Sophia (avant SL5 ; non tranche).
     - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
       vrais exports (IBAN coupe par saut de ligne, communication sans `+++`, CSV/CODA),
-      apres SL4b ; fin `23:59:59` et fin exclusive iCalendar d'une journee entiere, a
-      mesurer apres SL4b ; grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans
+      apres SL4b2 ; fin `23:59:59` et fin exclusive iCalendar d'une journee entiere, a
+      mesurer apres SL4b2 ; grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans
       source, a confirmer quand `comptes` aura une source ; raffinement « IBAN inconnu
       pour emetteur connu » (lien emetteur->IBAN absent du domaine) ; plugins integres
       du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
@@ -186,7 +249,7 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM porte main@58ba3f7 (SL4a1) depuis le 2026-11-10 (roue
+    automatisation) : la VM porte main@58ba3f7 (SL4a1) depuis le 2026-11-10, mise a jour vers 5841117 (SL4a2) A FAIRE (roue
     sha256 a9bfb66a...3acda, `--reinstall --no-deps`, managed-settings identiques,
     §3.1). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
     capture de la personne, commande de `docs/EXPLOITATION.md` §2.5 a six arguments) :
@@ -228,9 +291,11 @@
     « Deny rule StructuredOutput matches no tool · check for typos » plus « 1 more
     notice hidden » (non lu) ; les avertissements Tmux / REPL / WebBrowser n'apparaissent
     pas sur la capture (peut-etre masques : ne pas conclure qu'ils ont disparu).
-    **A faire** : retrouver d'ou vient la regle deny `StructuredOutput` (liste rendue par
-    `rendu_claude_code.py`, managed-settings de la VM, ou autre source) et decider si
-    elle doit rester ; lire la notice cachee ;
+    **Source trouvee (mesures du 2026-11-10)** : la regle deny `StructuredOutput` vient du
+    profil **sophia** (pas du Lecteur, ni de managed-settings) ; elle ne correspond a aucun outil
+    pour Sophia. Les regles Tmux / REPL / WebBrowser ne correspondent a aucun outil en 2.1.322
+    (desormais aussi dans `managed-settings.json`, geste D20) : bruit sans effet nuisible.
+    **Reste** : decider si ces regles restent dans le rendu ; lire la notice cachee ;
   - second compte Anthropic, si la personne le veut : `/login` interactif dans
     un config dir dedie (le `/login` est fait pour `/srv/sophia/config`,
     constate le 2026-11-09 : `.credentials.json` 0600 du 2026-11-08, avec
@@ -264,7 +329,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2, SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -274,6 +339,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   le 2026-11-09 (decision de la personne ; le 2 ecarte) ; restent : retrait de FUSE
   au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
   (a) fait le 2026-11-09, (c) chantier de code).
+  **A faire sur la VM apres fusion de SL4b1a** (personne) : (1) mettre le paquet a jour
+  (la VM porte encore main@58ba3f7) ; (2) **reinstaller managed-settings par la nouvelle
+  procedure §3.2** (rendu dans un temporaire, `.new`, `mv -f`), **non jouee sur la VM** :
+  le rendu doit redonner sha256 6365e908… (1258 o) ; (3) **verifier que la VM porte bien
+  le moteur 2.1.322** (l'en-tete du suivi dit 2.1.321, la mesure 2.1.322), sinon tout
+  lancement est refuse (`VERSION_MOTEUR_ATTENDUE`).
   Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
 - **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
   sous `/opt/sophia/python` (Debian 13 fournit 3.13.5, confirme ; 3.14.10 pose par uv le 2026-11-09) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
@@ -281,15 +352,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   (`test_sous_ajout_seul_reel_le_fichier_ne_se_remplace_ni_ne_se_tronque`) saute
   sans root, a executer sur la VM.
 - **Restriction du Lecteur au seul document traite** (V0-2b1, cadrage §4) :
-  demande un etat Agent->Read que le crochet ne porte pas aujourd'hui.
+  demande un etat Agent->Read que le crochet ne porte pas aujourd'hui. Decidee le
+  2026-11-10 : incluse dans SL4b2.
 - **Retention de la boite d'entree** : aucune, rien ne la vide
   (`docs/EXPLOITATION.md` §4 y renvoie). Politique a decider.
 - **Parametre `pages` de `Read` pour les PDF > 10 pages** : refuses aujourd'hui
   (decision de la personne, 2026-11-09) ; ouverture a decider.
-- **Mesures VM du depot** (V0-2b1, `docs/EXPLOITATION.md` §5, ligne « depot »,
-  a ajouter aux M7-M11) : `O_TMPFILE` sur le FS de `/srv/sophia/run` (sinon
-  `sophia-deposer` refuse, `EOPNOTSUPP`) ; duree du hachage de 10 Mio sous
-  l'echeance de 2 s du crochet (~8 ms en memoire sur le poste seulement).
 - **A valider par la personne (V0-2b1)** : ajouter `src/sophia/depot.py` et
   `src/sophia/document.py` aux `zones_de_risque` du manifeste (signal
   entree-tierce ; C1 de la passe 1 trouve hors zone). Non fait.
@@ -309,12 +377,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
-- **Confiance du dossier (chantier §3.8 c ; SL4a2)** : FAIT SUR LA BRANCHE
-  `v0-2b2b-sl4a2`, non commite, non fusionne. Le lanceur lit en lecture seule
-  `.claude.json` du config dir (`verifier_confiance_dossier`, `preparer_lancement`,
-  2 passes, D2 : interactif seul) ; accepte la confiance du repertoire ou d'un
-  ancetre (D13) ; refuse « installation incomplete » (D15) ou nomme le geste (a)
-  (D11). Restes ouverts du lot :
+- **Confiance du dossier : restes apres SL4a2** (livre, PR #10, 5841117 ; le lot
+  lui-meme est archive). Restes ouverts :
   - **Simplifier le geste (a) en 1 clic sur l'app** : a faire apres l'app (D11).
   - **HA8, C3 preexistant, hors SL4a2** : `_exiger_vrai_repertoire` et `_present`
     comptent EACCES comme present ; un parent de run/config non traversable donne
@@ -330,8 +394,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   - **Au deploiement d'une autre installation** : `sudo install -d -o sophia -g
     sophia -m 0700 /srv/sophia/run /srv/sophia/config` est dans l'en-tete §3 de
     `docs/EXPLOITATION.md` (rien a faire sur la VM actuelle, deja en place).
-  - **Pour SL4b** : le profil du Lecteur n'est ecrit que par `preparer_lancement`,
-    donc bloque tant que la confiance de Sophia manque.
+  - **Pour SL4b1b** : voir l'entree SL4b1b (profil du Lecteur ecrit par `preparer_lancement`,
+    donc bloque tant que la confiance de Sophia manque).
 - **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
   (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le
@@ -351,7 +415,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   sont a revoir a chaque version. **Reste ouvert (2026-11-10)** : les constats « lus »
   ou « mesures » dans 2.1.319 (emplacement des cles managed, `disableSideloadFlags`,
   crochets en `-p`, `onFailure`, etc.) ne sont **pas revalides sur 2.1.321** ; et
-  decider de figer ou non la version du moteur sur la VM. **Constate le 2026-11-10** : le moteur s'est mis a
+  decider de figer ou non la version du moteur sur la VM (**D19 prise le 2026-11-10** :
+  `DISABLE_AUTOUPDATER=1` + version exacte attendue, portee par SL4b1a (non fusionne) ; moteur 2.1.322
+  a la mesure du 2026-11-10). **Constate le 2026-11-10** : le moteur s'est mis a
   jour seul, 2.1.319 -> 2.1.321 (« Update installed »), pendant la mesure (c), donc
   sous le lanceur : la mise a jour est active et les cles lues dans 2.1.319 ne sont
   plus garanties.
@@ -405,6 +471,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
+- **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
+  que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
+  §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
 - **Banc instable** (mis a jour le 2026-11-10) : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`,
   parametres `[dontAsk]` et `[auto]`, assertion en fin de fonction (vers la ligne 2810).
   Cause constatee : il compare une ligne de journal dont le champ `t` (horodatage a la
