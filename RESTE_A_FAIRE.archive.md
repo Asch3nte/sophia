@@ -38,3 +38,7 @@
 ### En cours > V0-2b2b > SL2 — archive le 2026-11-09
 
 - ~~**SL2c `--principal` absent : ligne `erreur_interne`** (decision personne 2026-11-09 : « ligne erreur_interne oui »). Passe adverse 1/3, classe max C5 (K2, doc), cout K2 accepte (« garder + consigne »), consigne dans `docs/EXPLOITATION.md` §2.2 et §2.4.~~ ✅ **fait** (2026-11-09) — PR #7, merge 708c2d8
+
+### En cours / V0-2 / V0-2b2b — archive le 2026-11-10
+
+- ~~**SL3 Contrat de sortie `-p`** : `src/sophia/sortie_claude_code.py` (schema `--json-schema` derive de `SCHEMA_LECTEUR` ; lecteur d'enveloppe `lire_enveloppe` : `subtype` success + `is_error` false + `structured_output` objet, `result` jamais lu) ; liste `INVISIBLES` etendue (D10) dans `sortie_lecteur` ; prompt du Lecteur (CR4) corrige (pays IBAN, null seulement si admis, une seule ligne) ; module ajoute a la zone de risque du manifeste. Les restes ouverts (invisibles hors D10, rejets de sortie entiere, devise hors enum, cote moteur ECMA, survivants de mutation, mesure VM avant SL4b) ne sont pas archives : ils restent dans le fichier actif, rattaches a SL4b et a « Hors 2b2b »~~ ✅ **fait** (2026-11-10) — PR #8, merge f53ac33

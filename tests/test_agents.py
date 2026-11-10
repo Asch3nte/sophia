@@ -506,8 +506,13 @@ def test_le_lecteur_reel_sous_un_principal_sans_action_exterieure_est_accepte():
 
 CODE_MAIN = """
 import sys
+from pathlib import Path
 from sophia.lanceur import main
-sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4]]))
+# SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
+_r = Path(sys.argv[2]).parent
+sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
+               "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
+               "--sorties", str(_r / "sorties")]))
 """
 DELAI_PROMPT = 10.0
 

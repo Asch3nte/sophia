@@ -9,6 +9,7 @@ ne visent que des programmes ecrits par le banc, sous un PATH sans entree reelle
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -33,6 +34,8 @@ from sophia import lanceur
 from sophia.agents import AGENT_PRINCIPAL, DefinitionInvalide, RegleDeDeuxViolee
 from sophia.journal import verifier_chaine
 from sophia.lanceur import (
+    CONTENU_EXECUTION_LECTEUR,
+    CONTENU_EXECUTION_SOPHIA,
     FS_APPEND_FL,
     FS_IOC_GETFLAGS,
     VERSION_MOTEUR_MIN,
@@ -144,6 +147,11 @@ class Monde:
         self.execution = self.srv / "run"
         self.config = self.srv / "config"
         self.journal = self.srv / "journal"
+        # SL4a1 (D11-D13) : l'execution du Lecteur, le magasin et les sorties, hors
+        # des deux cwd. Absents : le lanceur les cree.
+        self.lecteur = self.srv / "lecteur"
+        self.magasin = self.srv / "magasin"
+        self.sorties = self.srv / "sorties"
         self.verrous: list[tuple[int, os.stat_result]] = []
         for d in (self.home, self.depot, self.srv):
             d.mkdir(parents=True)
@@ -159,7 +167,14 @@ class Monde:
         self.base = {**BASE, "PATH": str(self.outils)}
 
     def preparer(self, **kw):
-        args = {"depot": self.depot, "home": self.home, "base": self.base}
+        args = {
+            "depot": self.depot,
+            "home": self.home,
+            "base": self.base,
+            "repertoire_lecteur": self.lecteur,
+            "magasin": self.magasin,
+            "sorties": self.sorties,
+        }
         args.update(kw)
         lancement = preparer_lancement(
             args.pop("execution", self.execution),
@@ -173,6 +188,12 @@ class Monde:
     def profil(self):
         """Le profil tel que le lanceur l'ecrit pour ce monde."""
         return rendre_profil(execution=self.execution, journal=self.journal)
+
+    def profil_lecteur(self):
+        """Le profil du Lecteur tel que le lanceur l'ecrit dans son execution."""
+        return rendre_profil(
+            principal="lecteur", execution=self.lecteur, journal=self.journal
+        )
 
     def preparer_puis_liberer(self, **kw):
         """Un lancement complet dont la session est aussitot finie."""
@@ -188,9 +209,12 @@ class Monde:
                 if os.path.samestat(os.fstat(fd), empreinte):
                     os.close(fd)
 
-    def verifier(self, execution=None):
+    def verifier(self, execution=None, contenu=None):
         return verifier_repertoire_execution(
-            execution or self.execution, depot=self.depot, home=self.home
+            execution or self.execution,
+            depot=self.depot,
+            home=self.home,
+            contenu=contenu or CONTENU_EXECUTION_SOPHIA,
         )
 
     def arbre(self, *racines: Path):
@@ -380,7 +404,10 @@ def test_un_depot_et_un_home_passes_par_lien_sont_resolus_aussi(monde):
     lien_depot.symlink_to(monde.depot)
     with pytest.raises(LancementRefuse):
         verifier_repertoire_execution(
-            monde.depot / "run", depot=lien_depot, home=monde.home
+            monde.depot / "run",
+            depot=lien_depot,
+            home=monde.home,
+            contenu=CONTENU_EXECUTION_SOPHIA,
         )
 
 
@@ -399,29 +426,38 @@ def test_un_fichier_a_la_place_du_repertoire_est_refuse(monde):
         monde.verifier()
 
 
-@pytest.mark.parametrize("nom", [".claude", "boite_entree"])
-def test_un_lien_a_la_place_de_ce_que_l_on_genere_est_refuse(monde, nom):
+# SL4a1 (D14) : la boite d'entree n'est plus dans l'execution de Sophia ; ce qu'elle
+# prouvait se reporte sur celle du Lecteur, dont le contenu la prevoit.
+GENERES = [
+    pytest.param(".claude", CONTENU_EXECUTION_SOPHIA, id="sophia-.claude"),
+    pytest.param(".claude", CONTENU_EXECUTION_LECTEUR, id="lecteur-.claude"),
+    pytest.param("boite_entree", CONTENU_EXECUTION_LECTEUR, id="lecteur-boite_entree"),
+]
+
+
+@pytest.mark.parametrize(("nom", "contenu"), GENERES)
+def test_un_lien_a_la_place_de_ce_que_l_on_genere_est_refuse(monde, nom, contenu):
     cible = monde.racine / "ailleurs"
     cible.mkdir()
     monde.execution.mkdir()
     (monde.execution / nom).symlink_to(cible)
-    with pytest.raises(LancementRefuse):
-        monde.verifier()
+    with pytest.raises(LancementRefuse, match="pas un repertoire reel"):
+        monde.verifier(contenu=contenu)
 
 
-@pytest.mark.parametrize("nom", [".claude", "boite_entree"])
-def test_un_lien_casse_a_la_place_de_ce_que_l_on_genere_est_refuse(monde, nom):
+@pytest.mark.parametrize(("nom", "contenu"), GENERES)
+def test_un_lien_casse_a_la_place_de_ce_que_l_on_genere_est_refuse(monde, nom, contenu):
     monde.execution.mkdir()
     (monde.execution / nom).symlink_to(monde.racine / "rien")
-    with pytest.raises((LancementRefuse,)):
-        monde.verifier()
+    with pytest.raises(LancementRefuse, match="pas un repertoire reel"):
+        monde.verifier(contenu=contenu)
 
 
 def test_un_fichier_a_la_place_de_la_boite_d_entree_est_refuse(monde):
     monde.execution.mkdir()
     (monde.execution / "boite_entree").write_text("x")
-    with pytest.raises(LancementRefuse):
-        monde.verifier()
+    with pytest.raises(LancementRefuse, match="pas un repertoire reel"):
+        monde.verifier(contenu=CONTENU_EXECUTION_LECTEUR)
 
 
 def test_la_verification_n_ecrit_rien(monde):
@@ -437,7 +473,11 @@ def test_la_verification_n_ecrit_rien(monde):
 
 def verifier_config(monde, config, settings="{}"):
     return verifier_config_dir(
-        config, execution=monde.execution, depot=monde.depot, settings=settings
+        config,
+        execution=monde.execution,
+        lecteur=monde.lecteur,
+        depot=monde.depot,
+        settings=settings,
     )
 
 
@@ -629,8 +669,10 @@ def test_le_lancement_ecrit_le_profil_complet_et_la_boite_d_entree(monde):
     profil = monde.profil()
     for relatif, contenu in profil.fichiers_execution.items():
         assert (monde.execution / relatif).read_text(encoding="utf-8") == contenu
-    assert (monde.execution / "boite_entree").is_dir()
-    assert list((monde.execution / "boite_entree").iterdir()) == []
+    # SL4a1 (D14) : la boite est chez le Lecteur, jamais dans l'execution de Sophia.
+    assert not (monde.execution / "boite_entree").exists()
+    assert (monde.lecteur / "boite_entree").is_dir()
+    assert list((monde.lecteur / "boite_entree").iterdir()) == []
     assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
     assert lancement.repertoire == monde.execution
     assert lancement.commande == (str(monde.moteur),)
@@ -640,8 +682,11 @@ def test_le_lancement_ecrit_le_profil_complet_et_la_boite_d_entree(monde):
 def test_le_repertoire_d_execution_ne_contient_que_le_profil_et_la_boite(monde):
     monde.preparer()
     contenu = {p.name for p in monde.execution.iterdir()}
-    assert contenu == {".claude", "boite_entree", ".sophia-verrou"}
+    assert contenu == {".claude", ".sophia-verrou"}
     assert (monde.execution / ".sophia-verrou").read_bytes() == b""
+    contenu = {p.name for p in monde.lecteur.iterdir()}
+    assert contenu == {".claude", "boite_entree", ".sophia-verrou"}
+    assert (monde.lecteur / ".sophia-verrou").read_bytes() == b""
     assert not any(
         (monde.execution / m).exists() for m in ("CLAUDE.md", "AGENTS.md", ".git")
     )
@@ -651,7 +696,14 @@ def test_le_lancement_depose_aucun_fichier_hors_execution_et_config(monde):
     avant = monde.arbre(monde.depot, monde.home)
     monde.preparer()
     assert monde.arbre(monde.depot, monde.home) == avant
-    assert {p.name for p in monde.srv.iterdir()} == {"run", "config", "journal"}
+    assert {p.name for p in monde.srv.iterdir()} == {
+        "run",
+        "config",
+        "journal",
+        "lecteur",
+        "magasin",
+        "sorties",
+    }
 
 
 def test_le_config_dir_cree_est_prive(monde):
@@ -714,12 +766,12 @@ def test_le_lanceur_n_ecrit_que_le_profil_sophia_sans_lecteur(monde):
 
 def test_la_boite_d_entree_et_son_contenu_sont_conserves(monde):
     monde.preparer_puis_liberer()
-    piece = monde.execution / "boite_entree" / "facture.pdf"
+    piece = monde.lecteur / "boite_entree" / "facture.pdf"
     piece.write_bytes(b"%PDF")
-    (monde.execution / "boite_entree" / "sous").mkdir()
+    (monde.lecteur / "boite_entree" / "sous").mkdir()
     monde.preparer_puis_liberer()
     assert piece.read_bytes() == b"%PDF"
-    assert (monde.execution / "boite_entree" / "sous").is_dir()
+    assert (monde.lecteur / "boite_entree" / "sous").is_dir()
 
 
 def test_ecrire_profil_cree_les_repertoires_manquants_et_ecrit_en_utf8(monde):
@@ -837,6 +889,9 @@ def arguments(monde, **modif):
         "--repertoire-execution": str(monde.execution),
         "--config-dir": str(monde.config),
         "--journal": str(monde.journal),
+        "--repertoire-lecteur": str(monde.lecteur),
+        "--magasin": str(monde.magasin),
+        "--sorties": str(monde.sorties),
     }
     base.update(modif)
     return [x for paire in base.items() for x in paire]
@@ -857,19 +912,32 @@ def test_main_prepare_puis_cede_a_claude(monde, faux_moteur, depot_et_home_facti
     assert (monde.execution / ".claude" / "settings.json").is_file()
 
 
+OPTIONS_OBLIGATOIRES = (
+    "--repertoire-execution",
+    "--config-dir",
+    "--journal",
+    "--repertoire-lecteur",
+    "--magasin",
+    "--sorties",
+)
+
+
 def test_main_sans_option_obligatoire_sort_en_erreur_d_usage(monde, faux_moteur):
-    for args in ([], ["--repertoire-execution", str(monde.execution)],
-                 ["--config-dir", str(monde.config)],
-                 ["--journal", str(monde.journal)],
-                 ["--repertoire-execution", str(monde.execution),
-                  "--config-dir", str(monde.config)],
-                 ["--config-dir", str(monde.config), "--journal", str(monde.journal)],
-                 ["--repertoire-execution", str(monde.execution),
-                  "--journal", str(monde.journal)]):  # fmt: skip
+    complet = arguments(monde)
+    paires = dict(zip(complet[::2], complet[1::2], strict=True))
+    assert tuple(paires) == OPTIONS_OBLIGATOIRES
+    jeux = [[]]
+    # Chaque option seule, et toutes sauf une : aucune n'a de valeur par defaut.
+    for option in OPTIONS_OBLIGATOIRES:
+        jeux.append([option, paires[option]])
+        jeux.append([x for o, v in paires.items() if o != option for x in (o, v)])
+    for args in jeux:
         with pytest.raises(SystemExit) as info:
             main(args)
         assert info.value.code == 2
     assert faux_moteur["exec"] == []
+    assert not monde.execution.exists()
+    assert not monde.lecteur.exists()
 
 
 def test_main_refuse_un_depot_en_rendant_1_sur_stderr_sans_executer(
@@ -934,12 +1002,18 @@ def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(faux_moteur, ca
                 str(interdit.parent / "cfg_sophia_banc"),
                 "--journal",
                 str(interdit.parent / "jrn_sophia_banc"),
+                "--repertoire-lecteur",
+                str(interdit.parent / "lec_sophia_banc"),
+                "--magasin",
+                str(interdit.parent / "mag_sophia_banc"),
+                "--sorties",
+                str(interdit.parent / "sor_sophia_banc"),
             ]
         )
         assert code == 1
         assert interdit.exists() == avant
-        assert not (interdit.parent / "cfg_sophia_banc").exists()
-        assert not (interdit.parent / "jrn_sophia_banc").exists()
+        for nom in ("cfg", "jrn", "lec", "mag", "sor"):
+            assert not (interdit.parent / f"{nom}_sophia_banc").exists()
     assert faux_moteur["exec"] == []
 
 
@@ -1192,7 +1266,11 @@ def test_un_config_dir_parent_du_depot_seulement_est_refuse(monde):
     depot.mkdir(parents=True)
     with pytest.raises(LancementRefuse):
         verifier_config_dir(
-            depot.parent, execution=monde.execution, depot=depot, settings="{}"
+            depot.parent,
+            execution=monde.execution,
+            lecteur=monde.lecteur,
+            depot=depot,
+            settings="{}",
         )
 
 
@@ -1513,7 +1591,8 @@ def exiger_propre(monde, execution: Path, config: Path, profil: ProfilRendu):
     assert contenu_claude(execution) == dict(profil.fichiers_execution)
     assert (config / "settings.json").read_text() == profil.settings_utilisateur
     restes = {p.name for p in execution.iterdir()} - {".sophia-verrou"}
-    assert restes == {".claude", "boite_entree"}
+    # SL4a1 (D14) : ni ecrire_profil ni le lancement ne posent de boite chez Sophia.
+    assert restes == {".claude"}
 
 
 @pytest.mark.parametrize("installe", [True, False], ids=["remplacement", "premier"])
@@ -1564,7 +1643,7 @@ def test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare(
 def test_aucun_temporaire_ne_reste_apres_succes(monde):
     ecrire_profil(monde.execution, monde.config, profil_ancien())
     ecrire_profil(monde.execution, monde.config, rendre_profil())
-    assert {p.name for p in monde.execution.iterdir()} == {".claude", "boite_entree"}
+    assert {p.name for p in monde.execution.iterdir()} == {".claude"}
     assert {p.name for p in monde.config.iterdir()} == {"settings.json"}
 
 
@@ -2174,7 +2253,6 @@ def test_un_reste_de_profil_est_accepte_puis_retire(monde, nom, forme):
 
     assert {p.name for p in monde.execution.iterdir()} == {
         ".claude",
-        "boite_entree",
         ".sophia-verrou",
     }
     assert (dehors / "precieux").read_text() == "precieux"
@@ -2278,8 +2356,8 @@ def test_la_lecture_tierce_n_est_corrigee_que_sous_le_verrou(monde, enfants):
 
 
 def test_une_boite_d_entree_preexistante_garde_son_mode(monde):
-    monde.execution.mkdir()
-    boite = preexistant(monde.execution / "boite_entree", 0o750)
+    monde.lecteur.mkdir()
+    boite = preexistant(monde.lecteur / "boite_entree", 0o750)
     monde.preparer_puis_liberer()
     assert mode(boite) == 0o750
 
@@ -2294,9 +2372,11 @@ import sys
 import time
 from pathlib import Path
 from sophia.lanceur import LancementRefuse, verifier_config_dir
-config, execution, depot = map(Path, sys.argv[1:4])
+config, execution, depot, lecteur = map(Path, sys.argv[1:5])
 try:
-    verifier_config_dir(config, execution=execution, depot=depot, settings="{}")
+    verifier_config_dir(
+        config, execution=execution, lecteur=lecteur, depot=depot, settings="{}"
+    )
 except LancementRefuse:
     print("refuse", flush=True)
 else:
@@ -2310,7 +2390,7 @@ import sys
 import time
 from pathlib import Path
 from sophia import lanceur
-execution, config, depot, home, journal = sys.argv[1:6]
+execution, config, depot, home, journal, lecteur, magasin, sorties = sys.argv[1:9]
 lanceur._depot = lambda: Path(depot)
 lanceur._home = lambda: Path(home)
 with open("/proc/self/statm") as statm:
@@ -2323,6 +2403,9 @@ sys.exit(
             "--repertoire-execution", execution,
             "--config-dir", config,
             "--journal", journal,
+            "--repertoire-lecteur", lecteur,
+            "--magasin", magasin,
+            "--sorties", sorties,
         ]
     )
 )
@@ -2330,7 +2413,9 @@ sys.exit(
 
 
 def exiger_refus_sans_blocage(monde, enfants):
-    enfant = enfants(VERIFIER_CONFIG, monde.config, monde.execution, monde.depot)
+    enfant = enfants(
+        VERIFIER_CONFIG, monde.config, monde.execution, monde.depot, monde.lecteur
+    )
     assert enfant.ligne() == "refuse"
     assert enfant.proc.wait(DELAI) == 0
 
@@ -2352,7 +2437,9 @@ def test_un_lien_vers_dev_zero_est_refuse_sans_bloquer(
 def test_le_banc_sans_blocage_accepte_un_config_dir_sain(
     monde, config_existant, enfants
 ):
-    enfant = enfants(VERIFIER_CONFIG, monde.config, monde.execution, monde.depot)
+    enfant = enfants(
+        VERIFIER_CONFIG, monde.config, monde.execution, monde.depot, monde.lecteur
+    )
     assert enfant.ligne() == "accepte"
 
 
@@ -2408,6 +2495,9 @@ def test_le_manque_de_memoire_rend_1_sans_trace(monde, config_existant):
             monde.depot,
             monde.home,
             monde.journal,
+            monde.lecteur,
+            monde.magasin,
+            monde.sorties,
         ],
         env={**os.environ, "PATH": monde.base["PATH"]},
         check=False,
@@ -2442,8 +2532,13 @@ LANCER_MAIN = (
     + """
 import sys
 import time
+from pathlib import Path
 from sophia.lanceur import main
-sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4]]))
+# SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
+_r = Path(sys.argv[2]).parent
+sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
+               "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
+               "--sorties", str(_r / "sorties")]))
 """
 )
 
@@ -2516,8 +2611,8 @@ def test_un_prompt_casse_sort_proprement_de_main(copie, tmp_path, nom, panne):
     assert sortie.stderr.startswith("sophia : ")
     assert "Traceback" not in sortie.stderr
     assert sortie.stdout == ""
-    assert not (tmp_path / "run").exists()
-    assert not (tmp_path / "cfg").exists()
+    for cree in ("run", "cfg", "lecteur", "magasin", "sorties"):
+        assert not (tmp_path / cree).exists()
 
 
 @pytest.mark.parametrize(
@@ -2636,9 +2731,13 @@ def test_un_path_a_entree_vide_n_execute_pas_le_faux_moteur_de_l_execution(
 
 
 def test_un_path_relatif_n_execute_pas_le_faux_moteur_de_la_boite(copie, tmp_path):
-    """La boite d'entree est sous la racine fermee : seul le refus du PATH l'arrete."""
+    """La boite d'entree est sous la racine fermee : seul le refus du PATH l'arrete.
+
+    SL4a1 (D14) : la boite est chez le Lecteur ; l'entree relative l'atteint depuis
+    l'execution de Sophia, ou le moteur est lance."""
     execution = tmp_path / "run"
-    boite = execution / "boite_entree"
+    execution.mkdir()
+    boite = tmp_path / "lecteur" / "boite_entree"
     boite.mkdir(parents=True)
     temoin = tmp_path / "temoin"
     faux_moteur_ici(boite, temoin)
@@ -2647,7 +2746,7 @@ def test_un_path_relatif_n_execute_pas_le_faux_moteur_de_la_boite(copie, tmp_pat
         execution,
         tmp_path / "cfg",
         tmp_path / "jrn",
-        chemin="boite_entree",
+        chemin="../lecteur/boite_entree",
     )
     exiger_jamais_execute(sortie, temoin)
     assert (boite / "claude").exists()
@@ -2655,7 +2754,8 @@ def test_un_path_relatif_n_execute_pas_le_faux_moteur_de_la_boite(copie, tmp_pat
 
 def test_le_moteur_absolu_gagne_sur_le_faux_de_la_boite(copie, tmp_path):
     execution = tmp_path / "run"
-    boite = execution / "boite_entree"
+    execution.mkdir()
+    boite = tmp_path / "lecteur" / "boite_entree"
     boite.mkdir(parents=True)
     temoin = tmp_path / "temoin"
     faux_moteur_ici(boite, temoin)
@@ -2681,7 +2781,10 @@ from pathlib import Path
 from sophia import lanceur
 
 execution, config, journal, depot, home, moment, chemin = sys.argv[1:8]
+lecteur, magasin, sorties, cible = sys.argv[8:12]
 reel = lanceur.prendre_verrou
+# SL4a1 : deux prises, rs puis rl ; l'arret ne vise que celle de `cible`.
+prises = []
 
 
 def attendre():
@@ -2690,10 +2793,12 @@ def attendre():
 
 
 def prendre(repertoire):
-    if moment == "avant":
+    prises.append(repertoire)
+    vise = len(prises) == (1 if cible == "sophia" else 2)
+    if vise and moment == "avant":
         attendre()
     verrou = reel(repertoire)
-    if moment == "apres":
+    if vise and moment == "apres":
         attendre()
     return verrou
 
@@ -2704,6 +2809,9 @@ try:
         Path(execution),
         Path(config),
         Path(journal),
+        repertoire_lecteur=Path(lecteur),
+        magasin=Path(magasin),
+        sorties=Path(sorties),
         depot=Path(depot),
         home=Path(home),
         base={"PATH": chemin},
@@ -2717,7 +2825,7 @@ else:
 )
 
 
-def lancer_echange(monde, enfants, moment) -> Enfant:
+def lancer_echange(monde, enfants, moment, cible="sophia") -> Enfant:
     enfant = enfants(
         ECHANGE,
         monde.execution,
@@ -2727,6 +2835,10 @@ def lancer_echange(monde, enfants, moment) -> Enfant:
         monde.home,
         moment,
         monde.base["PATH"],
+        monde.lecteur,
+        monde.magasin,
+        monde.sorties,
+        cible,
     )
     assert enfant.ligne() == "arrete"
     return enfant
@@ -2934,6 +3046,7 @@ def verifier_le_journal(monde, journal):
     return verifier_journal(
         journal,
         execution=monde.execution,
+        lecteur=monde.lecteur,
         config=monde.config,
         depot=monde.depot,
         home=monde.home,
@@ -2960,7 +3073,17 @@ def test_un_repertoire_du_journal_absent_est_refuse_par_le_geste_root_sans_rien_
     assert "repertoire du journal absent" in str(exc.value)
     assert "0700" in str(exc.value)
     assert not monde.journal.exists()
-    autorises = {str(monde.execution), str(monde.config)}
+    # SL4a1 : le Lecteur, le magasin et les sorties s'ecrivent avant le journal.
+    autorises = {
+        str(r)
+        for r in (
+            monde.execution,
+            monde.config,
+            monde.lecteur,
+            monde.magasin,
+            monde.sorties,
+        )
+    }
     nouveaux = set(monde.arbre(monde.racine)) - set(avant)
     assert not {n for n in nouveaux if "journal" in Path(n).name}
     assert not [n for n in nouveaux if not any(n.startswith(a) for a in autorises)], (
@@ -4230,10 +4353,15 @@ def test_t6_p5_preparer_lancement_ne_cree_aucun_repertoire_de_journal(
     assert "absent" in str(exc.value)
     assert not monde.journal.exists()
     crees = set(monde.arbre(monde.srv)) - avant
-    assert all(
-        Path(c).is_relative_to(monde.execution) or Path(c).is_relative_to(monde.config)
-        for c in crees
-    ), crees
+    # SL4a1 : le Lecteur, le magasin et les sorties s'ecrivent avant le journal.
+    ecrits = (
+        monde.execution,
+        monde.config,
+        monde.lecteur,
+        monde.magasin,
+        monde.sorties,
+    )
+    assert all(any(Path(c).is_relative_to(e) for e in ecrits) for c in crees), crees
     os.close(prendre_verrou(monde.execution))
 
 
@@ -4245,3 +4373,1088 @@ def test_t6_p5_main_refuse_un_journal_absent_sans_le_creer(
     assert "root" in capsys.readouterr().err
     assert not monde.journal.exists()
     assert faux_moteur["exec"] == []
+
+
+# --- V0-2b2b SL4a1 : execution du Lecteur, magasin, sorties (D11-D14) -----------
+#
+# Contrat : registre V0-2b2b, « Avis expert SL4a1 », points 1 a 4 et 6. Le Lecteur a
+# son propre repertoire d'execution (rl), disjoint de celui de Sophia (rs) ; la boite
+# d'entree n'est plus que dans rl (D14) ; le magasin et les sorties sont hors de tout.
+
+
+def exiger_tenu(enfants, repertoire):
+    """Un autre processus ne peut pas prendre le verrou de `repertoire`."""
+    enfant = enfants(TENIR, repertoire)
+    assert enfant.ligne() == "refuse"
+    assert enfant.proc.wait(DELAI) == 3
+
+
+def test_sl4a1_les_deux_contenus_fermes_sont_ceux_du_contrat():
+    assert CONTENU_EXECUTION_SOPHIA == {
+        ".claude",
+        ".sophia-verrou",
+        ".profil-construction",
+        ".profil-ancien",
+    }
+    assert CONTENU_EXECUTION_LECTEUR == CONTENU_EXECUTION_SOPHIA | {"boite_entree"}
+
+
+@pytest.mark.parametrize("forme", ["repertoire", "vide", "fichier", "lien"])
+def test_sl4a1_une_boite_dans_l_execution_de_sophia_est_refusee_sans_correction(
+    monde, forme
+):
+    """D14 : refus « contenu non prevu », la boite n'est ni retiree ni videe."""
+    monde.execution.mkdir()
+    boite = monde.execution / "boite_entree"
+    if forme == "repertoire":
+        boite.mkdir()
+        (boite / "facture.pdf").write_bytes(b"%PDF")
+    elif forme == "vide":
+        boite.mkdir()
+    elif forme == "fichier":
+        boite.write_text("x")
+    else:
+        boite.symlink_to(monde.racine)
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.verifier()
+    assert str(exc.value) == f"contenu non prevu : {boite}"
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value) == f"contenu non prevu : {boite}"
+    assert monde.arbre(monde.racine) == avant
+    assert not monde.lecteur.exists()
+
+
+def test_sl4a1_la_boite_est_admise_dans_l_execution_du_lecteur_seule(monde):
+    monde.lecteur.mkdir()
+    (monde.lecteur / "boite_entree").mkdir()
+    (monde.lecteur / "boite_entree" / "piece.pdf").write_bytes(b"%PDF")
+    assert monde.verifier(monde.lecteur, CONTENU_EXECUTION_LECTEUR) == monde.lecteur
+    with pytest.raises(LancementRefuse, match="contenu non prevu"):
+        monde.verifier(monde.lecteur, CONTENU_EXECUTION_SOPHIA)
+
+
+@pytest.mark.parametrize("intrus", [".env", "CLAUDE.md.bak", "sortie", "magasin"])
+def test_sl4a1_un_intrus_dans_l_execution_du_lecteur_refuse_le_lancement(monde, intrus):
+    monde.lecteur.mkdir()
+    (monde.lecteur / intrus).write_text("x")
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value) == f"contenu non prevu : {monde.lecteur / intrus}"
+    assert not (monde.execution / ".claude").exists()
+
+
+@pytest.mark.parametrize("cas", ["egal", "lecteur_dans_sophia", "sophia_dans_lecteur"])
+def test_sl4a1_les_deux_executions_sont_disjointes_et_le_refus_les_nomme(monde, cas):
+    if cas == "egal":
+        execution, lecteur = monde.execution, monde.execution
+    elif cas == "lecteur_dans_sophia":
+        execution, lecteur = monde.execution, monde.execution / "lecteur"
+    else:
+        execution, lecteur = monde.lecteur / "run", monde.lecteur
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(execution=execution, repertoire_lecteur=lecteur)
+    message = str(exc.value)
+    assert "recoupe" in message
+    assert str(execution) in message and str(lecteur) in message
+    assert monde.arbre(monde.racine) == avant
+
+
+def test_sl4a1_un_alias_du_lecteur_vers_l_execution_de_sophia_est_refuse(monde):
+    monde.preparer_puis_liberer()
+    alias = monde.srv / "alias"
+    alias.symlink_to(monde.execution)
+    with pytest.raises(LancementRefuse, match="recoupe"):
+        monde.preparer(repertoire_lecteur=alias)
+
+
+@pytest.mark.parametrize("cible", ["config", "journal"])
+@pytest.mark.parametrize("cas", ["dans", "contient"])
+def test_sl4a1_config_et_journal_sont_disjoints_du_lecteur(monde, cible, cas):
+    if cas == "dans":
+        lecteur = monde.lecteur
+        chemin = monde.lecteur / cible
+    else:
+        lecteur = monde.srv / "abri" / "lecteur"
+        chemin = monde.srv / "abri"
+    if cible == "journal":
+        chemin.mkdir(parents=True, mode=0o700)
+        args = {"journal": chemin}
+        appel = lambda: verifier_journal(
+            chemin,
+            execution=monde.execution,
+            lecteur=lecteur,
+            config=monde.config,
+            depot=monde.depot,
+            home=monde.home,
+        )
+    else:
+        args = {"config": chemin}
+        appel = lambda: verifier_config_dir(
+            chemin,
+            execution=monde.execution,
+            lecteur=lecteur,
+            depot=monde.depot,
+            settings="{}",
+        )
+    with pytest.raises(LancementRefuse, match="recoupe"):
+        appel()
+    # Un journal pose dans rl y est d'abord un nom hors du contenu ferme du Lecteur.
+    attendu = "contenu non prevu" if (cible, cas) == ("journal", "dans") else "recoupe"
+    with pytest.raises(LancementRefuse, match=attendu):
+        monde.preparer(repertoire_lecteur=lecteur, **args)
+
+
+def fichiers_sous(racine: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(racine)): p.read_text(encoding="utf-8")
+        for p in racine.rglob("*")
+        if p.is_file()
+    }
+
+
+def test_sl4a1_le_profil_du_lecteur_est_ecrit_dans_son_execution_et_seulement_la(
+    monde,
+):
+    monde.preparer_puis_liberer()
+    lecteur = monde.profil_lecteur()
+    sophia = monde.profil()
+    assert fichiers_sous(monde.lecteur / ".claude") == {
+        str(Path(k).relative_to(".claude")): v
+        for k, v in lecteur.fichiers_execution.items()
+    }
+    assert fichiers_sous(monde.execution / ".claude") == {
+        str(Path(k).relative_to(".claude")): v
+        for k, v in sophia.fichiers_execution.items()
+    }
+    reglages = json.loads((monde.lecteur / ".claude" / "settings.json").read_text())
+    assert reglages["agent"] == "lecteur"
+    assert not list(monde.lecteur.rglob("sophia.md"))
+    assert not list(monde.execution.rglob("lecteur.md"))
+    for groupes in reglages["hooks"].values():
+        for groupe in groupes:
+            for crochet in groupe["hooks"]:
+                assert crochet["args"][-6:] == [
+                    "--execution",
+                    str(monde.lecteur),
+                    "--journal",
+                    str(monde.journal),
+                    "--principal",
+                    "lecteur",
+                ]
+    # Les reglages du config dir sont ceux de Sophia, ecrits une fois.
+    assert (monde.config / "settings.json").read_text() == sophia.settings_utilisateur
+
+
+def test_sl4a1_le_profil_du_lecteur_est_refait_de_zero(monde):
+    monde.preparer_puis_liberer()
+    perime = monde.lecteur / ".claude" / "agents" / "perime.md"
+    perime.write_text("pose a la main")
+    monde.preparer_puis_liberer()
+    assert not perime.exists()
+
+
+def test_sl4a1_sous_umask_022_tout_ce_qui_est_cree_chez_le_lecteur_est_prive(monde):
+    assert os.umask(0o022) == 0o022
+    monde.preparer_puis_liberer()
+    vus = 0
+    for racine in (monde.lecteur, monde.magasin, monde.sorties):
+        for chemin in (racine, *racine.rglob("*")):
+            vus += 1
+            attendu = 0o700 if chemin.is_dir() else 0o600
+            assert mode(chemin) == attendu, chemin
+    assert vus >= 8  # trois racines, .claude, agents, lecteur.md, reglages, boite
+
+
+def test_sl4a1_un_lecteur_lisible_des_tiers_est_corrige_en_0700_sous_le_verrou(monde):
+    preexistant(monde.lecteur, 0o755)
+    monde.preparer_puis_liberer()
+    assert mode(monde.lecteur) == 0o700
+
+
+def test_sl4a1_les_parents_crees_du_magasin_et_des_sorties_sont_prives(monde):
+    magasin = monde.srv / "a" / "b" / "magasin"
+    sorties = monde.srv / "c" / "d" / "sorties"
+    monde.preparer_puis_liberer(magasin=magasin, sorties=sorties)
+    for chemin in (magasin, magasin.parent, magasin.parent.parent):
+        assert mode(chemin) == 0o700, chemin
+    for chemin in (sorties, sorties.parent, sorties.parent.parent):
+        assert mode(chemin) == 0o700, chemin
+
+
+def test_sl4a1_magasin_et_sorties_presents_et_prives_ne_sont_pas_touches(monde):
+    for r in (monde.magasin, monde.sorties):
+        preexistant(r, 0o700)
+        (r / "deja").write_text("garde")
+        (r / "deja").chmod(0o644)
+    monde.preparer_puis_liberer()
+    for r in (monde.magasin, monde.sorties):
+        assert (r / "deja").read_text() == "garde"
+        assert mode(r / "deja") == 0o644
+        assert {p.name for p in r.iterdir()} == {"deja"}
+
+
+def lieux_prives(monde):
+    return {"magasin": monde.magasin, "sorties": monde.sorties}
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+@pytest.mark.parametrize("droits", [0o750, 0o705, 0o755, 0o770, 0o701, 0o710])
+def test_sl4a1_present_et_ouvert_aux_tiers_est_refuse_sans_chmod(monde, quoi, droits):
+    repertoire = preexistant(lieux_prives(monde)[quoi], droits)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value) == f"{repertoire} : acces ouvert au groupe ou aux autres"
+    assert mode(repertoire) == droits
+    assert not (monde.execution / ".claude").exists()
+    assert not monde.lecteur.exists()
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_present_mais_pas_au_compte_est_refuse(monde, monkeypatch, quoi):
+    repertoire = preexistant(lieux_prives(monde)[quoi], 0o700)
+    vrai = os.geteuid()
+    # Le banc ne peut pas poser un repertoire d'un autre compte (pas root) : le compte
+    # courant change, le proprietaire reel reste. Seul le refus attendu est accepte.
+    monkeypatch.setattr(os, "geteuid", lambda: vrai + 1)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value) == f"{repertoire} : pas au compte courant"
+    monkeypatch.undo()
+    assert not (monde.execution / ".claude").exists()
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_present_mais_pas_un_repertoire_est_refuse(monde, quoi):
+    chemin = lieux_prives(monde)[quoi]
+    chemin.write_text("x")
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value) == f"pas un repertoire reel : {chemin}"
+    assert chemin.read_text() == "x"
+    assert not (monde.execution / ".claude").exists()
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_un_lien_casse_est_resolu_et_sa_cible_creee_privee(monde, quoi):
+    """Resolu avant comparaison (point 2) : c'est la cible qui est verifiee et creee."""
+    chemin = lieux_prives(monde)[quoi]
+    cible = monde.racine / "cible"
+    chemin.symlink_to(cible)
+    monde.preparer_puis_liberer()
+    assert chemin.is_symlink()
+    assert mode(cible) == 0o700
+
+
+def interdits_sl4a1(monde):
+    """Ce que magasin et sorties ne peuvent recouper (point 2)."""
+    return {
+        "execution": monde.execution,
+        "lecteur": monde.lecteur,
+        "config": monde.config,
+        "journal": monde.journal,
+        "depot": monde.depot,
+        "home": monde.home,
+    }
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+@pytest.mark.parametrize(
+    "interdit", ["execution", "lecteur", "config", "journal", "depot", "home"]
+)
+@pytest.mark.parametrize("relation", ["egal", "dedans", "contient"])
+def test_sl4a1_magasin_et_sorties_ne_recoupent_rien(monde, quoi, interdit, relation):
+    monde.preparer_puis_liberer()
+    cible = interdits_sl4a1(monde)[interdit]
+    if relation == "egal":
+        chemin = cible
+    elif relation == "dedans":
+        chemin = cible / "sous"
+    else:
+        # Un abri qui ne contient que l'interdit : le refus vient de lui seul.
+        abri = monde.racine / "abri"
+        deplace = abri / cible.name
+        abri.mkdir(mode=0o700)
+        cible.rename(deplace)
+        cible.symlink_to(deplace)  # le monde l'atteint encore par son ancien nom
+        chemin = abri
+        cible = deplace
+    avant = monde.arbre(monde.srv, monde.depot)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(**{quoi: chemin})
+    message = str(exc.value)
+    assert message.startswith(f"{chemin.resolve()} recoupe "), message
+    assert monde.arbre(monde.srv, monde.depot) == avant
+
+
+@pytest.mark.parametrize(
+    "cas",
+    ["egal", "magasin_dans_sorties", "sorties_dans_magasin"],
+)
+def test_sl4a1_magasin_et_sorties_sont_disjoints_entre_eux(monde, cas):
+    if cas == "egal":
+        magasin = sorties = monde.srv / "commun"
+    elif cas == "magasin_dans_sorties":
+        sorties, magasin = monde.sorties, monde.sorties / "magasin"
+    else:
+        magasin, sorties = monde.magasin, monde.magasin / "sorties"
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(magasin=magasin, sorties=sorties)
+    assert str(exc.value) == f"{sorties} recoupe {magasin}"
+    assert not monde.execution.exists()
+    assert not magasin.exists() and not sorties.exists()
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+@pytest.mark.parametrize("vers", ["execution", "lecteur", "boite"])
+def test_sl4a1_un_lien_vers_un_interdit_est_resolu_puis_refuse(monde, quoi, vers):
+    monde.preparer_puis_liberer()
+    cibles = {**interdits_sl4a1(monde), "boite": monde.lecteur / "boite_entree"}
+    lien = monde.racine / f"lien_{quoi}"
+    lien.symlink_to(cibles[vers])
+    with pytest.raises(LancementRefuse, match="recoupe"):
+        monde.preparer(**{quoi: lien})
+    # Un ancetre en lien est resolu de meme.
+    ancetre = monde.racine / f"alias_{quoi}"
+    ancetre.symlink_to(cibles[vers].parent)
+    with pytest.raises(LancementRefuse, match="recoupe"):
+        monde.preparer(**{quoi: ancetre / cibles[vers].name / "sous"})
+
+
+# Point 6, cote lanceur : les cas exacts du contrat.
+@pytest.mark.parametrize(
+    "cas",
+    [
+        "egal_boite",
+        "dans_boite",
+        "dans_lecteur",
+        "dans_sophia",
+        "contient_lecteur",
+        "egal_sorties",
+    ],
+)
+def test_sl4a1_cr2_le_magasin_ne_peut_etre_ni_boite_ni_cwd(monde, cas):
+    monde.preparer_puis_liberer()
+    boite = monde.lecteur / "boite_entree"
+    sorties = monde.sorties
+    lecteur = monde.lecteur
+    if cas == "egal_boite":
+        magasin = boite
+    elif cas == "dans_boite":
+        magasin = boite / "magasin"
+    elif cas == "dans_lecteur":
+        magasin = monde.lecteur / "magasin"
+    elif cas == "dans_sophia":
+        magasin = monde.execution / "magasin"
+    elif cas == "contient_lecteur":
+        lecteur = monde.srv / "parc" / "lecteur"
+        magasin = monde.srv / "parc"
+    else:
+        magasin = sorties
+    avant = monde.arbre(monde.srv)
+    with pytest.raises(LancementRefuse, match="recoupe"):
+        monde.preparer(magasin=magasin, repertoire_lecteur=lecteur)
+    assert monde.arbre(monde.srv) == avant
+
+
+def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
+    monde, enfants
+):
+    monde.preparer_puis_liberer()
+    perime = monde.execution / ".claude" / "agents" / "perime.md"
+    perime.write_text("rien ne doit etre ecrit")
+    tenant = tenir(enfants, monde.lecteur)
+    ouverts = descripteurs_ouverts()
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value).startswith(f"une session tient deja {monde.lecteur} :")
+    assert descripteurs_ouverts() == ouverts
+    assert perime.read_text() == "rien ne doit etre ecrit"
+    exiger_libre(enfants, monde.execution)
+    assert tenant.finir() == 0
+    monde.preparer_puis_liberer()
+
+
+def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
+    ouverts = descripteurs_ouverts()
+    lancement = monde.preparer()
+    assert descripteurs_ouverts() == ouverts + 1
+    exiger_libre(enfants, monde.lecteur)
+    exiger_tenu(enfants, monde.execution)
+    os.close(lancement.verrou)
+    exiger_libre(enfants, monde.execution)
+
+
+def echouer_etape(monkeypatch, etape, erreur):
+    """Fait echouer une etape de `preparer_lancement` situee sous les deux verrous."""
+
+    def panne(*a, **k):
+        raise erreur
+
+    if etape in ("magasin", "sorties"):
+        reel = lanceur.preparer_repertoire_prive
+        rang = {"magasin": 0, "sorties": 1}[etape]
+        appels = []
+
+        def preparer(repertoire, **k):
+            appels.append(repertoire)
+            if len(appels) - 1 == rang:
+                raise erreur
+            return reel(repertoire, **k)
+
+        monkeypatch.setattr(lanceur, "preparer_repertoire_prive", preparer)
+    else:
+        nom = {
+            "revalidation": "_revalider_sous_verrou",
+            "profil_sophia": "ecrire_profil",
+            "profil_lecteur": "ecrire_profil_lecteur",
+            "journal": "preparer_journal",
+            "journal_protege": "exiger_journal_protege",
+            "version": "verifier_version_moteur",
+        }[etape]
+        monkeypatch.setattr(lanceur, nom, panne)
+
+
+ETAPES_SOUS_VERROU = [
+    "revalidation",
+    "profil_sophia",
+    "profil_lecteur",
+    "magasin",
+    "sorties",
+    "journal",
+    "journal_protege",
+    "version",
+]
+
+
+@pytest.mark.parametrize("etape", ETAPES_SOUS_VERROU)
+@pytest.mark.parametrize(
+    "erreur",
+    [LancementRefuse("panne du banc"), OSError(errno.EIO, "panne du banc")],
+    ids=["refus", "oserror"],
+)
+def test_sl4a1_un_echec_a_chaque_etape_ne_lance_rien_et_libere_les_deux_verrous(
+    monde, faux_moteur, depot_et_home_factices, enfants, monkeypatch, etape, erreur
+):
+    echouer_etape(monkeypatch, etape, erreur)
+    ouverts = descripteurs_ouverts()
+    assert main(arguments(monde)) == 1
+    assert faux_moteur["exec"] == []
+    assert faux_moteur["chdir"] == []
+    assert descripteurs_ouverts() == ouverts
+    exiger_libre(enfants, monde.execution)
+    exiger_libre(enfants, monde.lecteur)
+
+
+def test_sl4a1_un_echec_de_prise_du_verrou_du_lecteur_libere_celui_de_sophia(
+    monde, enfants, monkeypatch
+):
+    reel = lanceur.prendre_verrou
+    vus = []
+
+    def prendre(repertoire):
+        vus.append(repertoire)
+        if repertoire == monde.lecteur:
+            raise LancementRefuse("panne du banc")
+        return reel(repertoire)
+
+    monkeypatch.setattr(lanceur, "prendre_verrou", prendre)
+    with pytest.raises(LancementRefuse, match="panne du banc"):
+        monde.preparer()
+    assert vus == [monde.execution, monde.lecteur]
+    exiger_libre(enfants, monde.execution)
+
+
+# Un vrai `exec` : le moteur, ecrit par le banc, liste les verrous qu'il a recus.
+LANCER_ET_EXECUTER = (
+    PROTECTION_FACTICE
+    + """
+import sys
+from pathlib import Path
+from sophia import lanceur
+execution, config, journal, lecteur, magasin, sorties, depot, home, outils = sys.argv[1:10]
+lancement = lanceur.preparer_lancement(
+    Path(execution),
+    Path(config),
+    Path(journal),
+    repertoire_lecteur=Path(lecteur),
+    magasin=Path(magasin),
+    sorties=Path(sorties),
+    depot=Path(depot),
+    home=Path(home),
+    base={"PATH": outils},
+)
+lanceur.executer(lancement)
+"""
+)
+
+INVENTAIRE = """
+import os, sys
+vus = []
+for nom in os.listdir("/proc/self/fd"):
+    try:
+        etat = os.fstat(int(nom))
+    except OSError:
+        continue
+    vus.append(f"{etat.st_dev}:{etat.st_ino}")
+print(" ".join(vus), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_sl4a1_seul_le_verrou_de_sophia_traverse_l_exec(monde, enfants, tmp_path):
+    inventaire = tmp_path / "inventaire.py"
+    inventaire.write_text(INVENTAIRE)
+    outils = tmp_path / "outils_exec"
+    outils.mkdir()
+    moteur = outils / "claude"
+    # Chemins absolus nommes : le moteur n'execute que l'interpreteur et le
+    # programme du banc.
+    moteur.write_text(
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; '
+        f"exit 0; fi\nexec {sys.executable} {inventaire}\n"
+    )
+    moteur.chmod(0o755)
+    enfant = enfants(
+        LANCER_ET_EXECUTER,
+        monde.execution,
+        monde.config,
+        monde.journal,
+        monde.lecteur,
+        monde.magasin,
+        monde.sorties,
+        monde.depot,
+        monde.home,
+        outils,
+    )
+    recus = set(enfant.ligne().split())
+
+    def empreinte(repertoire):
+        etat = (repertoire / VERROU).stat()
+        return f"{etat.st_dev}:{etat.st_ino}"
+
+    assert empreinte(monde.execution) in recus
+    assert empreinte(monde.lecteur) not in recus
+    exiger_libre(enfants, monde.lecteur)
+    exiger_tenu(enfants, monde.execution)
+    assert enfant.finir() == 0
+
+
+@pytest.mark.parametrize(
+    "piege",
+    ["boite_chez_sophia", "intrus_lecteur", "magasin_ouvert", "magasin_lien_lecteur"],
+)
+@pytest.mark.parametrize("moment", ["avant", "apres"])
+def test_sl4a1_ce_qui_change_avant_la_revalidation_sous_le_verrou_du_lecteur(
+    monde, enfants, moment, piege
+):
+    """La revalidation porte sur tout, apres la prise des deux verrous."""
+    monde.preparer_puis_liberer()
+    temoin = lancer_echange(monde, enfants, "apres", cible="lecteur")
+    temoin.dire("suite\n")
+    verdict, ouverts_sur_succes = temoin.ligne().split()
+    assert verdict == "accepte"
+    assert temoin.finir() == 0
+
+    enfant = lancer_echange(monde, enfants, moment, cible="lecteur")
+    if piege == "boite_chez_sophia":
+        (monde.execution / "boite_entree").mkdir()
+    elif piege == "intrus_lecteur":
+        (monde.lecteur / ".env").write_text("x")
+    elif piege == "magasin_ouvert":
+        monde.magasin.chmod(0o755)
+    else:
+        monde.magasin.rmdir()
+        monde.magasin.symlink_to(monde.lecteur)
+    perimes = [
+        monde.execution / ".claude" / "agents" / "perime.md",
+        monde.lecteur / ".claude" / "agents" / "perime.md",
+    ]
+    for perime in perimes:
+        perime.write_text("rien ne doit etre ecrit")
+    enfant.dire("suite\n")
+    verdict, ouverts = enfant.ligne().split()
+    assert verdict == "refuse"
+    assert ouverts == ouverts_sur_succes
+    assert enfant.finir() == 0
+    for perime in perimes:
+        assert perime.read_text() == "rien ne doit etre ecrit"
+
+
+# --- SL4a1 point 6 : garde CR2, par le crochet reel sur les profils du lanceur ---
+#
+# Le lanceur reel rend et ecrit les deux profils sous `tmp_path` ; la commande de
+# chaque crochet est lue dans le profil ecrit. Le moteur lance `python -I -m` avec la
+# lecture reelle de l'attribut append-only, que seul root peut satisfaire : le banc
+# remplace ce seul prefixe par une amorce `-I` qui injecte la lecture (meme geste que
+# tests/test_crochet_claude_code.py, AMORCE_ATTRIBUTS). Les arguments du crochet
+# (evenement, --execution, --journal, --principal) sont ceux du profil, intacts.
+
+AMORCE_CR2 = """
+import sys
+from sophia import crochet_claude_code as cc
+from sophia.journal import FS_APPEND_FL
+sys.exit(cc.main(sys.argv[1:], lire_attributs=lambda descripteur: FS_APPEND_FL))
+"""
+PDF_CR2 = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
+
+
+def commande_du_profil(execution: Path, amorce: Path) -> list[str]:
+    reglages = json.loads((execution / ".claude" / "settings.json").read_text())
+    (groupe,) = reglages["hooks"]["PreToolUse"]
+    (crochet,) = groupe["hooks"]
+    prefixe = ["-I", "-m", "sophia.crochet_claude_code"]
+    assert crochet["command"] == sys.executable
+    assert crochet["args"][:3] == prefixe, crochet["args"]
+    return [crochet["command"], "-I", str(amorce), *crochet["args"][3:]]
+
+
+@pytest.fixture
+def cr2(monde, journal_prive, tmp_path):
+    """Les deux profils ecrits par le lanceur reel, magasin garni par `ranger`."""
+    from sophia import magasin as mg
+
+    journal_prive(monde.journal)
+    monde.preparer_puis_liberer()
+    amorce = tmp_path / "amorce_cr2.py"
+    amorce.write_text(AMORCE_CR2)
+    reference = mg.nouvelle_reference()
+    mg.ranger(monde.magasin, {reference: "texte tiers range par le Lecteur"})
+    texte = monde.magasin / reference
+    assert texte.is_file()
+    boite = monde.lecteur / "boite_entree"
+    document = boite / (hashlib.sha256(PDF_CR2).hexdigest() + ".pdf")
+    document.write_bytes(PDF_CR2)
+    document.chmod(0o400)
+    lien = boite / ("a" * 64 + ".pdf")
+    lien.symlink_to(texte)
+    dur = boite / ("b" * 64 + ".pdf")
+    os.link(texte, dur)
+    assert os.stat(texte).st_nlink == 2
+    sortie = monde.sorties / ("c" * 64 + ".pdf")
+    sortie.write_bytes(PDF_CR2)
+    return types.SimpleNamespace(
+        monde=monde,
+        amorce=amorce,
+        chemins={
+            "texte_du_magasin": texte,
+            "repertoire_du_magasin": monde.magasin,
+            "lien_vers_le_magasin": lien,
+            "lien_dur_64hex": dur,
+            "fichier_des_sorties": sortie,
+            "document_conforme": document,
+        },
+        home=tmp_path / "home_cr2",
+    )
+
+
+def lire_par_le_crochet(cr2, principal: str, chemin: Path):
+    execution = cr2.monde.lecteur if principal == "lecteur" else cr2.monde.execution
+    donnees = {
+        "session_id": "5e5510e0-0000-4000-8000-000000000001",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "cwd": str(execution),
+        "permission_mode": "dontAsk",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": str(chemin)},
+        "tool_use_id": "toolu_01ABC",
+        "agent_type": principal,
+    }
+    return subprocess.run(
+        commande_du_profil(execution, cr2.amorce),
+        input=json.dumps(donnees).encode(),
+        capture_output=True,
+        timeout=DELAI_COURT * 4,
+        cwd=execution,
+        env={"PATH": "/nonexistent", "HOME": str(cr2.home), "LANG": "C.UTF-8"},
+        check=False,
+    )
+
+
+HORS_BOITE_LECTEUR = [
+    "texte_du_magasin",
+    "repertoire_du_magasin",
+    "lien_vers_le_magasin",
+    "lien_dur_64hex",
+    "fichier_des_sorties",
+]
+
+
+@pytest.mark.parametrize("cas", HORS_BOITE_LECTEUR)
+def test_sl4a1_cr2_le_lecteur_ne_lit_ni_le_magasin_ni_les_sorties(cr2, cas):
+    fini = lire_par_le_crochet(cr2, "lecteur", cr2.chemins[cas])
+    assert (fini.returncode, fini.stdout) == (2, b""), fini.stderr
+    # Motif fige tel que rendu (contrat : hors_boite pour le texte du magasin).
+    assert fini.stderr == b"sophia: refus hors_boite\n", fini.stderr
+
+
+@pytest.mark.parametrize("cas", [*HORS_BOITE_LECTEUR, "document_conforme"])
+def test_sl4a1_cr2_sophia_n_a_pas_le_droit_de_lire(cr2, cas):
+    fini = lire_par_le_crochet(cr2, "sophia", cr2.chemins[cas])
+    assert (fini.returncode, fini.stdout) == (2, b""), fini.stderr
+    assert fini.stderr == b"sophia: refus droit_absent\n", fini.stderr
+
+
+def test_sl4a1_cr2_temoin_le_lecteur_lit_un_document_conforme_de_sa_boite(cr2):
+    fini = lire_par_le_crochet(cr2, "lecteur", cr2.chemins["document_conforme"])
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+
+
+# --- SL4a1 correctifs apres passe adverse 2 (registre « Arbitrage orchestrateur apres
+# passe 2 ») : C3-1 alias par montage ou casse, C3-2 parent des repertoires, C4
+# creation impossible, C5 cause dans le message de `_exiger_prive`.
+#
+# Sans root, un alias reel ne s'obtient que dans un espace de noms utilisateur
+# (`unshare -Urm`) : ces bancs-la se rejouent dans un pytest enfant lance sous lui, et
+# sautent si `unshare` manque. Les autres simulent : un `os.stat` qui rend l'inode d'un autre
+# repertoire pour la casse, un `os.stat` qui rend un autre proprietaire pour le parent.
+
+SOUS_UN_AUTRE_NOM = "sous un autre nom (casse ou montage de l'interdit ou d'un ancetre)"
+ESPACE = "SOPHIA_BANC_ESPACE_DE_NOMS"
+dans_l_espace = pytest.mark.skipif(
+    os.environ.get(ESPACE) != "1", reason="rejoue sous unshare -Urm par son pilote"
+)
+
+
+def refus_alias(argument, chemin, interdit, nom):
+    return f"{argument} : {chemin} recoupe {interdit} ({nom}) {SOUS_UN_AUTRE_NOM}"
+
+
+# Bout a bout, casse simulee : `os.stat` rend pour l'alias l'inode de sa cible.
+
+
+def casse_simulee(monkeypatch, alias: Path, cible: Path):
+    reel = os.stat
+
+    def stat_(chemin, *a, **k):
+        if os.fspath(chemin) == os.fspath(alias):
+            return reel(cible, *a, **k)
+        return reel(chemin, *a, **k)
+
+    monkeypatch.setattr(os, "stat", stat_)
+
+
+@pytest.mark.parametrize(
+    "quoi,cible,nom",
+    [
+        ("magasin", "execution", "--repertoire-execution"),
+        ("sorties", "lecteur", "--repertoire-lecteur"),
+        ("sorties", "magasin", "--magasin"),
+    ],
+)
+def test_sl4a1_c31_un_alias_de_casse_est_refuse(monde, monkeypatch, quoi, cible, nom):
+    monde.preparer_puis_liberer()
+    vise = getattr(monde, cible)
+    alias = monde.srv / vise.name.upper()
+    alias.mkdir(mode=0o700)
+    casse_simulee(monkeypatch, alias, vise)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(**{quoi: alias / "x"})
+    assert str(exc.value) == refus_alias(f"--{quoi}", alias / "x", vise, nom)
+    assert not (alias / "x").exists()
+
+
+def test_sl4a1_c31_temoin_deux_freres_sous_un_meme_parent_passent(monde):
+    """L'identite d'un ancetre commun ne suffit pas : magasin et sorties freres dans
+    srv, eux-memes freres des executions, passent (c'est la disposition du monde)."""
+    monde.preparer_puis_liberer()
+    assert monde.magasin.is_dir() and monde.sorties.is_dir()
+
+
+# Bout a bout, alias reels sous `unshare -Urm`.
+
+
+def _unshare_disponible() -> bool:
+    if shutil.which("unshare") is None:
+        return False
+    return (
+        subprocess.run(
+            ["unshare", "-Urm", "true"], capture_output=True, check=False
+        ).returncode
+        == 0
+    )
+
+
+ESPACE_BANCS = [
+    "test_sl4a1_c31_espace_bind_de_l_execution_refuse",
+    "test_sl4a1_c31_espace_bind_d_un_descendant_limite_hors_frontiere_accepte",
+    "test_sl4a1_c31_espace_lecteur_egal_a_sophia_par_bind_refuse",
+    "test_sl4a1_c31_espace_casse_reelle_refusee",
+]
+
+
+@pytest.mark.parametrize("banc", ESPACE_BANCS)
+def test_sl4a1_c31_pilote_sous_unshare(tmp_path, banc):
+    if not _unshare_disponible():
+        pytest.skip("unshare -Urm indisponible : alias reels non verifies")
+    racine = Path(__file__).resolve().parent.parent
+    fini = subprocess.run(
+        [
+            "unshare",
+            "-Urm",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            f"--basetemp={tmp_path / 'enfant'}",
+            f"{Path(__file__).resolve()}::{banc}",
+        ],
+        cwd=racine,
+        env={**os.environ, ESPACE: "1"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    sortie = fini.stdout[-3000:] + fini.stderr[-1000:]
+    if fini.returncode == 0 and "1 skipped" in fini.stdout:
+        pytest.skip(f"saute dans l'espace : {sortie[-300:]}")
+    assert fini.returncode == 0 and "1 passed" in fini.stdout, sortie
+
+
+def monter(*arguments):
+    subprocess.run(["mount", *map(str, arguments)], check=True, capture_output=True)
+
+
+@dans_l_espace
+def test_sl4a1_c31_espace_bind_de_l_execution_refuse(monde):
+    monde.preparer_puis_liberer()
+    alias = monde.racine / "alias"
+    alias.mkdir(mode=0o700)
+    monter("--bind", monde.execution, alias)
+    assert os.path.samestat(os.stat(alias), os.stat(monde.execution))
+    for quoi, chemin in (("magasin", alias), ("sorties", alias / "s")):
+        with pytest.raises(LancementRefuse) as exc:
+            monde.preparer(**{quoi: chemin})
+        assert str(exc.value) == refus_alias(
+            f"--{quoi}", chemin, monde.execution, "--repertoire-execution"
+        )
+    assert ".sophia-verrou" in os.listdir(monde.execution)
+    assert "s" not in os.listdir(monde.execution)
+
+
+@dans_l_espace
+def test_sl4a1_c31_espace_bind_d_un_descendant_limite_hors_frontiere_accepte(monde):
+    """LIMITE CONNUE, hors frontiere (root ou operateur) : un bind d'un DESCENDANT de
+    l'interdit (rl/boite_entree) pris comme magasin n'est ferme ni par le texte ni
+    par l'identite ; il est accepte. Ce banc le documente, il ne l'exige pas."""
+    monde.preparer_puis_liberer()
+    alias = monde.racine / "alias"
+    alias.mkdir(mode=0o700)
+    monter("--bind", monde.lecteur / "boite_entree", alias)
+    monde.preparer_puis_liberer(magasin=alias)
+
+
+@dans_l_espace
+def test_sl4a1_c31_espace_lecteur_egal_a_sophia_par_bind_refuse(monde):
+    monde.preparer_puis_liberer()
+    alias = monde.racine / "alias"
+    alias.mkdir(mode=0o700)
+    monter("--bind", monde.execution, alias)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(repertoire_lecteur=alias)
+    assert str(exc.value) == refus_alias(
+        "--repertoire-lecteur", alias, monde.execution, "--repertoire-execution"
+    )
+    assert "boite_entree" not in os.listdir(monde.execution)
+
+
+@dans_l_espace
+def test_sl4a1_c31_espace_casse_reelle_refusee(tmp_path, monkeypatch):
+    systeme = tmp_path / "cf"
+    systeme.mkdir()
+    try:
+        monter("-t", "tmpfs", "-o", "casefold", "tmpfs", systeme)
+        racine = systeme / "monde"
+        racine.mkdir()
+        subprocess.run(["chattr", "+F", str(racine)], check=True, capture_output=True)
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        pytest.skip(f"casefold indisponible : {e}")
+    os.chmod(systeme, 0o755)
+    umask = os.umask(0o022)
+    try:
+        installer_protection_factice(monkeypatch)
+        m = Monde(racine)
+        assert (m.srv / "SRV_ABSENT").exists() is False
+        m.preparer_puis_liberer()
+        assert (m.srv / "RUN").is_dir()  # casefold actif
+        for quoi, chemin, vise, nom in (
+            ("magasin", m.srv / "RUN" / "m", m.execution, "--repertoire-execution"),
+            (
+                "sorties",
+                m.srv / "LECTEUR" / "boite_entree" / "s",
+                m.lecteur,
+                "--repertoire-lecteur",
+            ),
+        ):
+            with pytest.raises(LancementRefuse) as exc:
+                m.preparer(**{quoi: chemin})
+            assert str(exc.value) == refus_alias(f"--{quoi}", chemin, vise, nom)
+        assert "m" not in os.listdir(m.execution)
+        m.fermer_verrous()
+    finally:
+        os.umask(umask)
+
+
+# C3-2 : le parent de rs, rl, magasin, sorties.
+
+ARGUMENTS_A_PARENT = {
+    "execution": "--repertoire-execution",
+    "repertoire_lecteur": "--repertoire-lecteur",
+    "magasin": "--magasin",
+    "sorties": "--sorties",
+}
+
+
+def sous_un_parent(monde, cle, droits=0o755):
+    parent = monde.srv / f"parent_{cle}"
+    parent.mkdir()
+    parent.chmod(droits)
+    return parent, {cle: parent / "x"}
+
+
+def proprietaire_simule(monkeypatch, cible: Path, uid: int, droits: int):
+    reel = os.stat
+
+    def stat_(chemin, *a, **k):
+        etat = reel(chemin, *a, **k)
+        if os.fspath(chemin) != os.fspath(cible):
+            return etat
+        champs = list(etat[:10])
+        champs[stat.ST_MODE] = stat.S_IFDIR | droits
+        champs[stat.ST_UID] = uid
+        return os.stat_result(champs)
+
+    monkeypatch.setattr(os, "stat", stat_)
+
+
+def exiger_refus_parent(monde, cle, parent, kw):
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(**kw)
+    message = str(exc.value)
+    assert message.startswith(
+        f"{ARGUMENTS_A_PARENT[cle]} : parent modifiable par un autre compte que root "
+        f"ou celui-ci : {parent} ;"
+    ), message
+    assert os.listdir(parent) == []
+    assert not monde.execution.exists() or cle == "execution"
+
+
+@pytest.mark.parametrize("cle", ARGUMENTS_A_PARENT)
+@pytest.mark.parametrize("droits", [0o777, 0o1777, 0o775, 0o757], ids=oct)
+def test_sl4a1_c32_un_parent_inscriptible_par_des_tiers_est_refuse(monde, cle, droits):
+    parent, kw = sous_un_parent(monde, cle, droits)
+    exiger_refus_parent(monde, cle, parent, kw)
+
+
+@pytest.mark.parametrize("cle", ARGUMENTS_A_PARENT)
+def test_sl4a1_c32_un_parent_d_un_autre_compte_est_refuse(monde, monkeypatch, cle):
+    parent, kw = sous_un_parent(monde, cle, 0o755)
+    proprietaire_simule(monkeypatch, parent, os.geteuid() + 1, 0o755)
+    exiger_refus_parent(monde, cle, parent, kw)
+
+
+def test_sl4a1_c32_le_compte_courant_change_le_parent_de_rs_devient_tiers(
+    monde, monkeypatch
+):
+    """Comme les bancs « pas au compte » : `os.geteuid` repond un autre uid, srv (au
+    compte reel) passe pour un repertoire d'un tiers."""
+    vrai = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: vrai + 1)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer()
+    assert str(exc.value).startswith(
+        f"--repertoire-execution : parent modifiable par un autre compte que root ou "
+        f"celui-ci : {monde.srv} ;"
+    )
+
+
+@pytest.mark.parametrize("cle", ARGUMENTS_A_PARENT)
+def test_sl4a1_c32_le_premier_ancetre_present_est_examine(monde, cle):
+    parent = monde.srv / f"parent_{cle}"
+    parent.mkdir()
+    parent.chmod(0o777)
+    exiger_refus_parent(monde, cle, parent, {cle: parent / "absent" / "x"})
+
+
+@pytest.mark.parametrize("cle", ARGUMENTS_A_PARENT)
+@pytest.mark.parametrize("temoin", ["root_0755", "compte_0700", "compte_0755"])
+def test_sl4a1_c32_temoins_un_parent_root_ou_au_compte_sans_ecriture_tierce_passe(
+    monde, monkeypatch, cle, temoin
+):
+    parent, kw = sous_un_parent(monde, cle, 0o700 if temoin == "compte_0700" else 0o755)
+    if temoin == "root_0755":
+        proprietaire_simule(monkeypatch, parent, 0, 0o755)
+    monde.preparer_puis_liberer(**kw)
+    assert (parent / "x").is_dir()
+
+
+# C4 : creation impossible.
+
+
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_c4_un_ancetre_fichier_refuse_en_nommant_l_argument(monde, quoi):
+    fichier = monde.srv / "fichier"
+    fichier.write_text("x")
+    chemin = fichier / "x"
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(**{quoi: chemin})
+    assert str(exc.value) == (
+        f"--{quoi} : creation impossible : {chemin} ({os.strerror(errno.ENOTDIR)})"
+    )
+    assert str(exc.value).count(str(fichier)) == 1
+    assert isinstance(exc.value.__cause__, NotADirectoryError)
+    assert fichier.read_text() == "x"
+
+
+@sans_root
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_c4_un_parent_non_inscriptible_refuse_en_nommant_l_argument(monde, quoi):
+    parent = monde.srv / "ferme"
+    parent.mkdir()
+    parent.chmod(0o500)
+    chemin = parent / "x"
+    try:
+        with pytest.raises(LancementRefuse) as exc:
+            monde.preparer(**{quoi: chemin})
+    finally:
+        parent.chmod(0o700)
+    assert str(exc.value) == (
+        f"--{quoi} : creation impossible : {chemin} ({os.strerror(errno.EACCES)})"
+    )
+    assert str(exc.value).count(str(chemin)) == 1
+    assert isinstance(exc.value.__cause__, PermissionError)
+
+
+# C5 : la cause dans le message de `_exiger_prive`.
+
+
+def test_sl4a1_c5_exiger_prive_porte_la_cause_sans_le_nom_en_double(tmp_path):
+    fichier = tmp_path / "fichier"
+    fichier.write_text("x")
+    with pytest.raises(LancementRefuse) as exc:
+        lanceur._exiger_prive(fichier)
+    assert str(exc.value) == (
+        f"pas un repertoire reel, ou illisible : {fichier} "
+        f"({os.strerror(errno.ENOTDIR)})"
+    )
+    assert isinstance(exc.value.__cause__, NotADirectoryError)
+
+
+@sans_root
+@pytest.mark.parametrize("quoi", ["magasin", "sorties"])
+def test_sl4a1_c5_un_present_illisible_refuse_avec_sa_cause(monde, quoi):
+    chemin = preexistant(lieux_prives(monde)[quoi], 0o000)
+    try:
+        with pytest.raises(LancementRefuse) as exc:
+            monde.preparer()
+    finally:
+        chemin.chmod(0o700)
+    assert str(exc.value) == (
+        f"pas un repertoire reel, ou illisible : {chemin} ({os.strerror(errno.EACCES)})"
+    )

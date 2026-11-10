@@ -1,20 +1,23 @@
 """Depot d'un document dans la boite d'entree, par la personne, hors du modele.
 
-`sophia-deposer --repertoire-execution <run> -- <fichier>`, lance sous le compte de
-Sophia. Aucun outil rendu au moteur ne le lance : le modele n'a ni Bash ni ecriture
-(`rendu_claude_code`). Le document prend le nom `<sha256>.<extension>`, l'extension
-deduite du contenu (`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la
-boite, ni sur stdout, ni dans les messages d'erreur ; l'echo des arguments d'`argparse` est coupe
+`sophia-deposer --repertoire-execution <lecteur> -- <fichier>`, lance sous le compte
+de Sophia. La boite d'entree vit dans le repertoire d'execution du Lecteur, celui que
+le lanceur recoit par `--repertoire-lecteur` (registre V0-2b2b, D5, D14) : c'est lui
+qu'on passe ici, pas celui de Sophia, qui n'a pas de boite. Aucun outil rendu au
+moteur ne le lance : le modele n'a ni Bash ni ecriture (`rendu_claude_code`). Le
+document prend le nom `<sha256>.<extension>`, l'extension deduite du contenu
+(`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la boite, ni sur
+stdout, ni dans les messages d'erreur ; l'echo des arguments d'`argparse` est coupe
 (`_Analyseur.error`).
 
 Publication : le contenu s'ecrit dans un fichier sans nom (`O_TMPFILE`) du
-repertoire d'execution, donc hors de la boite et invisible tant qu'il n'est pas
-publie, puis se lie dans la boite sous son nom. `link` echoue sur un nom present
-(`EEXIST`, mesure le 2026-11-09) : rien n'est jamais ecrase. Un document deja
-depose est verifie (regulier, nlink 1, 0400, empreinte egale au nom) : conforme, c'est
-un succes sans reecriture ; sinon, un refus qui ne touche a rien. Un depot interrompu ne laisse aucun nom, ni
-dans la boite ni dans le repertoire d'execution, dont le lanceur refuse tout contenu
-non prevu (`lanceur._exiger_contenu_ferme`).
+repertoire d'execution du Lecteur, donc hors de la boite et invisible tant qu'il
+n'est pas publie, puis se lie dans la boite sous son nom. `link` echoue sur un nom
+present (`EEXIST`, mesure le 2026-11-09) : rien n'est jamais ecrase. Un document
+deja depose est verifie (regulier, nlink 1, 0400, empreinte egale au nom) : conforme,
+c'est un succes sans reecriture ; sinon, un refus qui ne touche a rien. Un depot
+interrompu ne laisse aucun nom, ni dans la boite ni dans le repertoire d'execution,
+dont le lanceur refuse tout contenu non prevu (`lanceur._exiger_contenu_ferme`).
 """
 
 import argparse
@@ -33,8 +36,13 @@ from sophia.document import (
     empreinte_descripteur,
     nom_document,
 )
-from sophia.lanceur import ACCES_TIERS, BOITE_ENTREE
 from sophia.lecture import lire_octets_regulier
+from sophia.repertoires import (
+    BOITE_ENTREE,
+    ecrire_tout,
+    exiger_repertoire_prive,
+    ouvrir_repertoire,
+)
 
 MODE_DOCUMENT = 0o400
 MESSAGE_PRESENT = "un document de ce nom est deja present et n'est pas conforme"
@@ -44,52 +52,9 @@ class DepotRefuse(Exception):
     """Le depot n'a pas eu lieu. Le message ne porte ni chemin ni nom d'origine."""
 
 
-def ouvrir_repertoire(nom: str | Path, *, dir_fd: int | None = None) -> int:
-    """Descripteur d'un repertoire, sans suivre de lien au dernier composant.
-
-    Partage avec le magasin (`magasin`). `nom` passe par `Path`, qui retire `/` et
-    `.` finaux et `//` (mesure le 2026-11-09) : Linux suit un lien nomme `lien/` ou
-    `lien/.` malgre `O_NOFOLLOW` (passe adverse 1 de V0-2b2, H4, a2.py). Un dernier
-    composant qui n'est pas un nom (`..`, `/`, `.`) est refuse (`EINVAL`) : `O_NOFOLLOW`
-    n'y porterait sur rien. Les ancetres ne sont pas examines.
-    """
-    chemin = Path(nom)
-    if chemin.name in ("", ".."):
-        raise OSError(errno.EINVAL, "repertoire : dernier composant sans nom")
-    return os.open(
-        chemin,
-        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-        dir_fd=dir_fd,
-    )
-
-
-def exiger_repertoire_prive(
-    descripteur: int, libelle: str, refus: type[Exception]
-) -> None:
-    """Leve `refus` si `descripteur` n'est pas un repertoire du compte, ferme aux tiers.
-
-    Partage avec le magasin (`magasin`). `libelle` nomme le repertoire dans le
-    message, qui ne porte aucun chemin.
-    """
-    etat = os.fstat(descripteur)
-    if not stat.S_ISDIR(etat.st_mode):
-        raise refus(f"{libelle} : pas un repertoire")
-    if etat.st_uid != os.geteuid():
-        raise refus(f"{libelle} : pas au compte courant")
-    if stat.S_IMODE(etat.st_mode) & ACCES_TIERS:
-        raise refus(f"{libelle} : acces ouvert au groupe ou aux autres")
-
-
 def _exiger_boite(descripteur: int) -> None:
     """Refuse une boite qui n'est pas un repertoire du compte, ferme aux tiers."""
     exiger_repertoire_prive(descripteur, "boite d'entree", DepotRefuse)
-
-
-def ecrire_tout(descripteur: int, contenu: bytes) -> None:
-    """Ecrit tout `contenu`, ecriture courte reprise. Partage avec le magasin."""
-    vue = memoryview(contenu)
-    while vue:
-        vue = vue[os.write(descripteur, vue) :]
 
 
 def _exiger_present_conforme(boite: int, nom: str) -> None:
@@ -180,6 +145,7 @@ def _publier(execution: int, boite: int, nom: str, contenu: bytes) -> None:
 def deposer(source: Path, execution: Path) -> str:
     """Depose `source` dans la boite de `execution` ; rend le nom du document.
 
+    `execution` est le repertoire d'execution du Lecteur, qui porte la boite.
     Leve `DepotRefuse`, `OSError`, `ValueError` ou `MemoryError`. `source` est lue
     bornee a `TAILLE_MAX_DOCUMENT` (un lien vers un fichier regulier passe : c'est la
     personne qui la designe).
@@ -300,7 +266,12 @@ def _executer(arguments: Sequence[str] | None) -> int:
         prog="sophia-deposer",
         description="Depose un document dans la boite d'entree de Sophia.",
     )
-    analyseur.add_argument("--repertoire-execution", required=True, action=_UneFois)
+    analyseur.add_argument(
+        "--repertoire-execution",
+        required=True,
+        action=_UneFois,
+        help="repertoire d'execution du Lecteur, qui porte la boite d'entree",
+    )
     analyseur.add_argument("fichier", type=Path)
     options = analyseur.parse_args(arguments)
     # `Path('')` vaut `Path('.')` : une variable vide designerait le repertoire

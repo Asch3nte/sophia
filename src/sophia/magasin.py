@@ -3,9 +3,9 @@
 Chaque texte que rend le Lecteur (libelle, titre, lieu, texte) et chaque IBAN absent
 du referentiel `comptes` se range dans un fichier nomme par sa reference, tiree ici
 (`nouvelle_reference`) ; seule la reference va a Sophia (`ranger_sortie`). Le magasin
-est un repertoire existant, fourni par l'appelant : ou il vit sous l'execution, et
-qui le cree, relevent du lanceur (V0-2b2b). Ce module n'importe pas le journal :
-aucun texte n'y entre. Aucun message de `MagasinRefuse` ne porte texte ni chemin ;
+est un repertoire existant, fourni par l'appelant : le lanceur le place hors des
+repertoires d'execution et le cree (`--magasin`, V0-2b2b SL4a1). Ce module
+n'importe pas le journal : aucun texte n'y entre. Aucun message de `MagasinRefuse` ne porte texte ni chemin ;
 les `OSError` remontent telles quelles, avec leur `filename` (chemin du magasin ou
 reference). Ce que la personne seule lit, ce sont les textes ranges ici ; ce que
 Sophia lira, ce sont les sorties rebaties, qui ne portent que des references. Que
@@ -19,7 +19,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from sophia.depot import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
+from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import (
     REFERENCE,
     TEXTE_MAX,
@@ -105,7 +105,7 @@ def ranger(repertoire: Path, textes: Mapping[str, str]) -> None:
     textes (la regle de `TexteBorne` : non vides, sans controle ni separateur de
     ligne, au plus `TEXTE_MAX` caracteres ; UTF-8, `TAILLE_MAX_TEXTE` octets), puis le repertoire,
     ouvert sans suivre de lien au dernier composant et exige au compte, ferme aux
-    tiers (`depot.exiger_repertoire_prive`). Chaque fichier est synchronise, puis le
+    tiers (`repertoires.exiger_repertoire_prive`). Chaque fichier est synchronise, puis le
     repertoire. Un echec en cours de route retire au mieux ce que cet appel a cree,
     puis remonte, portant l'attribut `non_retires` : le tuple des references que le
     retrait n'a pas pu enlever (vide si tout l'a ete). Un arret brutal laisse aussi

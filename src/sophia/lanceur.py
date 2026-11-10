@@ -1,8 +1,12 @@
-"""Lanceur de Sophia : genere le profil, verifie ou il tombe, cede la place au moteur.
+"""Lanceur de Sophia : rend les profils, verifie ou ils tombent, cede la place au
+moteur.
 
-Les verifications et la construction de la commande n'ecrivent rien : seuls
-`prendre_verrou`, `ecrire_profil`, `preparer_journal`, `lire_version_moteur` (qui
-lance le moteur) et `executer` ont un effet.
+Deux repertoires d'execution : celui de Sophia, ou le moteur est lance, et celui du
+Lecteur, qui porte son profil et la boite d'entree (registre V0-2b2b, D5, D11). Le
+magasin et les sorties vivent hors des deux. Les verifications et la construction de
+la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
+`ecrire_profil_lecteur`, `preparer_repertoire_prive`, `preparer_journal`,
+`lire_version_moteur` (qui lance le moteur) et `executer` ont un effet.
 """
 
 import argparse
@@ -18,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, TextIO
@@ -37,11 +41,17 @@ from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_utilisateur,
 )
+from sophia.repertoires import (
+    ACCES_TIERS,
+    BOITE_ENTREE,
+    ECRITURE_TIERCE,
+    exiger_repertoire_prive,
+    ouvrir_repertoire,
+)
 
 MARQUEURS_PROPRES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".git", ".mcp.json")
 MARQUEURS_ANCETRES = (*MARQUEURS_PROPRES, ".claude")
 REPERTOIRE_PROFIL = ".claude"
-BOITE_ENTREE = "boite_entree"
 SETTINGS_UTILISATEUR = "settings.json"
 ETAT_UTILISATEUR = ".claude.json"
 # Present, meme vide, il peut etre retenu a la place de .claude.json : vide avec un
@@ -55,19 +65,21 @@ PROFIL_EN_CONSTRUCTION = ".profil-construction"
 PROFIL_ANCIEN = ".profil-ancien"
 # Hors de .claude/, que le lancement remplace, et de la boite d'entree.
 FICHIER_VERROU = ".sophia-verrou"
-# Tout ce que la racine peut porter : `.profil-*` n'y figure que par les deux restes
-# que le lancement retire. Un autre nom y survivrait, a portee de lecture du moteur.
-CONTENU_EXECUTION = frozenset(
+# Tout ce que la racine d'une execution peut porter : `.profil-*` n'y figure que par
+# les deux restes que le lancement retire. Un autre nom y survivrait, a portee de
+# lecture du moteur. La boite d'entree n'est que chez le Lecteur : dans l'execution de
+# Sophia, elle est un nom non prevu comme un autre, refuse sans etre deplacee (D14).
+CONTENU_EXECUTION_SOPHIA = frozenset(
     {
         REPERTOIRE_PROFIL,
-        BOITE_ENTREE,
         FICHIER_VERROU,
         PROFIL_EN_CONSTRUCTION,
         PROFIL_ANCIEN,
     }
 )
-ECRITURE_TIERCE = 0o022
-ACCES_TIERS = 0o077
+CONTENU_EXECUTION_LECTEUR = CONTENU_EXECUTION_SOPHIA | {BOITE_ENTREE}
+# Le fil principal du profil du Lecteur : l'autre nom de `agents.PRINCIPAUX`.
+PRINCIPAL_LECTEUR = "lecteur"
 # Large pour un etat de compte dedie, sans permettre d'epuiser la memoire.
 TAILLE_MAX_LUE = 16 * 2**20
 MOTEUR = "claude"
@@ -114,6 +126,12 @@ class Lancement:
     verrou: int
 
 
+def _cause(erreur: OSError) -> str:
+    """La cause d'une `OSError`, sans son `filename` : un niveau cree en chemin peut
+    nommer ce que le message n'a pas a porter."""
+    return erreur.strerror or type(erreur).__name__
+
+
 def _resoudre(chemin: Path) -> Path:
     try:
         return chemin.resolve()
@@ -134,6 +152,104 @@ def _present(chemin: Path) -> bool:
 
 def _dans(chemin: Path, racine: Path) -> bool:
     return chemin == racine or racine in chemin.parents
+
+
+def _exiger_disjoint(resolu: Path, interdits: Iterable[Path]) -> None:
+    """Refuse `resolu` egal a l'un des `interdits`, dedans, ou qui le contient.
+
+    Tous deja resolus.
+    """
+    for interdit in interdits:
+        if _dans(resolu, interdit) or _dans(interdit, resolu):
+            raise LancementRefuse(f"{resolu} recoupe {interdit}")
+
+
+type _Ascendance = tuple[tuple[tuple[int, int], tuple[str, ...]], ...]
+
+
+def _ascendance(resolu: Path, argument: str) -> _Ascendance:
+    """(st_dev, st_ino) de `resolu` et de chacun de ses ancetres presents, chacun avec
+    les noms qui y menent a `resolu`. Liens suivis : `resolu` n'en porte plus."""
+    niveaux = []
+    for niveau in (resolu, *resolu.parents):
+        try:
+            etat = os.stat(niveau)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"{argument} : illisible : {niveau} ({_cause(erreur)})"
+            ) from erreur
+        niveaux.append(((etat.st_dev, etat.st_ino), resolu.parts[len(niveau.parts) :]))
+    return tuple(niveaux)
+
+
+def _prefixes(suite: tuple[str, ...], autre: tuple[str, ...]) -> bool:
+    return suite[: len(autre)] == autre or autre[: len(suite)] == suite
+
+
+def _exiger_disjoint_par_identite(
+    argument: str,
+    resolu: Path,
+    interdits: Iterable[tuple[str, Path]],
+) -> None:
+    """Refuse `resolu` s'il recoupe l'un des `interdits` sous un autre nom.
+
+    Complete `_exiger_disjoint`, qui compare le texte resolu : `resolve` ne suit que
+    les liens (passe adverse 2 SL4a1, C3-1, q2_alias.py et q2_casefold.py). Par
+    identite : un meme repertoire present (st_dev, st_ino) dans les deux ascendances,
+    d'ou les noms restants de l'un prolongent ceux de l'autre ; cela voit la casse
+    quand l'un des noms existe, et un `mount --bind` de l'interdit ou d'un de ses
+    ancetres.
+
+    Non fermes (decision de la personne, 2026-11-10, registre sophia-v0-2b2b) : les
+    alias par montage d'un descendant de l'interdit, l'empilement de montages, la
+    casse dont aucun nom n'existe, overlay et FUSE. Hors frontiere : ils supposent
+    root ou l'operateur. Un montage pose apres ce controle n'est pas vu.
+    """
+    ascendance = _ascendance(resolu, argument)
+    for nom, interdit in interdits:
+        if any(
+            identite == autre_identite and _prefixes(suite, autre_suite)
+            for identite, suite in ascendance
+            for autre_identite, autre_suite in _ascendance(interdit, argument)
+        ):
+            raise LancementRefuse(
+                f"{argument} : {resolu} recoupe {interdit} ({nom}) sous un autre nom "
+                "(casse ou montage de l'interdit ou d'un ancetre)"
+            )
+
+
+def _exiger_parent_sur(argument: str, resolu: Path) -> None:
+    """Refuse `resolu` si son premier ancetre present peut etre modifie par un autre
+    compte que root ou celui-ci.
+
+    Qui ecrit ce parent y remplace `resolu` par un lien, entre la revalidation et les
+    ecritures ou apres le retour (passe adverse 2 SL4a1, C3-2, q1_course.py). Meme
+    lecture du mode que `_exiger_sans_ecriture_tierce` (`ECRITURE_TIERCE`), plus le
+    proprietaire : root ou ce compte, seuls autres a pouvoir le `chmod`. Les ACL ne
+    sont pas lues. Plus permissif que `modifiable_par_le_compte`, qui garde le parent du
+    journal contre ce compte meme : ici, ce compte ecrit deja ces repertoires. Les
+    ancetres plus hauts ne sont pas examines (comme pour le journal, decision P1). Un
+    parent absent sera cree en 0700 par ce compte : c'est son premier ancetre
+    present qui est examine.
+    """
+    for ancetre in resolu.parents:
+        try:
+            etat = os.stat(ancetre)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"{argument} : parent illisible : {ancetre} ({_cause(erreur)})"
+            ) from erreur
+        if etat.st_uid not in (0, os.geteuid()) or etat.st_mode & ECRITURE_TIERCE:
+            raise LancementRefuse(
+                f"{argument} : parent modifiable par un autre compte que root ou "
+                f"celui-ci : {ancetre} ; le donner a root ou a ce compte, sans "
+                "ecriture pour le groupe ni les autres"
+            )
+        return
 
 
 def _exiger_vrai_repertoire(chemin: Path) -> None:
@@ -160,8 +276,8 @@ def _exiger_sans_ecriture_tierce(repertoire: Path) -> None:
         )
 
 
-def _exiger_contenu_ferme(repertoire: Path) -> None:
-    """Refuse tout nom hors de `CONTENU_EXECUTION`. La boite d'entree n'est pas vue."""
+def _exiger_contenu_ferme(repertoire: Path, contenu: frozenset[str]) -> None:
+    """Refuse tout nom hors de `contenu`. Le contenu de la boite d'entree n'est pas vu."""
     try:
         noms = sorted(os.listdir(repertoire))
     except FileNotFoundError, NotADirectoryError:
@@ -169,21 +285,22 @@ def _exiger_contenu_ferme(repertoire: Path) -> None:
     except OSError as erreur:
         raise LancementRefuse(f"illisible : {repertoire}") from erreur
     for nom in noms:
-        if nom not in CONTENU_EXECUTION:
+        if nom not in contenu:
             raise LancementRefuse(f"contenu non prevu : {repertoire / nom}")
 
 
-def verifier_repertoire_execution(repertoire: Path, *, depot: Path, home: Path) -> Path:
+def verifier_repertoire_execution(
+    repertoire: Path, *, depot: Path, home: Path, contenu: frozenset[str]
+) -> Path:
     """Rend `repertoire` resolu, ou leve `LancementRefuse`. N'ecrit rien.
 
     Refuse un repertoire qui est dans `depot` ou `home`, ou qui les contient, un
     marqueur sur lui ou un ancetre, un lien a la place de ce qu'on y genere, l'ecriture
-    au groupe ou aux autres, et tout contenu hors de `CONTENU_EXECUTION`.
+    au groupe ou aux autres, et tout nom hors de `contenu` :
+    `CONTENU_EXECUTION_SOPHIA` ou `CONTENU_EXECUTION_LECTEUR`.
     """
     resolu = _resoudre(repertoire)
-    for interdit in (_resoudre(depot), _resoudre(home)):
-        if _dans(resolu, interdit) or _dans(interdit, resolu):
-            raise LancementRefuse(f"{resolu} recoupe {interdit}")
+    _exiger_disjoint(resolu, (_resoudre(depot), _resoudre(home)))
     _exiger_vrai_repertoire(resolu)
     _exiger_sans_ecriture_tierce(resolu)
     for marqueur in MARQUEURS_PROPRES:
@@ -194,9 +311,62 @@ def verifier_repertoire_execution(repertoire: Path, *, depot: Path, home: Path) 
             if _present(ancetre / marqueur):
                 raise LancementRefuse(f"marqueur interdit : {ancetre / marqueur}")
     _exiger_vrai_repertoire(resolu / REPERTOIRE_PROFIL)
-    _exiger_vrai_repertoire(resolu / BOITE_ENTREE)
-    _exiger_contenu_ferme(resolu)
+    # Hors de `contenu`, la boite est refusee par son nom : « contenu non prevu ».
+    if BOITE_ENTREE in contenu:
+        _exiger_vrai_repertoire(resolu / BOITE_ENTREE)
+    _exiger_contenu_ferme(resolu, contenu)
     return resolu
+
+
+def _exiger_prive(repertoire: Path) -> None:
+    """Refuse `repertoire` s'il n'est pas un repertoire du compte, ferme aux tiers.
+
+    Rien n'est corrige : ni `chmod`, ni `chown`. Le message nomme le repertoire, et
+    la cause d'un echec d'ouverture (`strerror`, sans le `filename` de l'erreur).
+    """
+    try:
+        descripteur = ouvrir_repertoire(repertoire)
+    except OSError as erreur:
+        raise LancementRefuse(
+            f"pas un repertoire reel, ou illisible : {repertoire} ({_cause(erreur)})"
+        ) from erreur
+    try:
+        exiger_repertoire_prive(descripteur, str(repertoire), LancementRefuse)
+    finally:
+        os.close(descripteur)
+
+
+def verifier_repertoire_prive(repertoire: Path, *, interdits: Iterable[Path]) -> Path:
+    """Rend `repertoire` resolu, ou leve `LancementRefuse`. N'ecrit rien.
+
+    Pour le magasin et les sorties : ne recoupe aucun des `interdits`, deja resolus.
+    Absent, il passe ici : `preparer_repertoire_prive` le cree. Present, il doit etre
+    un vrai repertoire, au compte et ferme aux tiers (`_exiger_prive`). Son contenu
+    n'est pas examine.
+    """
+    resolu = _resoudre(repertoire)
+    _exiger_disjoint(resolu, interdits)
+    _exiger_vrai_repertoire(resolu)
+    if _present(resolu):
+        _exiger_prive(resolu)
+    return resolu
+
+
+def preparer_repertoire_prive(repertoire: Path, *, argument: str) -> None:
+    """Cree `repertoire` s'il manque, en 0700, puis l'exige prive. Sous le verrou.
+
+    Un repertoire present n'est ni corrige ni vide ; rien n'y est lu ni ecrit. Une
+    `OSError` de creation (ancetre qui est un fichier, parent non inscriptible,
+    systeme en lecture seule ou plein, non-repertoire pose entre-temps) devient un
+    refus qui nomme `argument` et `repertoire`.
+    """
+    try:
+        _creer_prive(repertoire)
+    except OSError as erreur:
+        raise LancementRefuse(
+            f"{argument} : creation impossible : {repertoire} ({_cause(erreur)})"
+        ) from erreur
+    _exiger_prive(repertoire)
 
 
 def _repertoire_vide(chemin: Path) -> bool:
@@ -304,22 +474,20 @@ def _exiger_sans_etat_historique(fichier: Path) -> None:
 
 
 def verifier_config_dir(
-    config_dir: Path, *, execution: Path, depot: Path, settings: str
+    config_dir: Path, *, execution: Path, lecteur: Path, depot: Path, settings: str
 ) -> Path:
     """Rend `config_dir` resolu, ou leve `LancementRefuse`. N'ecrit rien.
 
-    Il ne recoupe ni `execution` : il porte les transcriptions et les identifiants,
-    que le Lecteur atteindrait, ni `depot`. Il ne porte rien qui ajouterait du
-    contexte, des capacites ou des serveurs MCP au profil, et le groupe et les autres
-    n'y ecrivent pas. Un settings.json different de `settings` est refuse plutot
+    Il porte les transcriptions et les identifiants : il ne recoupe ni `execution` ni
+    `lecteur`, les repertoires d'execution des deux sessions, deja resolus, ni `depot`.
+    Il ne porte rien qui ajouterait du contexte, des capacites ou des serveurs MCP au
+    profil, et le groupe et les autres n'y ecrivent pas. Un settings.json different de `settings` est refuse plutot
     qu'ecrase ou fusionne : c'est peut-etre celui d'un compte en service, et ses
     reglages n'ont pas a entrer dans le profil. Etre sous le home n'est ni exige ni
     refuse.
     """
     resolu = _resoudre(config_dir)
-    for interdit in (execution, _resoudre(depot)):
-        if _dans(resolu, interdit) or _dans(interdit, resolu):
-            raise LancementRefuse(f"{resolu} recoupe {interdit}")
+    _exiger_disjoint(resolu, (execution, lecteur, _resoudre(depot)))
     _exiger_vrai_repertoire(resolu)
     _exiger_sans_ecriture_tierce(resolu)
     if _present(resolu / CONTEXTE_INTERDIT):
@@ -350,18 +518,25 @@ def verifier_config_dir(
 
 
 def verifier_journal(
-    journal: Path, *, execution: Path, config: Path, depot: Path, home: Path
+    journal: Path,
+    *,
+    execution: Path,
+    lecteur: Path,
+    config: Path,
+    depot: Path,
+    home: Path,
 ) -> Path:
     """Rend `journal` resolu, ou leve `LancementRefuse`. N'ecrit rien.
 
-    Le repertoire du journal ne recoupe ni `execution`, a portee de lecture du
-    Lecteur, ni `config`, ni `depot`, ni `home`. `execution` et `config` sont deja
-    resolus. Absent, il passe ici : `preparer_journal` le refuse.
+    Le repertoire du journal ne recoupe ni `execution` ni `lecteur`, les repertoires
+    d'execution des deux sessions, ni `config`, ni `depot`, ni `home`. `execution`,
+    `lecteur` et `config` sont deja resolus. Absent, il passe ici : `preparer_journal`
+    le refuse.
     """
     resolu = _resoudre(journal)
-    for interdit in (execution, config, _resoudre(depot), _resoudre(home)):
-        if _dans(resolu, interdit) or _dans(interdit, resolu):
-            raise LancementRefuse(f"{resolu} recoupe {interdit}")
+    _exiger_disjoint(
+        resolu, (execution, lecteur, config, _resoudre(depot), _resoudre(home))
+    )
     _exiger_vrai_repertoire(resolu)
     _exiger_sans_ecriture_tierce(resolu)
     return resolu
@@ -569,9 +744,10 @@ def commande_crochet() -> tuple[str, ...]:
     Un venv tient a son chemin : `.venv/bin/python` resolu en /usr/bin/python3.14
     ne trouve plus le paquet (mesure le 2026-11-08). `-I` : ni variables PYTHON*,
     ni site utilisateur, ni repertoire courant dans le chemin d'import ; le moteur
-    lance le crochet depuis le repertoire d'execution, ou le Lecteur peut faire
-    deposer un `sophia/` (mesure le 2026-11-08 : sous `-I -m`, un paquet du
-    repertoire courant n'est pas importe).
+    lance le crochet depuis le repertoire d'execution de sa session (non verifie
+    ici), qui peut porter ce que le contenu ferme n'a pas encore vu : un paquet
+    `sophia/` pose la entre deux lancements. Sous `-I -m`, un paquet du repertoire
+    courant n'est pas importe (mesure le 2026-11-08).
     """
     if not sys.executable or not os.path.isabs(sys.executable):
         raise LancementRefuse(f"interpreteur introuvable : {sys.executable!r}")
@@ -624,10 +800,11 @@ def _verrouiller(descripteur: int, chemin: Path) -> None:
 def prendre_verrou(execution: Path) -> int:
     """Prend le verrou d'une session sur `execution` et rend son descripteur.
 
-    Cree `execution` s'il manque, en 0700 : le verrou y vit, il ne peut pas preceder
-    cela.
-    Le fichier reste vide : le Lecteur n'y trouve que son nom. Le verrou tient tant
-    qu'un descripteur issu de cette ouverture reste ouvert, `os.close` le libere.
+    Sert aux deux repertoires d'execution, celui de Sophia et celui du Lecteur. Cree
+    `execution` s'il manque, en 0700 : le verrou y vit, il ne peut pas preceder cela.
+    Le fichier reste vide : la session qui y tourne n'y trouve que son nom. Le verrou
+    tient tant qu'un descripteur issu de cette ouverture reste ouvert, `os.close` le
+    libere.
     Refuse aussi une seconde prise dans le meme processus (mesure le 2026-11-07).
     """
     _creer_prive(execution)
@@ -732,12 +909,11 @@ def _fermer_aux_tiers(repertoire: Path) -> None:
 
 
 def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> None:
-    """Ecrit `profil`, sous le verrou. Le repertoire de profil est refait de zero.
+    """Ecrit le profil de Sophia, sous le verrou.
 
-    Sans cela, un fichier d'agent retire des definitions ou un reglage local pose
-    a la main survivrait au rendu. La boite d'entree est creee, jamais videe. Tout ce
-    qui est cree l'est en 0700 ou 0600 ; une boite preexistante garde son mode, sous
-    une racine fermee aux tiers.
+    Le repertoire de profil est refait de zero : sans cela, un fichier d'agent retire des definitions ou un reglage local pose
+    a la main survivrait au rendu. Aucune boite d'entree : elle est chez le Lecteur
+    (`ecrire_profil_lecteur`). Tout ce qui est cree l'est en 0700 ou 0600.
     """
     if (config_dir / SETTINGS_UTILISATEUR).is_symlink():
         raise LancementRefuse(f"lien symbolique : {config_dir / SETTINGS_UTILISATEUR}")
@@ -748,17 +924,160 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
     _creer_prive(execution)
     _fermer_aux_tiers(execution)
     _remplacer_profil(execution, fichiers)
-    (execution / BOITE_ENTREE).mkdir(mode=0o700, exist_ok=True)
     _creer_prive(config_dir)
     _fermer_aux_tiers(config_dir)
     _ecrire_settings(config_dir / SETTINGS_UTILISATEUR, profil.settings_utilisateur)
 
 
-def _revalider_sous_verrou(
-    verrou: int,
+def ecrire_profil_lecteur(lecteur: Path, profil: ProfilRendu) -> None:
+    """Ecrit le profil du Lecteur dans `lecteur`, sous le verrou pris sur `lecteur`.
+
+    Le repertoire de profil est refait de zero, comme celui de Sophia. Les reglages
+    du config dir, partages, ne sont pas ecrits ici (`ecrire_profil`). La boite
+    d'entree est creee, jamais videe. Tout ce qui est cree l'est en 0700 ou 0600 ;
+    une boite preexistante garde son mode, sous une racine fermee aux tiers. Appele
+    au lancement de Sophia, et a rappeler par le lancement du Lecteur (SL4b).
+    """
+    fichiers = {
+        _sous_profil(relatif): contenu
+        for relatif, contenu in profil.fichiers_execution.items()
+    }
+    _creer_prive(lecteur)
+    _fermer_aux_tiers(lecteur)
+    _remplacer_profil(lecteur, fichiers)
+    (lecteur / BOITE_ENTREE).mkdir(mode=0o700, exist_ok=True)
+
+
+@dataclass(frozen=True)
+class _Chemins:
+    """Les chemins d'un lancement, resolus et verifies."""
+
+    execution: Path
+    lecteur: Path
+    config: Path
+    journal: Path
+    magasin: Path
+    sorties: Path
+
+
+def _verifier_chemins(
     execution: Path,
+    lecteur: Path,
     config: Path,
     journal: Path,
+    magasin: Path,
+    sorties: Path,
+    *,
+    depot: Path,
+    home: Path,
+    settings: str,
+) -> _Chemins:
+    """Resout et verifie les six chemins, ou leve `LancementRefuse`. N'ecrit rien.
+
+    Les deux repertoires d'execution sont disjoints ; le magasin ne recoupe ni eux,
+    ni le config dir, ni le journal, ni `depot`, ni `home` ; les sorties pas davantage,
+    ni le magasin. Chaque disjonction se verifie par le texte resolu, puis sous un
+    autre nom (`_exiger_disjoint_par_identite`). Le parent des deux repertoires
+    d'execution, du magasin et des sorties n'est modifiable que par root ou ce compte
+    (`_exiger_parent_sur`) ; celui du journal a sa propre garde
+    (`exiger_journal_protege`).
+    """
+    meme_execution = verifier_repertoire_execution(
+        execution, depot=depot, home=home, contenu=CONTENU_EXECUTION_SOPHIA
+    )
+    meme_lecteur = verifier_repertoire_execution(
+        lecteur, depot=depot, home=home, contenu=CONTENU_EXECUTION_LECTEUR
+    )
+    _exiger_disjoint(meme_lecteur, (meme_execution,))
+    meme_config = verifier_config_dir(
+        config,
+        execution=meme_execution,
+        lecteur=meme_lecteur,
+        depot=depot,
+        settings=settings,
+    )
+    meme_journal = verifier_journal(
+        journal,
+        execution=meme_execution,
+        lecteur=meme_lecteur,
+        config=meme_config,
+        depot=depot,
+        home=home,
+    )
+    interdits = (
+        meme_execution,
+        meme_lecteur,
+        meme_config,
+        meme_journal,
+        _resoudre(depot),
+        _resoudre(home),
+    )
+    meme_magasin = verifier_repertoire_prive(magasin, interdits=interdits)
+    meme_sorties = verifier_repertoire_prive(
+        sorties, interdits=(*interdits, meme_magasin)
+    )
+    execution_nomme = ("--repertoire-execution", meme_execution)
+    lecteur_nomme = ("--repertoire-lecteur", meme_lecteur)
+    config_nomme = ("--config-dir", meme_config)
+    journal_nomme = ("--journal", meme_journal)
+    depot_nomme = ("le depot", _resoudre(depot))
+    home_nomme = ("le home", _resoudre(home))
+    magasin_nomme = ("--magasin", meme_magasin)
+    # Les memes paires que la comparaison textuelle ci-dessus.
+    for (argument, resolu), interdits_nommes in (
+        (execution_nomme, (depot_nomme, home_nomme)),
+        (lecteur_nomme, (depot_nomme, home_nomme, execution_nomme)),
+        (config_nomme, (execution_nomme, lecteur_nomme, depot_nomme)),
+        (
+            journal_nomme,
+            (execution_nomme, lecteur_nomme, config_nomme, depot_nomme, home_nomme),
+        ),
+        (
+            magasin_nomme,
+            (
+                execution_nomme,
+                lecteur_nomme,
+                config_nomme,
+                journal_nomme,
+                depot_nomme,
+                home_nomme,
+            ),
+        ),
+        (
+            ("--sorties", meme_sorties),
+            (
+                execution_nomme,
+                lecteur_nomme,
+                config_nomme,
+                journal_nomme,
+                depot_nomme,
+                home_nomme,
+                magasin_nomme,
+            ),
+        ),
+    ):
+        _exiger_disjoint_par_identite(argument, resolu, interdits_nommes)
+    for argument, resolu in (
+        execution_nomme,
+        lecteur_nomme,
+        magasin_nomme,
+        ("--sorties", meme_sorties),
+    ):
+        _exiger_parent_sur(argument, resolu)
+    return _Chemins(
+        meme_execution,
+        meme_lecteur,
+        meme_config,
+        meme_journal,
+        meme_magasin,
+        meme_sorties,
+    )
+
+
+def _revalider_sous_verrou(
+    verrou: int,
+    verrou_lecteur: int,
+    chemins: _Chemins,
     *,
     depot: Path,
     home: Path,
@@ -766,23 +1085,34 @@ def _revalider_sous_verrou(
 ) -> None:
     """Refait les verifications : ce qui a change depuis la premiere passe est refuse.
 
-    `execution` et `config` sont les chemins deja resolus : ils doivent le rester, et
-    le fichier verrouille doit etre celui qu'ils designent. Reduit la course sans la
-    fermer : un echange apres ce controle reste possible, seuls des chemins ancres par
-    `dir_fd` le fermeraient. Un `.sophia-verrou` vide peut rester la ou un echange
-    d'avant la prise de verrou a envoye `prendre_verrou`.
+    `chemins` sont les chemins deja resolus : ils doivent le rester, et chaque
+    fichier verrouille doit etre celui que son repertoire d'execution designe. Reduit
+    la course sans la fermer : un echange apres ce controle reste possible, seuls des
+    chemins ancres par `dir_fd` le fermeraient. Un `.sophia-verrou` vide peut rester
+    la ou un echange d'avant la prise de verrou a envoye `prendre_verrou`.
     """
-    meme_execution = verifier_repertoire_execution(execution, depot=depot, home=home)
-    meme_config = verifier_config_dir(
-        config, execution=execution, depot=depot, settings=settings
+    memes = _verifier_chemins(
+        chemins.execution,
+        chemins.lecteur,
+        chemins.config,
+        chemins.journal,
+        chemins.magasin,
+        chemins.sorties,
+        depot=depot,
+        home=home,
+        settings=settings,
     )
-    meme_journal = verifier_journal(
-        journal, execution=execution, config=config, depot=depot, home=home
-    )
-    if (meme_execution, meme_config, meme_journal) != (execution, config, journal):
-        raise LancementRefuse(f"chemins changes pendant le lancement : {execution}")
-    if not os.path.samestat(os.fstat(verrou), os.lstat(execution / FICHIER_VERROU)):
-        raise LancementRefuse(f"verrou remplace : {execution / FICHIER_VERROU}")
+    if memes != chemins:
+        raise LancementRefuse(
+            f"chemins changes pendant le lancement : {chemins.execution}"
+        )
+    for descripteur, repertoire in (
+        (verrou, chemins.execution),
+        (verrou_lecteur, chemins.lecteur),
+    ):
+        fichier = repertoire / FICHIER_VERROU
+        if not os.path.samestat(os.fstat(descripteur), os.lstat(fichier)):
+            raise LancementRefuse(f"verrou remplace : {fichier}")
 
 
 def preparer_lancement(
@@ -790,6 +1120,9 @@ def preparer_lancement(
     config_dir: Path,
     repertoire_journal: Path,
     *,
+    repertoire_lecteur: Path,
+    magasin: Path,
+    sorties: Path,
     depot: Path,
     home: Path,
     base: Mapping[str, str],
@@ -799,61 +1132,81 @@ def preparer_lancement(
     lire_attributs: Callable[[Path], int] = lire_attributs_fs,
     parent_modifiable: Callable[[Path], bool] = modifiable_par_le_compte,
 ) -> Lancement:
-    """Verifie tout, verrouille, ecrit le profil et rend de quoi executer le moteur.
+    """Verifie tout, verrouille, ecrit les profils et rend de quoi executer le moteur.
 
-    Sur un succes, le verrou reste pris dans `Lancement.verrou`, jusqu'a `executer`
-    ou `os.close`. Les verifications sont refaites sous le verrou, puis le journal est
-    exige tel que root le pose : ni son repertoire ni son fichier ne sont crees
-    (`preparer_journal`, `exiger_journal_protege` ; `lire_attributs` et
-    `parent_modifiable` remplacables pour les bancs). Le profil nomme les chemins
-    resolus : il se rend apres eux. La version du moteur se lit en dernier, sous le
-    verrou, avec l'environnement et le repertoire de la session (`version_moteur`,
-    remplacable pour ne pas lancer le moteur) : profil et journal sont alors en place,
-    `--version` ne trouve rien que la session ne trouverait. En dessous de
-    `VERSION_MOTEUR_MIN`, `onFailure` n'est pas honore et un crochet en echec laisse
-    passer : refus.
+    Deux verrous : celui de l'execution de Sophia, puis celui du Lecteur, pris sans
+    attendre ; un echec a l'un ou l'autre est un refus. Les verifications sont refaites
+    sous les deux. Le profil du Lecteur s'ecrit sous son verrou, qui est relache avant
+    le retour, succes ou echec : la session de Sophia ne le tient pas. Sur un succes,
+    seul le verrou de Sophia reste pris dans `Lancement.verrou`, jusqu'a `executer` ou
+    `os.close`. Le magasin et les sorties sont crees s'ils manquent, rien n'y est lu
+    ni ecrit. Puis le journal est exige tel que root le pose : ni son repertoire ni
+    son fichier ne sont crees (`preparer_journal`, `exiger_journal_protege` ;
+    `lire_attributs` et `parent_modifiable` remplacables pour les bancs). Les profils
+    nomment les chemins resolus : ils se rendent apres eux. La version du moteur se
+    lit en dernier, sous le verrou, avec l'environnement et le repertoire de la
+    session (`version_moteur`, remplacable pour ne pas lancer le moteur) : profil et
+    journal sont alors en place, `--version` ne trouve rien que la session ne
+    trouverait. En dessous de `VERSION_MOTEUR_MIN`, `onFailure` n'est pas honore et
+    un crochet en echec laisse passer : refus.
     """
-    execution = verifier_repertoire_execution(
-        repertoire_execution, depot=depot, home=home
-    )
-    config = verifier_config_dir(
+    chemins = _verifier_chemins(
+        repertoire_execution,
+        repertoire_lecteur,
         config_dir,
-        execution=execution,
+        repertoire_journal,
+        magasin,
+        sorties,
         depot=depot,
+        home=home,
         settings=rendre_settings_utilisateur(),
     )
-    journal = verifier_journal(
-        repertoire_journal, execution=execution, config=config, depot=depot, home=home
-    )
+    crochet = commande_crochet()
     profil = rendre_profil(
         principal=AGENT_PRINCIPAL,
-        commande_crochet=commande_crochet(),
-        execution=execution,
-        journal=journal,
+        commande_crochet=crochet,
+        execution=chemins.execution,
+        journal=chemins.journal,
     )
-    environnement = construire_environnement(base, config)
+    profil_lecteur = rendre_profil(
+        principal=PRINCIPAL_LECTEUR,
+        commande_crochet=crochet,
+        execution=chemins.lecteur,
+        journal=chemins.journal,
+    )
+    environnement = construire_environnement(base, chemins.config)
     commande = construire_commande(environnement)
-    verrou = prendre_verrou(execution)
+    verrou = prendre_verrou(chemins.execution)
     try:
-        _revalider_sous_verrou(
-            verrou,
-            execution,
-            config,
-            journal,
-            depot=depot,
-            home=home,
-            settings=profil.settings_utilisateur,
-        )
-        ecrire_profil(execution, config, profil)
-        preparer_journal(journal)
-        exiger_journal_protege(
-            journal, lire_attributs=lire_attributs, parent_modifiable=parent_modifiable
-        )
-        verifier_version_moteur(version_moteur(commande[0], environnement, execution))
+        verrou_lecteur = prendre_verrou(chemins.lecteur)
+        try:
+            _revalider_sous_verrou(
+                verrou,
+                verrou_lecteur,
+                chemins,
+                depot=depot,
+                home=home,
+                settings=profil.settings_utilisateur,
+            )
+            ecrire_profil(chemins.execution, chemins.config, profil)
+            ecrire_profil_lecteur(chemins.lecteur, profil_lecteur)
+            preparer_repertoire_prive(chemins.magasin, argument="--magasin")
+            preparer_repertoire_prive(chemins.sorties, argument="--sorties")
+            preparer_journal(chemins.journal)
+            exiger_journal_protege(
+                chemins.journal,
+                lire_attributs=lire_attributs,
+                parent_modifiable=parent_modifiable,
+            )
+            verifier_version_moteur(
+                version_moteur(commande[0], environnement, chemins.execution)
+            )
+        finally:
+            os.close(verrou_lecteur)
     except BaseException:
         os.close(verrou)
         raise
-    return Lancement(execution, commande, environnement, verrou)
+    return Lancement(chemins.execution, commande, environnement, verrou)
 
 
 def executer(lancement: Lancement) -> NoReturn:
@@ -908,6 +1261,9 @@ def main(
     analyseur.add_argument("--repertoire-execution", type=Path, required=True)
     analyseur.add_argument("--config-dir", type=Path, required=True)
     analyseur.add_argument("--journal", type=Path, required=True)
+    analyseur.add_argument("--repertoire-lecteur", type=Path, required=True)
+    analyseur.add_argument("--magasin", type=Path, required=True)
+    analyseur.add_argument("--sorties", type=Path, required=True)
     options = analyseur.parse_args(arguments)
     try:
         executer(
@@ -915,6 +1271,9 @@ def main(
                 options.repertoire_execution,
                 options.config_dir,
                 options.journal,
+                repertoire_lecteur=options.repertoire_lecteur,
+                magasin=options.magasin,
+                sorties=options.sorties,
                 depot=_depot(),
                 home=_home(),
                 base=os.environ,
