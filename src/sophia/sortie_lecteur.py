@@ -80,7 +80,8 @@ class TexteBorne:
     """Texte de 1 a `maximum` caracteres, sans controle ni separateur de ligne.
 
     Refuse toute categorie Unicode `C` (controle, format, substitut isole, usage
-    prive, non attribue) et `Zl`, `Zp`. Un substitut isole (`"\\ud800"` en JSON)
+    prive, non attribue), `Zl`, `Zp` et les invisibles hors `C` (`INVISIBLES`). Un
+    substitut isole (`"\\ud800"` en JSON)
     ne s'encode pas en UTF-8 : admis, il ferait echouer l'ecriture au magasin apres
     la validation. Un non attribue l'est selon la base Unicode de l'interpreteur.
     """
@@ -503,7 +504,25 @@ def _valider_noeud(
         raise SortieRejetee(CodeRejet.VALEUR, chemin)
 
 
+# Invisibles que la categorie `C` ne couvre pas : selecteurs de variation (FE00-FE0F,
+# E0100-E01EF, mongols 180B-180D et 180F), joint de graphemes (034F), voyelles
+# inherentes khmeres (17B4-17B5), bouche-trous hangul (115F-1160, 3164, FFA0). Chacun
+# porte des bits sans rien montrer : `"Loyer"` suivi de 11 selecteurs passait (passe
+# adverse 1 V0-2b2). Ce sont exactement les `Default_Ignorable_Code_Point` hors
+# categorie `C` (DerivedCoreProperties 17.0.0 confronte a `unicodedata` 16.0.0, Python
+# 3.14.7, mesure le 2026-11-09). Liste explicite, pas tout `Mn` : une marque combinante
+# visible (NFD) reste admise. Un emoji suivi de FE0F fait rejeter toute la sortie.
+INVISIBLES = frozenset(
+    {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F}
+    | {0x3164, 0xFFA0}
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0))
+)
+
+
 def _caractere_admis(signe: str) -> bool:
+    if ord(signe) in INVISIBLES:
+        return False
     categorie = unicodedata.category(signe)
     return not categorie.startswith("C") and categorie not in ("Zl", "Zp")
 
