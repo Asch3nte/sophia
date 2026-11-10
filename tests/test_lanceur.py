@@ -16,6 +16,7 @@ import pwd
 import re
 import resource
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -138,6 +139,16 @@ def installer_protection_factice(monkeypatch):
     monkeypatch.setattr(lanceur, "exiger_journal_protege", protege)
 
 
+def poser_confiance_fichier(config: Path, execution: Path) -> None:
+    """Le `.claude.json` qu'une acceptation du dialogue de confiance laisse (D11)."""
+    config.mkdir(parents=True, exist_ok=True)
+    (config / ".claude.json").write_text(
+        json.dumps(
+            {"projects": {str(execution.resolve()): {"hasTrustDialogAccepted": True}}}
+        )
+    )
+
+
 class Monde:
     def __init__(self, racine: Path):
         self.racine = racine
@@ -166,7 +177,40 @@ class Monde:
         self.moteur.chmod(0o755)
         self.base = {**BASE, "PATH": str(self.outils)}
 
+    def poser_confiance(self, config=None, execution=None):
+        """Ce que fait la personne, une fois, a la main (D11) : le moteur pose
+        `hasTrustDialogAccepted` pour le repertoire d'execution resolu. Ne touche
+        a rien de ce qui existe deja (un `.claude.json` pose par le banc, un lien,
+        un config dir qui n'en est pas un)."""
+        config = Path(config or self.config)
+        execution = Path(execution or self.execution)
+        fichier = config / ".claude.json"
+        if config.is_symlink() or (config.exists() and not config.is_dir()):
+            return
+        if os.path.lexists(fichier):
+            return
+        # Un config dir que le lanceur refuserait pour sa place (dans l'execution ou
+        # le depot, ou qui les contient) reste tel que le banc l'a voulu.
+        for autre in (execution, self.depot, self.lecteur):
+            if config.is_relative_to(autre) or autre.is_relative_to(config):
+                return
+        manquants = [p for p in (config, *config.parents) if not p.exists()]
+        for p in reversed(manquants):
+            p.mkdir(mode=0o700)
+        fichier.write_text(
+            json.dumps(
+                {
+                    "projects": {
+                        str(execution.resolve()): {"hasTrustDialogAccepted": True}
+                    }
+                }
+            )
+        )
+        fichier.chmod(0o600)
+
     def preparer(self, **kw):
+        if kw.pop("confiance", True):
+            self.poser_confiance(kw.get("config"), kw.get("execution"))
         args = {
             "depot": self.depot,
             "home": self.home,
@@ -218,7 +262,9 @@ class Monde:
         )
 
     def arbre(self, *racines: Path):
-        """Instantane de tout ce qui existe sous `racines`."""
+        """Instantane de tout ce qui existe sous `racines`, la confiance deja posee :
+        un banc "refuse sans rien ecrire" compare avant et apres le meme monde."""
+        self.poser_confiance()
         vus = {}
         for r in racines:
             for chemin in [r, *r.rglob("*")] if r.exists() or r.is_symlink() else []:
@@ -707,8 +753,11 @@ def test_le_lancement_depose_aucun_fichier_hors_execution_et_config(monde):
 
 
 def test_le_config_dir_cree_est_prive(monde):
-    monde.preparer()
-    assert (monde.config.stat().st_mode & 0o077) == 0
+    # `preparer` pose la confiance, donc pre-cree le config dir : la preuve de la
+    # creation privee se fait ici sur `ecrire_profil`, config dir absent.
+    assert not monde.config.exists()
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    assert mode(monde.config) == 0o700
 
 
 def test_le_lancement_deux_fois_de_suite_est_accepte_et_idempotent(monde):
@@ -902,6 +951,7 @@ def depot_et_home_factices(monde, monkeypatch):
     monkeypatch.setattr(lanceur, "_depot", lambda: monde.depot)
     monkeypatch.setattr(lanceur, "_home", lambda: monde.home)
     monkeypatch.setenv("PATH", monde.base["PATH"])
+    monde.poser_confiance()
 
 
 def test_main_prepare_puis_cede_a_claude(monde, faux_moteur, depot_et_home_factices):
@@ -1321,7 +1371,7 @@ def test_un_settings_refuse_dit_quoi_faire_sans_citer_le_fichier(
     monde, faux_moteur, depot_et_home_factices, capsys, contenu
 ):
     reglage = monde.config / "settings.json"
-    monde.config.mkdir()
+    monde.config.mkdir(exist_ok=True)
     reglage.write_bytes(contenu)
     assert main(arguments(monde)) == 1
     err = capsys.readouterr().err
@@ -2295,7 +2345,16 @@ def test_sous_umask_022_les_parents_crees_sont_prives_aussi(monde):
     monde.preparer_puis_liberer(execution=execution, config=config)
     for chemin in (execution.parent, execution.parent.parent):
         assert mode(chemin) == 0o700, chemin
-    for chemin in (config.parent, config.parent.parent):
+
+
+def test_sous_umask_022_le_config_dir_et_ses_parents_crees_par_le_code_sont_prives(
+    monde,
+):
+    # Les parents de config sont crees par `ecrire_profil`, pas par la fixture.
+    config = monde.srv / "c" / "d" / "config"
+    assert not config.parent.exists()
+    ecrire_profil(monde.execution, config, rendre_profil())
+    for chemin in (config, config.parent, config.parent.parent):
         assert mode(chemin) == 0o700, chemin
 
 
@@ -2527,7 +2586,17 @@ def test_main_rend_1_sur_memory_error_sans_trace(
 
 # --- constat 8 : prompts ------------------------------------------------
 
-LANCER_MAIN = (
+POSE_CONFIANCE = """
+# D11 : la personne a accepte le dialogue de confiance, une fois, a la main.
+import json
+_c = Path(sys.argv[3])
+_c.mkdir(parents=True, exist_ok=True)
+if not (_c / ".claude.json").exists():
+    (_c / ".claude.json").write_text(json.dumps(
+        {"projects": {str(Path(sys.argv[2]).resolve()): {"hasTrustDialogAccepted": True}}}))
+"""
+
+LANCER_MAIN_SANS_POSE = (
     PROTECTION_FACTICE
     + """
 import sys
@@ -2535,12 +2604,16 @@ import time
 from pathlib import Path
 from sophia.lanceur import main
 # SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
+@@POSE@@
 _r = Path(sys.argv[2]).parent
 sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
                "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
                "--sorties", str(_r / "sorties")]))
 """
 )
+# Le meme lanceur, apres que la personne a accepte le dialogue de confiance (D11).
+LANCER_MAIN = LANCER_MAIN_SANS_POSE.replace("@@POSE@@", POSE_CONFIANCE)
+LANCER_MAIN_SANS_POSE = LANCER_MAIN_SANS_POSE.replace("@@POSE@@", "")
 
 REPONSE_VERSION = (
     f'if [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; exit 0; fi\n'
@@ -2600,8 +2673,12 @@ def test_main_sur_la_copie_intacte_va_jusqu_au_moteur_ecrit_par_le_banc(
 def test_un_prompt_casse_sort_proprement_de_main(copie, tmp_path, nom, panne):
     outils = banc_moteur(tmp_path)
     casser_prompt(copie, nom, panne)
+    # Le config dir existe, confiance posee a la main (D11) : le refus du prompt vient
+    # avant tout, et le lanceur n'y touche pas.
+    poser_confiance_fichier(tmp_path / "cfg", tmp_path / "run")
+    avant = (tmp_path / "cfg" / ".claude.json").read_bytes()
     sortie = copie.lancer(
-        LANCER_MAIN,
+        LANCER_MAIN_SANS_POSE,
         tmp_path / "run",
         tmp_path / "cfg",
         tmp_path / "jrn",
@@ -2611,7 +2688,9 @@ def test_un_prompt_casse_sort_proprement_de_main(copie, tmp_path, nom, panne):
     assert sortie.stderr.startswith("sophia : ")
     assert "Traceback" not in sortie.stderr
     assert sortie.stdout == ""
-    for cree in ("run", "cfg", "lecteur", "magasin", "sorties"):
+    assert [p.name for p in (tmp_path / "cfg").iterdir()] == [".claude.json"]
+    assert (tmp_path / "cfg" / ".claude.json").read_bytes() == avant
+    for cree in ("run", "lecteur", "magasin", "sorties"):
         assert not (tmp_path / cree).exists()
 
 
@@ -2826,6 +2905,7 @@ else:
 
 
 def lancer_echange(monde, enfants, moment, cible="sophia") -> Enfant:
+    monde.poser_confiance()
     enfant = enfants(
         ECHANGE,
         monde.execution,
@@ -4907,6 +4987,7 @@ sys.stdin.read()
 def test_sl4a1_seul_le_verrou_de_sophia_traverse_l_exec(monde, enfants, tmp_path):
     inventaire = tmp_path / "inventaire.py"
     inventaire.write_text(INVENTAIRE)
+    monde.poser_confiance()
     outils = tmp_path / "outils_exec"
     outils.mkdir()
     moteur = outils / "claude"
@@ -5458,3 +5539,554 @@ def test_sl4a1_c5_un_present_illisible_refuse_avec_sa_cause(monde, quoi):
     assert str(exc.value) == (
         f"pas un repertoire reel, ou illisible : {chemin} ({os.strerror(errno.EACCES)})"
     )
+
+
+# --- V0-2b2b SL4a2 : controle de confiance du dossier par le lanceur (D11) --------
+#
+# Contrat : registre V0-2b2b, « Avis expert SL4a2 ». Le lanceur n'accepte que
+# `projects[str(execution)]["hasTrustDialogAccepted"] is True` dans le `.claude.json`
+# du config dir, en lecture seule ; sinon il refuse en nommant le geste a la main.
+
+CLE = "hasTrustDialogAccepted"
+
+
+def ecrire_etat(monde, etat):
+    monde.config.mkdir(exist_ok=True)
+    fichier = monde.config / ".claude.json"
+    fichier.write_text(etat if isinstance(etat, str) else json.dumps(etat))
+    return fichier
+
+
+def etat_confiance(execution, valeur=True):
+    return {"projects": {str(execution): {CLE: valeur}}}
+
+
+def confiance(monde, config=None, execution=None, installe=True):
+    """`installe` : l'execution existe, a soi et inscriptible (D15) ; `False` la
+    laisse telle que le monde l'a (absente)."""
+    if installe and not (execution or monde.execution).exists():
+        (execution or monde.execution).mkdir(mode=0o700)
+    return lanceur.verifier_confiance_dossier(
+        config or monde.config, execution=execution or monde.execution
+    )
+
+
+def empreinte_fichier(fichier):
+    etat = os.lstat(fichier)
+    return (fichier.read_bytes(), etat.st_mtime_ns, etat.st_mode, etat.st_ino)
+
+
+def test_sl4a2_la_confiance_acceptee_est_acceptee(monde):
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    assert confiance(monde) is None
+
+
+def test_sl4a2_un_fichier_absent_est_refuse_et_le_dit(monde):
+    monde.config.mkdir(mode=0o700)
+    with pytest.raises(LancementRefuse, match="fichier absent"):
+        confiance(monde)
+
+
+def test_sl4a2_un_config_dir_absent_est_refuse(monde):
+    with pytest.raises(LancementRefuse, match="installation incomplete"):
+        confiance(monde)
+
+
+@pytest.mark.parametrize(
+    "etat,trouve",
+    [
+        ({}, "aucune entree pour ce repertoire"),
+        ({"projects": {}}, "aucune entree pour ce repertoire"),
+        ({"projects": {"/autre": {CLE: True}}}, "aucune entree pour ce repertoire"),
+        ({"projects": {"EXEC": {}}}, "cle absente"),
+        ({"projects": {"EXEC": {"autre": True}}}, "cle absente"),
+        ({"projects": {"EXEC": {CLE: False}}}, "valeur false"),
+        ({"projects": {"EXEC": {CLE: None}}}, "valeur null"),
+        ({"projects": {"EXEC": {CLE: 1}}}, "valeur 1"),
+        ({"projects": {"EXEC": {CLE: "true"}}}, 'valeur "true"'),
+        ({"projects": {"EXEC": {CLE: {"a": True}}}}, "valeur objet"),
+        ({"projects": {"EXEC": {CLE: [True]}}}, "valeur tableau"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else None,
+)
+def test_sl4a2_tout_ce_qui_n_est_pas_true_est_refuse_en_disant_ce_qui_est_trouve(
+    monde, etat, trouve
+):
+    texte = json.dumps(etat).replace("EXEC", str(monde.execution))
+    ecrire_etat(monde, texte)
+    with pytest.raises(LancementRefuse) as exc:
+        confiance(monde)
+    assert trouve in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "cle",
+    [
+        lambda e: f"{e}/",
+        lambda e: f"{e}/sous",
+        lambda e: f"{e.parent}/./{e.name}",
+        lambda e: f"{e.parent}/../{e.parent.name}/{e.name}",
+        lambda e: f"{e.parent}/",
+        lambda e: f"{e.parent}/ru",
+        lambda e: f"{e.parent}/autre",
+    ],
+    ids=[
+        "barre_finale",
+        "enfant",
+        "point",
+        "non_resolu",
+        "ancetre_barre_finale",
+        "prefixe_textuel",
+        "frere",
+    ],
+)
+def test_sl4a2_une_cle_de_projet_differente_du_texte_exact_est_refusee(monde, cle):
+    ecrire_etat(monde, {"projects": {cle(monde.execution): {CLE: True}}})
+    with pytest.raises(LancementRefuse, match="aucune entree pour ce repertoire"):
+        confiance(monde)
+
+
+# D13 (HA1) : le lanceur accepte comme le moteur, par heritage : l'entree du
+# repertoire d'execution OU d'un ancetre (texte exact, jusqu'a "/"), booleen strict.
+
+
+def _ancetre(monde, niveau):
+    return {"parent": monde.execution.parent, "grand_parent": monde.srv.parent}[niveau]
+
+
+@pytest.mark.parametrize("niveau", ["parent", "grand_parent"])
+def test_sl4a2_la_confiance_d_un_ancetre_est_acceptee(monde, niveau):
+    ecrire_etat(monde, etat_confiance(_ancetre(monde, niveau)))
+    assert confiance(monde) is None
+
+
+def test_sl4a2_la_confiance_de_la_racine_est_acceptee(monde):
+    ecrire_etat(monde, {"projects": {"/": {CLE: True}}})
+    assert confiance(monde) is None
+
+
+def test_sl4a2_un_ancetre_de_confiance_l_emporte_sur_un_run_false(monde):
+    ecrire_etat(
+        monde,
+        {
+            "projects": {
+                str(monde.execution.parent): {CLE: True},
+                str(monde.execution): {CLE: False},
+            }
+        },
+    )
+    assert confiance(monde) is None
+
+
+@pytest.mark.parametrize("valeur", [1, "true", {}], ids=["un", "texte", "objet"])
+def test_sl4a2_un_ancetre_non_booleen_est_refuse(monde, valeur):
+    ecrire_etat(monde, etat_confiance(monde.execution.parent, valeur))
+    with pytest.raises(LancementRefuse):
+        confiance(monde)
+
+
+def _refus_install(monde, **kw):
+    with pytest.raises(LancementRefuse) as exc:
+        confiance(monde, **kw)
+    return str(exc.value)
+
+
+def _exiger_install_incomplete(msg, *chemins):
+    assert "installation incomplete" in msg
+    for chemin in chemins:
+        assert str(chemin) in msg
+    assert "EXPLOITATION.md §3" in msg
+    assert "§3.8 (a)" in msg
+    assert "install -d" not in msg
+
+
+def _sans_root():
+    if os.geteuid() == 0:
+        pytest.skip("root ignore les droits d'ecriture : cas non simulable ici")
+
+
+def test_sl4a2_une_execution_inexistante_est_refusee_en_disant_l_installation_incomplete(
+    monde,
+):
+    assert not monde.execution.exists()
+    monde.config.mkdir()
+    _exiger_install_incomplete(_refus_install(monde, installe=False), monde.execution)
+
+
+def test_sl4a2_un_config_dir_inexistant_est_refuse_en_disant_l_installation_incomplete(
+    monde,
+):
+    monde.execution.mkdir()
+    assert not monde.config.exists()
+    _exiger_install_incomplete(_refus_install(monde), monde.config)
+
+
+def test_sl4a2_un_parent_de_config_absent_est_refuse_en_disant_l_installation_incomplete(
+    monde,
+):
+    monde.execution.mkdir()
+    config = monde.srv / "absent" / "config"
+    msg = _refus_install(monde, config=config)
+    _exiger_install_incomplete(msg, config)
+
+
+def test_sl4a2_un_config_absent_sous_un_parent_non_inscriptible_est_refuse(monde):
+    _sans_root()
+    monde.execution.mkdir()
+    monde.srv.chmod(0o555)
+    try:
+        _exiger_install_incomplete(_refus_install(monde), monde.config)
+    finally:
+        monde.srv.chmod(0o700)
+
+
+@pytest.mark.parametrize("quoi", ["execution", "config"])
+def test_sl4a2_un_repertoire_present_mais_non_inscriptible_est_refuse(monde, quoi):
+    _sans_root()
+    monde.execution.mkdir()
+    monde.config.mkdir()
+    cible = getattr(monde, quoi)
+    cible.chmod(0o555)
+    try:
+        _exiger_install_incomplete(_refus_install(monde), cible)
+    finally:
+        cible.chmod(0o700)
+
+
+@pytest.mark.parametrize("quoi", ["execution", "config"])
+def test_sl4a2_un_repertoire_d_un_autre_compte_est_refuse(monde, monkeypatch, quoi):
+    """Seul root peut donner un repertoire : on simule un autre compte courant."""
+    monde.execution.mkdir()
+    monde.config.mkdir()
+    reel = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: reel + 4242)
+    cible = getattr(monde, quoi)
+    msg = _refus_install(monde)
+    _exiger_install_incomplete(msg, cible)
+
+
+def test_sl4a2_tout_present_sans_confiance_donne_le_geste_et_pas_l_installation(
+    monde,
+):
+    monde.execution.mkdir(mode=0o700)
+    monde.config.mkdir(mode=0o700)
+    msg = _refus_install(monde)
+    assert "installation incomplete" not in msg
+    assert "env -C" in msg
+    assert "/exit" in msg
+    assert "jq" in msg
+    assert "claude" in msg
+
+
+def _metadonnees(racine):
+    vus = {}
+    for chemin in [racine, *racine.rglob("*")]:
+        etat = os.lstat(chemin)
+        contenu = (
+            chemin.read_bytes()
+            if chemin.is_file() and not chemin.is_symlink()
+            else None
+        )
+        vus[str(chemin)] = (etat.st_mode, etat.st_mtime_ns, etat.st_ino, contenu)
+    return vus
+
+
+@pytest.mark.parametrize("cas", ["execution", "config", "parent", "tout_present"])
+def test_sl4a2_les_sondes_de_l_installation_n_ecrivent_rien(monde, cas):
+    if cas != "execution":
+        monde.execution.mkdir(mode=0o700)
+    if cas not in ("config", "parent"):
+        monde.config.mkdir(mode=0o700)
+    config = monde.srv / "absent" / "config" if cas == "parent" else monde.config
+    avant = _metadonnees(monde.srv)
+    with pytest.raises(LancementRefuse):
+        confiance(monde, config=config, installe=False)
+    assert _metadonnees(monde.srv) == avant
+
+
+@pytest.mark.parametrize("quoi", ["execution", "config"])
+def test_sl4a2_l_acceptation_ne_depend_pas_des_sondes_d_installation(monde, quoi):
+    """La confiance `true` est acceptee meme si l'installation parait incomplete :
+    les sondes ne portent que le message de refus."""
+    _sans_root()
+    monde.execution.mkdir()
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    cible = getattr(monde, quoi)
+    cible.chmod(0o555)
+    try:
+        assert confiance(monde) is None
+    finally:
+        cible.chmod(0o700)
+
+
+def test_sl4a2_l_acceptation_ne_demande_pas_que_l_execution_existe(monde):
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    assert not monde.execution.exists()
+    assert confiance(monde, installe=False) is None
+
+
+def test_sl4a2_un_ancetre_de_confiance_est_accepte_meme_execution_absente(monde):
+    ecrire_etat(monde, etat_confiance(monde.execution.parent))
+    assert confiance(monde, installe=False) is None
+
+
+def test_sl4a2_la_confiance_d_un_autre_repertoire_ne_suffit_pas(monde):
+    ecrire_etat(
+        monde,
+        {
+            "projects": {
+                str(monde.execution): {CLE: False},
+                str(monde.lecteur): {CLE: True},
+            }
+        },
+    )
+    with pytest.raises(LancementRefuse, match="valeur false"):
+        confiance(monde)
+
+
+def test_sl4a2_config_json_present_est_refuse_meme_avec_un_etat_de_confiance_valide(
+    monde,
+):
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    (monde.config / ".config.json").write_text("{}")
+    with pytest.raises(LancementRefuse, match=r"\.config\.json"):
+        confiance(monde)
+
+
+def test_sl4a2_config_json_present_est_refuse_meme_sans_claude_json(monde):
+    monde.config.mkdir()
+    (monde.config / ".config.json").write_text("{}")
+    with pytest.raises(LancementRefuse, match=r"\.config\.json"):
+        confiance(monde)
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    ["", "{", "[]", "null", '"x"', "1", '{"projects": []}', '{"projects": 1}'],
+)
+def test_sl4a2_un_etat_illisible_ou_de_mauvaise_forme_est_refuse(monde, contenu):
+    ecrire_etat(monde, contenu)
+    with pytest.raises(LancementRefuse, match="illisible ou invalide"):
+        confiance(monde)
+
+
+def test_sl4a2_un_projet_non_objet_est_refuse_comme_illisible(monde):
+    ecrire_etat(monde, {"projects": {str(monde.execution): True}})
+    with pytest.raises(LancementRefuse, match="illisible ou invalide"):
+        confiance(monde)
+
+
+@pytest.mark.parametrize(
+    "forme", ["lien_casse", "lien_repertoire", "repertoire", "fifo"]
+)
+def test_sl4a2_un_claude_json_lien_ou_non_regulier_est_refuse(monde, forme):
+    monde.config.mkdir()
+    fichier = monde.config / ".claude.json"
+    if forme == "lien_casse":
+        fichier.symlink_to(monde.racine / "rien.json")
+    elif forme == "lien_repertoire":
+        fichier.symlink_to(monde.config)
+    elif forme == "repertoire":
+        fichier.mkdir()
+    else:
+        os.mkfifo(fichier)
+    with pytest.raises(LancementRefuse):
+        confiance(monde)
+
+
+@pytest.mark.parametrize(
+    "extra,motif",
+    [
+        ({"mcpServers": {"x": {}}}, "serveurs MCP"),
+        ({"env": {"A": "1"}}, "variables d'environnement"),
+    ],
+)
+def test_sl4a2_les_verdicts_mcp_et_env_restent_appliques(monde, extra, motif):
+    ecrire_etat(monde, {**etat_confiance(monde.execution), **extra})
+    with pytest.raises(LancementRefuse, match=motif):
+        confiance(monde)
+
+
+def test_sl4a2_un_mcp_par_projet_reste_refuse_malgre_la_confiance(monde):
+    etat = etat_confiance(monde.execution)
+    etat["projects"][str(monde.execution)]["mcpServers"] = {"x": {}}
+    ecrire_etat(monde, etat)
+    with pytest.raises(LancementRefuse, match="serveurs MCP"):
+        confiance(monde)
+
+
+def test_sl4a2_un_claude_json_absent_reste_accepte_par_les_controles_du_lecteur(
+    monde,
+):
+    """D2 : le `-p` du Lecteur ne depend pas de la confiance ; le tronc commun
+    laisse passer l'absence du fichier."""
+    monde.config.mkdir()
+    lanceur._exiger_sans_mcp(monde.config / ".claude.json")
+    assert verifier_config(monde, monde.config) == monde.config
+
+
+@pytest.mark.parametrize(
+    "etat",
+    [
+        etat_confiance("EXEC"),
+        etat_confiance("EXEC", False),
+        {"projects": {}},
+        {"projects": {"EXEC": {}}},
+    ],
+    ids=["accepte", "false", "sans_entree", "sans_cle"],
+)
+def test_sl4a2_le_controle_ne_change_ni_contenu_ni_metadonnees(monde, etat):
+    fichier = ecrire_etat(monde, json.dumps(etat).replace("EXEC", str(monde.execution)))
+    fichier.chmod(0o640)
+    os.utime(fichier, ns=(10**18, 10**18))
+    avant = empreinte_fichier(fichier)
+    arbre = monde.arbre(monde.config)
+    with contextlib.suppress(LancementRefuse):
+        confiance(monde)
+    assert empreinte_fichier(fichier) == avant
+    assert monde.arbre(monde.config) == arbre
+
+
+def test_sl4a2_le_message_de_refus_donne_le_geste_et_la_verification(monde):
+    fichier = ecrire_etat(monde, etat_confiance(monde.execution, False))
+    compte = pwd.getpwuid(os.getuid()).pw_name
+    with pytest.raises(LancementRefuse) as exc:
+        confiance(monde)
+    message = str(exc.value)
+    assert str(monde.execution) in message
+    assert str(fichier) in message
+    assert "valeur false" in message
+    assert (
+        f"sudo -u {compte} -i env -C {monde.execution} "
+        f"CLAUDE_CONFIG_DIR={monde.config} claude"
+    ) in message
+    assert "/exit" in message
+    assert "jq" in message
+    assert "hasTrustDialogAccepted" in message
+
+
+def test_sl4a2_les_chemins_a_espaces_et_guillemets_sont_cites(tmp_path):
+    execution = tmp_path / "un run" / "l'ete"
+    config = tmp_path / "ma config" / 'a"b'
+    # D15 : le message D11 n'apparait que si execution et config existent, au compte.
+    config.mkdir(parents=True, mode=0o700)
+    execution.mkdir(parents=True, mode=0o700)
+    with pytest.raises(LancementRefuse) as exc:
+        lanceur.verifier_confiance_dossier(config, execution=execution)
+    message = str(exc.value)
+    compte = shlex.quote(pwd.getpwuid(os.getuid()).pw_name)
+    assert (
+        f"sudo -u {compte} -i env -C {shlex.quote(str(execution))} "
+        f"CLAUDE_CONFIG_DIR={shlex.quote(str(config))} claude"
+    ) in message
+    assert shlex.quote(str(config / ".claude.json")) in message
+    assert shlex.quote(f'.projects["{execution}"].hasTrustDialogAccepted') in message
+
+
+# --- branchement dans preparer_lancement ------------------------------------------
+
+
+def test_sl4a2_preparer_sans_confiance_refuse_avant_d_ecrire_quoi_que_ce_soit(monde):
+    ecrire_etat(monde, etat_confiance(monde.execution, False))
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse, match="confiance du dossier"):
+        monde.preparer(confiance=False)
+    assert monde.arbre(monde.racine) == avant
+    assert not (monde.execution / VERROU).exists()
+    assert not (monde.lecteur / VERROU).exists()
+
+
+def test_sl4a2_preparer_sans_config_dir_refuse_sans_le_creer(monde):
+    with pytest.raises(LancementRefuse, match="installation incomplete"):
+        monde.preparer(confiance=False)
+    assert not monde.config.exists()
+    assert not (monde.execution / ".claude").exists()
+
+
+def test_sl4a2_un_lien_vers_un_etat_regulier_reste_suivi_pour_la_confiance(monde):
+    """Meme regle que `_exiger_sans_mcp` (test_un_lien_vers_un_etat_regulier_...)."""
+    vrai = monde.racine / "vrai.json"
+    vrai.write_text(json.dumps(etat_confiance(monde.execution)))
+    monde.config.mkdir()
+    (monde.config / ".claude.json").symlink_to(vrai)
+    assert confiance(monde) is None
+
+
+def test_sl4a2_preparer_avec_confiance_reussit_et_ne_touche_pas_le_fichier(monde):
+    fichier = ecrire_etat(monde, etat_confiance(monde.execution))
+    avant = empreinte_fichier(fichier)
+    monde.preparer_puis_liberer(confiance=False)
+    assert empreinte_fichier(fichier) == avant
+
+
+def test_sl4a2_la_confiance_du_lecteur_n_est_pas_exigee(monde):
+    """Un `.claude.json` sans entree pour le Lecteur ne gene pas : `-p` n'en pose
+    pas (D2)."""
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    assert (
+        str(monde.lecteur)
+        not in json.loads((monde.config / ".claude.json").read_text())["projects"]
+    )
+    monde.preparer_puis_liberer(confiance=False)
+
+
+def test_sl4a2_la_confiance_du_lecteur_seule_ne_suffit_pas_a_sophia(monde):
+    ecrire_etat(monde, etat_confiance(monde.lecteur))
+    with pytest.raises(LancementRefuse, match="aucune entree pour ce repertoire"):
+        monde.preparer(confiance=False)
+
+
+def test_sl4a2_la_cle_est_le_repertoire_resolu_pas_le_lien_passe(monde):
+    lien = monde.srv / "lien_run"
+    lien.symlink_to(monde.execution)
+    ecrire_etat(monde, etat_confiance(monde.execution))
+    monde.preparer_puis_liberer(execution=lien, confiance=False)
+    # La cle au nom du lien, elle, n'est pas celle que le moteur lit.
+    ecrire_etat(monde, etat_confiance(lien))
+    with pytest.raises(LancementRefuse, match="aucune entree pour ce repertoire"):
+        monde.preparer(execution=lien, confiance=False)
+
+
+def test_sl4a2_un_drapeau_retire_pendant_version_est_refuse_et_les_verrous_rendus(
+    monde, enfants
+):
+    """Revalidation sous verrou apres `--version`, qui peut reecrire l'etat."""
+    fichier = ecrire_etat(monde, etat_confiance(monde.execution))
+    monde.moteur.write_text(
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; '
+        f"echo '{{}}' > '{fichier}'; exit 0; fi\nexit 99\n"
+    )
+    with pytest.raises(LancementRefuse, match="confiance du dossier"):
+        monde.preparer(confiance=False)
+    exiger_libre(enfants, monde.execution)
+    exiger_libre(enfants, monde.lecteur)
+
+
+@pytest.mark.parametrize("brut", ["\u202e", "\u0085"], ids=["U+202E", "U+0085"])
+def test_sl4a2_une_valeur_non_ascii_apparait_echappee_dans_le_refus(monde, brut):
+    ecrire_etat(
+        monde,
+        {"projects": {str(monde.execution): {CLE: "x\u202ey\u0085z"}}},
+    )
+    with pytest.raises(LancementRefuse) as e:
+        confiance(monde)
+    message = str(e.value)
+    assert "\\u202e" in message
+    assert "\\u0085" in message
+    assert brut not in message
+
+
+def test_sl4a2_main_sans_confiance_rend_1_nomme_le_geste_et_ne_lance_pas(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    fichier = monde.config / ".claude.json"
+    fichier.unlink()
+    # D15 : execution presente, au compte, 0700 -> message D11 et non « incomplete ».
+    monde.execution.mkdir(mode=0o700, exist_ok=True)
+    assert main(arguments(monde)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("sophia : ")
+    assert "Traceback" not in err
+    assert "confiance du dossier" in err
+    assert "/exit" in err
+    assert faux_moteur["exec"] == []
