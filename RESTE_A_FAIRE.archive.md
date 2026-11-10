@@ -42,3 +42,31 @@
 ### En cours / V0-2 / V0-2b2b — archive le 2026-11-10
 
 - ~~**SL3 Contrat de sortie `-p`** : `src/sophia/sortie_claude_code.py` (schema `--json-schema` derive de `SCHEMA_LECTEUR` ; lecteur d'enveloppe `lire_enveloppe` : `subtype` success + `is_error` false + `structured_output` objet, `result` jamais lu) ; liste `INVISIBLES` etendue (D10) dans `sortie_lecteur` ; prompt du Lecteur (CR4) corrige (pays IBAN, null seulement si admis, une seule ligne) ; module ajoute a la zone de risque du manifeste. Les restes ouverts (invisibles hors D10, rejets de sortie entiere, devise hors enum, cote moteur ECMA, survivants de mutation, mesure VM avant SL4b) ne sont pas archives : ils restent dans le fichier actif, rattaches a SL4b et a « Hors 2b2b »~~ ✅ **fait** (2026-11-10) — PR #8, merge f53ac33
+
+### V0-2 / V0-2b2b — archive le 2026-11-10
+
+- ~~**SL4a1 Arborescence du lanceur et execution du Lecteur** — **FAIT sur la
+      branche `v0-2b2b-sl4a1`, NON FUSIONNE** (PR a venir ; CR8 commite en 1c8b305,
+      le reste non commite au 2026-11-10 ; a archiver a la fusion). Decisions D11 a D14
+      prises le 2026-11-10 : D11 profil du Lecteur ecrit au lancement de Sophia sous
+      verrou propre ; D12 trois arguments `--repertoire-lecteur`, `--magasin`,
+      `--sorties` ; D13 sorties hors des deux cwd, disjointes du magasin ; D14
+      `boite_entree` dans l'execution de Sophia = refus + consigne de migration.
+      Livre : exec du Lecteur (boite chez lui, D5, contenu ferme par execution
+      `CONTENU_EXECUTION_SOPHIA`/`_LECTEUR`) ; magasin et sorties hors cwd, crees
+      0700 par le lanceur ; disjonctions textuelle et par identite ; garde du parent ;
+      module neutre `repertoires.py` (CR8) ; garde CR2 (bancs). Trois passes adverses
+      (classe max C3), budget epuise ; controle par `mountinfo` retire par decision.
+      **Restes ouverts (hors frontiere, consignes dans `docs/EXPLOITATION.md` §1)** :
+      alias par montage d'un descendant, empilement, casse sans nom existant,
+      overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin d'`executer`
+      (fermable par `fchdir`) ; ACL non lues ; parent du config dir sans garde ;
+      `OSError` brute d'`ecrire_profil`/`prendre_verrou`. **Avant de fusionner** :
+      PR, merge, puis archivage de cette entree. Mesure (c) faite le 2026-11-10 (voir
+      ci-dessous).
+      - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** : MESURE FAITE le
+        2026-11-10 (registre `sophia-mesures-vm.md`, « Mesure (c) avant SL4a ») : deux
+        lancements du lanceur, `/srv/sophia/config/skills` jamais cree, second
+        lancement non refuse. La deduction de M2 ne tient donc pas sous les reglages du
+        lanceur : sans objet sous le lanceur. Reste vrai qu'une session hors lanceur,
+        synchro active, recreerait le repertoire (et le lancement suivant serait refuse).~~ ✅ **fait** (2026-11-10) — PR #9, fusionnee dans `main` (merge 58ba3f7 ; commits 1c8b305, 72ccfb3, b490c2a)

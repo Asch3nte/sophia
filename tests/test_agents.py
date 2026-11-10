@@ -509,6 +509,13 @@ import sys
 from pathlib import Path
 from sophia.lanceur import main
 # SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
+# D11 : la personne a accepte le dialogue de confiance, une fois, a la main.
+import json
+_c = Path(sys.argv[3])
+_c.mkdir(parents=True, exist_ok=True)
+if not (_c / ".claude.json").exists():
+    (_c / ".claude.json").write_text(json.dumps(
+        {"projects": {str(Path(sys.argv[2]).resolve()): {"hasTrustDialogAccepted": True}}}))
 _r = Path(sys.argv[2]).parent
 sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
                "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),

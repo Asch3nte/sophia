@@ -150,7 +150,11 @@ M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
   acceptee** (aucune entree `projects` pour le cwd, `hasTrustDialogAccepted`
   jamais pose, `-p` n'en ecrit pas). Statut : Mesure (2026-11-09, registre de
   mesures, M7). En interactif, les hooks ne s'executent pas tant que
-  `hasTrustDialogAccepted` n'est pas pose : Documente, non mesure (M7).
+  `hasTrustDialogAccepted` n'est pas pose : Documente, non mesure (M7). Le
+  lanceur refuse la session interactive sans ce drapeau pour son repertoire
+  d'execution ou l'un de ses ancetres (heritage du moteur : lu dans le binaire
+  2.1.321, non mesure ; D13) (V0-2b2b SL4a2, branche non fusionnee ; EXPLOITATION.md §3.8 c) :
+  ceinture, sur cette premisse documentee ; le `-p` du Lecteur n'en depend pas.
 - **Reglages invalides en `-p`** : « Settings files that fail validation are
   silently ignored in this mode » — un `.claude/settings.json` rejete ferait
   disparaitre `deny` et crochets sans erreur. Statut : lu dans `claude --help`

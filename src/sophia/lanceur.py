@@ -16,6 +16,7 @@ import os
 import pwd
 import re
 import selectors
+import shlex
 import shutil
 import stat
 import subprocess
@@ -435,14 +436,29 @@ def _exiger_sans_mcp(fichier: Path) -> None:
     `construire_environnement` (passe 2, non verifie ici) ; `env: {}`, valeur par
     defaut du moteur, passe.
     """
+    etat = _lire_etat_moteur(fichier)
+    if etat is not None:
+        _exiger_etat_sans_mcp(etat, fichier)
+
+
+def _lire_etat_moteur(fichier: Path) -> dict | None:
+    """L'etat du moteur analyse, `None` s'il est absent ; refus s'il est illisible.
+
+    Invalide ou autre chose qu'un objet JSON compte comme illisible.
+    """
     if not _present(fichier):
-        return
+        return None
     try:
         etat = json.loads(_lire_regulier(fichier))
     except (OSError, ValueError, RecursionError, MemoryError) as erreur:
         raise LancementRefuse(f"illisible ou invalide : {fichier}") from erreur
     if not isinstance(etat, dict):
         raise LancementRefuse(f"illisible ou invalide : {fichier}")
+    return etat
+
+
+def _exiger_etat_sans_mcp(etat: dict, fichier: Path) -> None:
+    """Les verdicts de `_exiger_sans_mcp` sur `etat`, deja lu depuis `fichier`."""
     env = etat.get("env", {})
     if not isinstance(env, dict) or env:
         raise LancementRefuse(
@@ -471,6 +487,150 @@ def _exiger_sans_etat_historique(fichier: Path) -> None:
     raise LancementRefuse(
         f"etat historique du moteur : {fichier} ; donner un config dir dedie a Sophia"
     )
+
+
+def verifier_confiance_dossier(config: Path, *, execution: Path) -> None:
+    """Refuse la session interactive si `execution` n'a pas la confiance du dossier.
+
+    `config` et `execution` sont deja resolus. Accepte si, dans
+    `<config>/.claude.json`, `projects[k].hasTrustDialogAccepted` vaut le booleen
+    JSON `true` (`is True`, pas la verite JS) pour `k` le texte de `execution` ou
+    de l'un de ses ancetres jusqu'a `/` (decision de la personne du 2026-11-10,
+    D13). Une entree non `true` sur `execution` n'empeche pas un ancetre `true` de
+    valoir. C'est la regle du moteur : `jD()` teste l'entree du repertoire courant
+    puis `Wy()`/`jy()` remontent par `..` jusqu'a `/`, la cle etant
+    `path.normalize(resolve(cwd))` [lu dans le binaire 2.1.321 par la passe
+    adverse 1 de SL4a2, registre du lot ; non mesure]. Sinon (fichier absent, ou
+    rien de `true` sur la chaine) refuse en nommant ce qui a ete trouve pour
+    `execution` et le geste qui pose le drapeau ; si `execution` ou `config` manque
+    ou n'est pas utilisable par le compte, le refus renvoie d'abord aux gestes root
+    (D15, `_refus_confiance`). N'ecrit rien et ne repare rien : le moteur pose le
+    drapeau quand on accepte son dialogue.
+
+    Propre a la session interactive : en `-p`, les crochets tournent sans confiance
+    et `-p` n'ecrit pas d'entree `projects` (mesure le 2026-11-09, M7, DOMAINE.md),
+    d'ou une etape hors de `verifier_config_dir` et de `_verifier_chemins`, que le
+    lancement `-p` du Lecteur reprendra. Ceinture seulement : qu'en interactif les
+    crochets ne tournent pas sans confiance est documente, non mesure (M7).
+
+    `.claude.json` n'est lu qu'apres la garde de `ETAT_HISTORIQUE`, une seule fois
+    dans cette etape : les verdicts de `_exiger_sans_mcp` et celui-ci portent sur la
+    meme lecture (`verifier_config_dir` relit le fichier au tronc commun). Le
+    fichier peut changer apres ce controle, moteur compris (meme reserve que
+    `_exiger_sans_mcp`).
+    """
+    _exiger_sans_etat_historique(config / ETAT_HISTORIQUE)
+    fichier = config / ETAT_UTILISATEUR
+    etat = _lire_etat_moteur(fichier)
+    if etat is None:
+        raise LancementRefuse(
+            _refus_confiance(config, execution, fichier, "fichier absent")
+        )
+    _exiger_etat_sans_mcp(etat, fichier)
+    # `_exiger_etat_sans_mcp` a refuse un `projects` qui ne serait pas un objet
+    # d'objets.
+    projets = etat.get("projects", {})
+    chaine = (PurePosixPath(execution), *PurePosixPath(execution).parents)
+    if any(
+        projets.get(str(repertoire), {}).get("hasTrustDialogAccepted") is True
+        for repertoire in chaine
+    ):
+        return
+    projet = projets.get(str(execution))
+    if projet is None:
+        trouve = "aucune entree pour ce repertoire"
+    elif "hasTrustDialogAccepted" not in projet:
+        trouve = "cle absente"
+    else:
+        trouve = f"valeur {_apercu_json(projet['hasTrustDialogAccepted'])}"
+    raise LancementRefuse(_refus_confiance(config, execution, fichier, trouve))
+
+
+def _refus_confiance(config: Path, execution: Path, fichier: Path, trouve: str) -> str:
+    """Le message de refus de `verifier_confiance_dossier`, geste et verification.
+
+    Si `execution` ou `config` manque, ou n'est pas un repertoire au compte courant
+    et inscriptible par lui, l'installation est incomplete. Config, ou run absent : le
+    geste (a) ne pourrait pas poser le drapeau (`env -C` echoue sur un repertoire
+    absent ; sous `/srv/sophia` root 0755, le compte ne peut pas creer `config`, donc
+    `.claude.json` non plus). Run present mais non inscriptible ou pas au compte : le
+    lanceur ne pourrait ensuite ni prendre son verrou (`.sophia-verrou`) ni ecrire le
+    profil (passes adverses 1 a 3 de SL4a2, registre du lot). Le message nomme alors les
+    chemins et leur cause et renvoie aux gestes root d'EXPLOITATION.md §3, puis au
+    geste §3.8 (a), sans calculer de commande de creation (decision de la personne
+    du 2026-11-10, D15). Les sondes ne font que `stat` et `access`.
+
+    Sinon, le geste (decision de la personne du 2026-11-10, D11) lance `claude` a la
+    main, sans le lanceur : celui-ci refuserait avant que le dialogue ne s'affiche.
+    Le repertoire d'execution est au compte en 0700 (EXPLOITATION.md §3) : `cd` se
+    fait sous le compte (`env -C`) ; `-i` donne le `PATH` ou se trouve `claude`
+    (EXPLOITATION.md §2.5).
+    """
+    manques = [
+        f"{shlex.quote(str(chemin))} {cause}"
+        for chemin in (execution, config)
+        if (cause := _cause_installation(chemin)) is not None
+    ]
+    debut = (
+        f"confiance du dossier non acceptee pour {execution} dans {fichier} : {trouve}"
+    )
+    if manques:
+        return (
+            f"{debut} ; installation incomplete : {' ; '.join(manques)} ; faire "
+            "d'abord les gestes root de docs/EXPLOITATION.md §3 (en-tete : "
+            "repertoire d'execution et config dir au compte en 0700), puis le geste "
+            "§3.8 (a)"
+        )
+    compte = shlex.quote(_nom_compte())
+    filtre = f".projects[{json.dumps(str(execution), ensure_ascii=False)}]"
+    filtre += ".hasTrustDialogAccepted"
+    return (
+        f"{debut} ; geste, une fois, par ssh : `sudo -u {compte} -i env -C "
+        f"{shlex.quote(str(execution))} "
+        f"CLAUDE_CONFIG_DIR={shlex.quote(str(config))} claude`, accepter le "
+        "dialogue de confiance, quitter aussitot (/exit) ; verifier : "
+        f"`sudo -u {compte} jq {shlex.quote(filtre)} "
+        f"{shlex.quote(str(fichier))}` (attendu : true)"
+    )
+
+
+def _cause_installation(chemin: Path) -> str | None:
+    """Ce qui empeche le compte courant de se servir du repertoire `chemin`, ou None.
+
+    N'ecrit rien et ne leve pas : une `OSError` de `stat` autre qu'une absence rend
+    « illisible ».
+    """
+    try:
+        etat = os.stat(chemin)
+    except FileNotFoundError, NotADirectoryError:
+        return "absent"
+    except OSError:
+        return "illisible"
+    if not stat.S_ISDIR(etat.st_mode):
+        return "pas un repertoire"
+    if etat.st_uid != os.geteuid():
+        return "pas au compte courant"
+    if not os.access(chemin, os.W_OK | os.X_OK, effective_ids=True):
+        return "non inscriptible par le compte courant"
+    return None
+
+
+def _nom_compte() -> str:
+    """Le nom du compte courant pour `sudo -u`, ou `#<uid>` s'il manque a la base."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return f"#{os.getuid()}"
+
+
+def _apercu_json(valeur: object) -> str:
+    """`valeur` en JSON court pour un message : ni objet ni tableau deroules."""
+    if isinstance(valeur, dict):
+        return "objet"
+    if isinstance(valeur, list):
+        return "tableau"
+    texte = json.dumps(valeur, ensure_ascii=True)
+    return texte if len(texte) <= 60 else f"{texte[:57]}..."
 
 
 def verifier_config_dir(
@@ -1148,7 +1308,12 @@ def preparer_lancement(
     session (`version_moteur`, remplacable pour ne pas lancer le moteur) : profil et
     journal sont alors en place, `--version` ne trouve rien que la session ne
     trouverait. En dessous de `VERSION_MOTEUR_MIN`, `onFailure` n'est pas honore et
-    un crochet en echec laisse passer : refus.
+    un crochet en echec laisse passer : refus. La confiance du dossier de Sophia
+    (`verifier_confiance_dossier`) est exigee apres la premiere passe des chemins,
+    puis de nouveau sous les verrous, apres la version du moteur. Le refus de cette
+    revalidation arrive apres l'ecriture des profils, du magasin / des sorties et du
+    journal (inevitable : `--version` d'abord) : « refus avant ecriture » ne vaut que
+    pour la premiere passe.
     """
     chemins = _verifier_chemins(
         repertoire_execution,
@@ -1161,6 +1326,7 @@ def preparer_lancement(
         home=home,
         settings=rendre_settings_utilisateur(),
     )
+    verifier_confiance_dossier(chemins.config, execution=chemins.execution)
     crochet = commande_crochet()
     profil = rendre_profil(
         principal=AGENT_PRINCIPAL,
@@ -1201,6 +1367,9 @@ def preparer_lancement(
             verifier_version_moteur(
                 version_moteur(commande[0], environnement, chemins.execution)
             )
+            # Apres `--version`, qui lance le moteur sur ce config dir et pourrait
+            # reecrire .claude.json (non mesure).
+            verifier_confiance_dossier(chemins.config, execution=chemins.execution)
         finally:
             os.close(verrou_lecteur)
     except BaseException:
