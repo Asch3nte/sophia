@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sophia.agents import (
+    AGENT_PRINCIPAL,
     CAPACITES_PAR_DROIT,
     PRINCIPAUX,
     Capacite,
@@ -377,6 +378,14 @@ def rendre_settings_managed() -> str:
     `disableSideloadFlags` a leur premier niveau (`zq()`). Sans eux, un mod pourrait
     approuver ce que les refus et le crochet refusent (avis expert V0-2a §1, non
     verifie ici).
+
+    `disableClaudeAiConnectors` et `permissions.deny` tiennent face a un settings de
+    projet invalide (mesure le 2026-11-10, moteur 2.1.322) ; les refus propres au projet
+    et les crochets, eux, sont alors perdus : la preuve de crochet reste necessaire.
+    `deny` est l'intersection des refus rendus des profils sophia et du Lecteur, dans
+    l'ordre du profil sophia. Le Lecteur PERMET `StructuredOutput` (mesure le
+    2026-11-10 : absent de son refus rendu), donc l'intersection l'exclut d'elle-meme ;
+    le filtre explicite de `_refus_communs` est une garde.
     """
     return _json(
         {
@@ -384,7 +393,26 @@ def rendre_settings_managed() -> str:
             "pluginConfigs": {
                 _MODULE_SECURITE: {"options": {"allowManagedModsOnly": True}}
             },
+            "disableClaudeAiConnectors": True,
+            "permissions": {"deny": list(_refus_communs())},
         }
+    )
+
+
+def _refus_communs() -> tuple[str, ...]:
+    """Les refus que les profils sophia et Lecteur rendent tous deux, dans l'ordre
+    du profil sophia.
+
+    Le Lecteur permet `StructuredOutput` : l'intersection l'exclut d'elle-meme. Le
+    filtre explicite est une garde : si les deux profils le refusaient un jour, le
+    managed le refuserait globalement et casserait le Lecteur."""
+    (lecteur,) = PRINCIPAUX - {AGENT_PRINCIPAL}
+    refus_sophia = refus_du_profil(agents_du_profil(AGENT_PRINCIPAL, None))
+    refus_lecteur = refus_du_profil(agents_du_profil(lecteur, None))
+    return tuple(
+        regle
+        for regle in refus_sophia
+        if regle in refus_lecteur and regle != "StructuredOutput"
     )
 
 

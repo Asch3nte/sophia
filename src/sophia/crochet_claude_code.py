@@ -90,6 +90,11 @@ EVENEMENTS: Mapping[str, Evenement] = {
 }
 
 TAILLE_MAX_ENTREE = 2**20
+# PostToolUse et PostToolUseFailure portent le resultat de l'outil, donc le contenu
+# d'un PDF lu (`document.TAILLE_MAX_PDF`, 4 Mio) : 8 Mio (2**23) est choisie d'apres
+# elle (4/3 x 4 Mio en base64, ~5,33 Mio, plus la marge de l'enveloppe JSON) ; un banc
+# tient l'inegalite. Decodage de 14 Mo mesure a ~26 ms (+27 Mio) le 2026-11-10.
+TAILLE_MAX_ENTREE_APRES_OUTIL = 2**23
 # Sous le timeout rendu (10 s) : le refus vient d'ici avant que le moteur abandonne.
 ECHEANCE_S = 2.0
 # Sans effet tant que le canal est absent ; borne basse de `valider`.
@@ -407,6 +412,14 @@ def traiter(
         return _issue_en_echec(evenement)
 
 
+def borne_entree(evenement: str) -> int:
+    """La borne de stdin pour `evenement` : large apres l'outil, `TAILLE_MAX_ENTREE`
+    pour tout autre, evenement inconnu compris."""
+    if evenement in (APRES_OUTIL, ECHEC_OUTIL):
+        return TAILLE_MAX_ENTREE_APRES_OUTIL
+    return TAILLE_MAX_ENTREE
+
+
 def _cle_de_controle(donnees: object) -> bool:
     """Vrai si une cle, a n'importe quel niveau, porte un caractere de controle."""
     pile = [donnees]
@@ -434,7 +447,7 @@ def _traiter(
         return _refus(Motif.ENTREE_INVALIDE)
     apres_coup = evenement in (APRES_OUTIL, ECHEC_OUTIL)
     try:
-        donnees = decoder_strict(entree, TAILLE_MAX_ENTREE)
+        donnees = decoder_strict(entree, borne_entree(evenement))
     except SortieRejetee:
         donnees = None
     if (
@@ -577,7 +590,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
                 _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
             return _issue_en_echec(argv[0] if argv else "")
         evenement, execution, journal, principal = arguments
-        entree = sys.stdin.buffer.read(TAILLE_MAX_ENTREE + 1)
+        entree = sys.stdin.buffer.read(borne_entree(evenement) + 1)
         return traiter(
             evenement,
             entree,
@@ -595,7 +608,7 @@ def main(
     *,
     lire_attributs: LireAttributs = lire_attributs_fd,
 ) -> int:
-    """Lit stdin, au plus `TAILLE_MAX_ENTREE` octets, et rend l'issue en `ECHEANCE_S`.
+    """Lit stdin (`borne_entree(evenement)` octets, +1) et rend l'issue en `ECHEANCE_S`.
 
     L'alarme interrompt une lecture de stdin jamais fermee (mesure le 2026-11-08) ;
     pour un verrou de journal tenu, c'est la regle de la PEP 475 (un gestionnaire qui

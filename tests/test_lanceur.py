@@ -39,7 +39,6 @@ from sophia.lanceur import (
     CONTENU_EXECUTION_SOPHIA,
     FS_APPEND_FL,
     FS_IOC_GETFLAGS,
-    VERSION_MOTEUR_MIN,
     LancementRefuse,
     commande_crochet,
     construire_commande,
@@ -71,7 +70,7 @@ TOUS_MARQUEURS = set(MARQUEURS)
 BASE = {"PATH": "/usr/bin", "LANG": "C", "HOME": "/home/quelquun"}
 # Repond a --version (le lanceur l'interroge sous le verrou) puis, pour toute autre
 # invocation, sort en 99 : ce qui prouvait le banc reste identique.
-VERSION_VALIDE = "2.1.319 (Claude Code)"
+VERSION_VALIDE = "2.1.322 (Claude Code)"
 FAUX_MOTEUR = f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; exit 0; fi\nexit 99\n'
 
 
@@ -670,6 +669,15 @@ def test_l_environnement_impose_ses_cinq_variables(monde):
     assert env["CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS"] == "1"
 
 
+def test_l_environnement_impose_la_mise_a_jour_automatique_coupee(monde):
+    # SL4b1a, D19 : DISABLE_AUTOUPDATER (et non DISABLE_UPDATES), pour tout lancement.
+    assert construire_environnement(BASE, monde.config)["DISABLE_AUTOUPDATER"] == "1"
+    assert lanceur.ENVIRONNEMENT_IMPOSE["DISABLE_AUTOUPDATER"] == "1"
+    env = construire_environnement({"DISABLE_AUTOUPDATER": "0"}, monde.config)
+    assert env["DISABLE_AUTOUPDATER"] == "1"
+    assert "DISABLE_UPDATES" not in env
+
+
 def test_l_environnement_recu_ne_peut_defaire_aucune_variable_imposee(monde):
     hostile = {
         "CLAUDE_CONFIG_DIR": "/ailleurs",
@@ -1129,6 +1137,7 @@ def test_l_environnement_est_exactement_la_liste_blanche_plus_l_impose(monde):
         "CLAUDE_CODE_FORK_SUBAGENT": "0",
         "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
         "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS": "1",
+        "DISABLE_AUTOUPDATER": "1",
     }
 
 
@@ -3445,50 +3454,59 @@ def test_un_interpreteur_relatif_refuse_le_lancement_sans_rien_ecrire(
     assert monde.arbre(monde.srv) == avant
 
 
-# --- V0-2a : version minimale du moteur ----------------------------------
-
-
-def test_la_version_minimale_du_moteur_est_2_1_295():
-    assert VERSION_MOTEUR_MIN == (2, 1, 295)
+# --- SL4b1a (D19 c) : version EXACTE du moteur -----------------------------
+#
+# Le contrat : seule la derniere version mesuree sur la VM (2.1.322) est acceptee ;
+# toute autre, superieure comprise, est refusee, avec un message qui nomme la version
+# lue et l'attendue. Le format accepte ne change pas.
 
 
 @pytest.mark.parametrize(
-    "texte,attendu",
-    [
-        ("2.1.295", (2, 1, 295)),
-        ("2.1.296", (2, 1, 296)),
-        ("2.1.319", (2, 1, 319)),
-        ("2.1.319 (Claude Code)", (2, 1, 319)),
-        ("2.1.319\n", (2, 1, 319)),
-        ("  2.1.319 (Claude Code)\n", (2, 1, 319)),
-        ("2.1.1000", (2, 1, 1000)),
-        ("2.2.0", (2, 2, 0)),
-        ("2.10.0", (2, 10, 0)),
-        ("3.0.0", (3, 0, 0)),
-        ("10.0.0", (10, 0, 0)),
-    ],
+    "texte",
+    ["2.1.322", "2.1.322 (Claude Code)", "2.1.322\n", "  2.1.322 (Claude Code)\n"],
 )
-def test_une_version_a_partir_de_2_1_295_est_acceptee(texte, attendu):
-    assert verifier_version_moteur(texte) == attendu
+def test_la_version_exacte_attendue_est_acceptee(texte):
+    assert verifier_version_moteur(texte) == (2, 1, 322)
 
 
 @pytest.mark.parametrize(
     "texte",
     [
-        "2.1.294",
-        "2.1.294 (Claude Code)",
+        "2.1.321",
+        "2.1.323",
+        "2.1.319 (Claude Code)",
+        "2.1.295",
+        "2.1.1000",
+        "2.2.0",
+        "2.10.0",
+        "3.0.0",
+        "10.0.0",
         "2.1.0",
-        "2.1.99",
         "2.0.999",
-        "2.0.0",
         "1.99.9999",
         "0.0.0",
-        "1.0.0",
     ],
 )
-def test_une_version_anterieure_a_2_1_295_est_refusee(texte):
+def test_toute_autre_version_est_refusee_superieure_comprise(texte):
     with pytest.raises(LancementRefuse):
         verifier_version_moteur(texte)
+
+
+@pytest.mark.parametrize(
+    "texte,lue", [("2.1.323", "2.1.323"), ("2.1.321 (Claude Code)", "2.1.321")]
+)
+def test_le_refus_de_version_nomme_la_lue_et_l_attendue(texte, lue):
+    with pytest.raises(LancementRefuse) as e:
+        verifier_version_moteur(texte)
+    message = str(e.value)
+    assert lue in message
+    assert "2.1.322" in message
+
+
+def test_il_n_y_a_plus_de_version_minimale():
+    # Pas deux regles : un plancher a cote de l'exacte laisserait croire que les
+    # versions superieures passent.
+    assert not hasattr(lanceur, "VERSION_MOTEUR_MIN")
 
 
 @pytest.mark.parametrize(
@@ -3559,19 +3577,19 @@ def lire(moteur: str, tmp_path: Path, **environnement):
 def test_une_version_valide_est_lue_telle_quelle(tmp_path):
     moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'")
     sortie = lire(moteur, tmp_path)
-    assert verifier_version_moteur(sortie) == (2, 1, 319)
+    assert verifier_version_moteur(sortie) == (2, 1, 322)
 
 
 def test_une_sortie_de_256_octets_exactement_est_acceptee(tmp_path):
     moteur = moteur_sh(
-        tmp_path / "m", "printf '2.1.319 '; head -c 248 /dev/zero | tr '\\0' a"
+        tmp_path / "m", "printf '2.1.322 '; head -c 248 /dev/zero | tr '\\0' a"
     )
     assert len(lire(moteur, tmp_path).encode()) == 256
 
 
 def test_une_sortie_de_257_octets_est_refusee(tmp_path):
     moteur = moteur_sh(
-        tmp_path / "m", "printf '2.1.319 '; head -c 249 /dev/zero | tr '\\0' a"
+        tmp_path / "m", "printf '2.1.322 '; head -c 249 /dev/zero | tr '\\0' a"
     )
     with pytest.raises(LancementRefuse):
         lire(moteur, tmp_path)
@@ -3617,7 +3635,7 @@ def test_un_moteur_qui_ecrit_la_version_puis_ne_finit_pas_est_refuse(
 
 
 def test_une_sortie_non_ascii_est_refusee(tmp_path):
-    moteur = moteur_sh(tmp_path / "m", "printf '2.1.319 \\303\\251\\n'")
+    moteur = moteur_sh(tmp_path / "m", "printf '2.1.322 \\303\\251\\n'")
     with pytest.raises(LancementRefuse):
         lire(moteur, tmp_path)
 
@@ -3641,7 +3659,7 @@ def test_un_moteur_tue_par_un_signal_est_refuse(tmp_path):
 def test_un_moteur_qui_ne_se_lance_pas_est_refuse(tmp_path, nom):
     moteur = tmp_path / "m"
     if nom == "non_executable":
-        moteur.write_text("#!/bin/sh\necho 2.1.319\n")
+        moteur.write_text("#!/bin/sh\necho 2.1.322\n")
         moteur.chmod(0o644)
     elif nom == "repertoire":
         moteur.mkdir()
@@ -3670,7 +3688,7 @@ def test_l_appel_se_fait_avec_l_environnement_donne_et_le_repertoire_d_execution
     assert argument == "--version"
 
 
-# Ce que preparer_lancement fait de la sortie lue : le moteur trop ancien ou
+# Ce que preparer_lancement fait de la sortie lue : version autre que l'attendue ou
 # illisible n'est jamais lance.
 
 
@@ -3700,14 +3718,23 @@ def test_un_moteur_qui_echoue_a_repondre_refuse_le_lancement(monde):
         monde.preparer()
 
 
-@pytest.mark.parametrize(
-    "version",
-    ["2.1.295", "2.1.295 (Claude Code)", "2.1.319", "2.2.0", "3.0.0 (Claude Code)"],
-)
-def test_une_version_suffisante_est_acceptee(monde, version):
+@pytest.mark.parametrize("version", ["2.1.322", "2.1.322 (Claude Code)"])
+def test_la_version_attendue_est_acceptee(monde, version):
     moteur_de_monde(monde, f"echo '{version}'")
     lancement = monde.preparer()
     assert lancement.commande[0] == str(monde.moteur)
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["2.1.295", "2.1.319", "2.1.321", "2.1.323", "2.2.0", "3.0.0 (Claude Code)"],
+)
+def test_une_autre_version_arrete_le_lancement_et_rend_le_verrou(monde, version):
+    moteur_de_monde(monde, f"echo '{version}'")
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    moteur_de_monde(monde, f"echo '{VERSION_VALIDE}'")
+    monde.preparer()
 
 
 def test_un_refus_de_version_rend_le_verrou(monde):
@@ -5956,10 +5983,13 @@ def test_sl4a2_le_message_de_refus_donne_le_geste_et_la_verification(monde):
     assert str(monde.execution) in message
     assert str(fichier) in message
     assert "valeur false" in message
-    assert (
-        f"sudo -u {compte} -i env -C {monde.execution} "
-        f"CLAUDE_CONFIG_DIR={monde.config} claude"
-    ) in message
+    assert (f"sudo -u {compte} -i env -C {monde.execution} ") in message
+    # F2 : la mise a jour automatique est coupee ; l'ordre des variables est libre.
+    assert "DISABLE_AUTOUPDATER=1" in message
+    assert f"CLAUDE_CONFIG_DIR={monde.config} " in message or (
+        f"CLAUDE_CONFIG_DIR={monde.config}" in message
+    )
+    assert " claude`" in message
     assert "/exit" in message
     assert "jq" in message
     assert "hasTrustDialogAccepted" in message
@@ -5975,10 +6005,10 @@ def test_sl4a2_les_chemins_a_espaces_et_guillemets_sont_cites(tmp_path):
         lanceur.verifier_confiance_dossier(config, execution=execution)
     message = str(exc.value)
     compte = shlex.quote(pwd.getpwuid(os.getuid()).pw_name)
-    assert (
-        f"sudo -u {compte} -i env -C {shlex.quote(str(execution))} "
-        f"CLAUDE_CONFIG_DIR={shlex.quote(str(config))} claude"
-    ) in message
+    assert (f"sudo -u {compte} -i env -C {shlex.quote(str(execution))} ") in message
+    assert f"CLAUDE_CONFIG_DIR={shlex.quote(str(config))}" in message
+    assert "DISABLE_AUTOUPDATER=1" in message
+    assert " claude`" in message
     assert shlex.quote(str(config / ".claude.json")) in message
     assert shlex.quote(f'.projects["{execution}"].hasTrustDialogAccepted') in message
 
@@ -6090,3 +6120,71 @@ def test_sl4a2_main_sans_confiance_rend_1_nomme_le_geste_et_ne_lance_pas(
     assert "confiance du dossier" in err
     assert "/exit" in err
     assert faux_moteur["exec"] == []
+
+
+# SL4b1a, correctifs de la passe adverse 1 (F2, F3), ecrits d'apres le contrat.
+
+
+def test_sl4b1a_f2_le_geste_de_confiance_pose_disable_autoupdater(monde):
+    # Une mise a jour faite par la session `claude` lancee a la main ferait refuser
+    # tout lancement ensuite (version non attendue) : la commande du geste la coupe.
+    monde.execution.mkdir(mode=0o700)
+    monde.config.mkdir(mode=0o700)
+    msg = _refus_install(monde)
+    commande = msg.split("`")[1]  # le premier segment entre accents graves : le geste
+    mots = shlex.split(commande)
+    assert "DISABLE_AUTOUPDATER=1" in mots, commande
+    assert "claude" in mots
+    assert mots.index("DISABLE_AUTOUPDATER=1") < mots.index("claude")
+
+
+def _moteur_lie(monde, tmp_path):
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    cible = versions / "2.1.322"
+    cible.write_text("#!/bin/sh\necho '2.1.322 (Claude Code)'\n")
+    cible.chmod(0o755)
+    bin_ = tmp_path / "bin-lien"
+    bin_.mkdir()
+    (bin_ / "claude").symlink_to(cible)
+    return bin_, cible
+
+
+def test_sl4b1a_f3_la_commande_rendue_est_le_chemin_resolu_sans_lien(monde, tmp_path):
+    bin_, cible = _moteur_lie(monde, tmp_path)
+    (commande,) = construire_commande({"PATH": str(bin_)})
+    assert commande == os.path.realpath(bin_ / "claude") == str(cible.resolve())
+    assert not os.path.islink(commande)
+
+
+def test_sl4b1a_f3_un_lien_qui_bascule_apres_la_resolution_n_execute_pas_la_cible_neuve(
+    monde, tmp_path
+):
+    bin_, cible = _moteur_lie(monde, tmp_path)
+    neuve = cible.parent / "2.1.323"
+    neuve.write_text("#!/bin/sh\necho '2.1.323 (Claude Code)'\n")
+    neuve.chmod(0o755)
+    (commande,) = construire_commande({"PATH": str(bin_)})
+    # l'installeur natif bascule le lien entre la lecture de version et l'exec
+    (bin_ / "claude.tmp").symlink_to(neuve)
+    os.replace(bin_ / "claude.tmp", bin_ / "claude")
+    sortie = subprocess.run(
+        [commande], capture_output=True, text=True, check=False
+    ).stdout
+    assert "2.1.322" in sortie and "2.1.323" not in sortie
+
+
+def test_sl4b1a_f3_la_version_est_lue_sur_le_meme_chemin_que_celui_de_l_exec(
+    monde, tmp_path
+):
+    bin_, cible = _moteur_lie(monde, tmp_path)
+    vus = []
+
+    def lecteur(moteur, environnement, repertoire):
+        vus.append(moteur)
+        return VERSION_VALIDE
+
+    env = {**monde.base, "PATH": str(bin_)}
+    lancement = monde.preparer(version_moteur=lecteur, base=env)
+    assert vus == [lancement.commande[0]] == [str(cible.resolve())]
+    assert not os.path.islink(lancement.commande[0])

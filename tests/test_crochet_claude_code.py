@@ -3468,3 +3468,153 @@ def test_main_structured_output_refuse_a_sophia(lieux, tmp_path):
     # Mordant « StructuredOutput permis a sophia -> rouge », definitions reelles.
     fini = _main(lieux, tmp_path, _brut(_sortie(agent_type="sophia")))
     _refuse_processus(fini, "droit_absent")
+
+
+# --- SL4b1a (D17 d) : borne d'entree PAR EVENEMENT ---------------------------
+#
+# PreToolUse garde 1 Mio ; PostToolUse et PostToolUseFailure portent un document en
+# base64 (borne PDF de 4 Mio, D17 c) : 8 Mio (2**23). Au-dela de la borne de
+# l'evenement : ENTREE_INVALIDE, comme avant. Stdin n'est jamais lu au-dela de
+# borne + 1 octets.
+
+BORNE_PRE = 2**20
+BORNE_POST = 2**23
+
+
+def _remplie(lieux, evenement, taille):
+    donnees = _nominal(lieux)
+    donnees["hook_event_name"] = evenement
+    valide = _brut(donnees)
+    assert len(valide) <= taille
+    return valide + b" " * (taille - len(valide))
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS_POST)
+def test_post_accepte_jusqu_a_8_mio_exactement(lieux, evenement):
+    entree = _remplie(lieux, evenement, BORNE_POST)
+    _permis(_appel(lieux, entree, evenement))
+    (ligne,) = _journal(lieux)
+    assert _verdict_classe_motif(ligne) == ("constate", "sans_objet", "-")
+    assert ligne["tool_use_id"] == "toolu_01ABC"
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS_POST)
+def test_post_au_dela_de_8_mio_est_entree_invalide(lieux, evenement):
+    entree = _remplie(lieux, evenement, BORNE_POST + 1)
+    _permis(_appel(lieux, entree, evenement))
+    (ligne,) = _journal(lieux)
+    assert _verdict_classe_motif(ligne) == (
+        "constate",
+        "sans_objet",
+        "entree_invalide",
+    )
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS_POST)
+def test_post_depasse_l_ancienne_borne_de_1_mio_sans_etre_invalide(lieux, evenement):
+    entree = _remplie(lieux, evenement, BORNE_PRE + 1)
+    _permis(_appel(lieux, entree, evenement))
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "-"
+
+
+def test_pre_garde_sa_borne_de_1_mio_malgre_celle_de_post(lieux):
+    donnees = _nominal(lieux)
+    valide = _brut(donnees)
+    juste = valide + b" " * (BORNE_PRE - len(valide))
+    _permis(_appel(lieux, juste))
+    _refuse(_appel(lieux, juste + b" "))
+    _refuse(_appel(lieux, valide + b" " * (BORNE_POST - len(valide))))
+    assert TAILLE_MAX_ENTREE == BORNE_PRE
+
+
+def _main_sur_fichier(lieux, tmp_path, evenement, octets):
+    """`main` lit un fichier : son offset partage dit combien d'octets ont ete lus."""
+    source = tmp_path / "stdin.bin"
+    source.write_bytes(octets)
+    with source.open("rb") as f:
+        fini = subprocess.run(
+            _commande(lieux, evenement),
+            stdin=f,
+            capture_output=True,
+            timeout=DELAI_PROCESSUS,
+            cwd=lieux["execution"],
+            env=_environnement(tmp_path),
+            check=False,
+        )
+        return fini, f.tell()
+
+
+class _StdinCompteur:
+    """Un stdin binaire qui note ce que `main` en demande : jamais plus que borne + 1."""
+
+    def __init__(self, octets):
+        self.buffer = self
+        self._octets = octets
+        self.demandes = []
+
+    def read(self, n=-1):
+        self.demandes.append(n)
+        assert n is not None and n >= 0, "lecture sans borne"
+        return self._octets[:n]
+
+
+@pytest.mark.parametrize(
+    "evenement,borne",
+    [(PRE, BORNE_PRE), ("PostToolUse", BORNE_POST), ("PostToolUseFailure", BORNE_POST)],
+)
+def test_main_ne_demande_jamais_plus_de_borne_plus_un_octets(
+    lieux, monkeypatch, evenement, borne
+):
+    # Ce qui compte est la taille demandee a `read` (le noyau peut lire d'avance).
+    espion = _StdinCompteur(_remplie(lieux, evenement, borne + 1) + b" " * borne)
+    monkeypatch.setattr(sys, "stdin", espion)
+    code = cc.main(
+        [
+            evenement,
+            "--execution",
+            str(lieux["execution"]),
+            "--journal",
+            str(lieux["journal"]),
+            "--principal",
+            "sophia",
+        ],
+        lire_attributs=avec_append,
+    )
+    assert espion.demandes and max(espion.demandes) == borne + 1
+    assert code in (0, 2)
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS_POST)
+def test_main_post_de_8_mio_exactement_est_accepte(lieux, tmp_path, evenement):
+    entree = _remplie(lieux, evenement, BORNE_POST)
+    fini, lus = _main_sur_fichier(lieux, tmp_path, evenement, entree)
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+    assert lus == BORNE_POST
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "-"
+
+
+@pytest.mark.parametrize("evenement", EVENEMENTS_POST)
+def test_main_post_de_8_mio_plus_un_est_entree_invalide(lieux, tmp_path, evenement):
+    entree = _remplie(lieux, evenement, BORNE_POST + 1)
+    fini, _ = _main_sur_fichier(lieux, tmp_path, evenement, entree)
+    assert fini.returncode == 0
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "entree_invalide"
+
+
+def test_borne_du_crochet_couvre_le_pdf_maximal_en_base64_et_son_enveloppe():
+    # Un PDF de TAILLE_MAX_PDF octets arrive au crochet en base64 (ratio 4/3)
+    # dans une enveloppe JSON. Mesure du registre : 901 Kio de PDF -> 1 230 567 o
+    # de stdin, soit 4/3 + ~1,2 Kio d'enveloppe. Marge de 64 Kio : ~50 fois
+    # l'enveloppe mesuree, de la place pour des metadonnees, sans etre laxiste.
+    # Relever la borne PDF sans relever celle du crochet fait tomber ce banc.
+    import math
+
+    from sophia import document
+
+    marge = 64 * 1024
+    assert cc.TAILLE_MAX_ENTREE_APRES_OUTIL >= (
+        math.ceil(4 / 3 * document.TAILLE_MAX_PDF) + marge
+    )

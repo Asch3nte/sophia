@@ -25,7 +25,7 @@ Les contraintes non negociables, avec leur origine. Un invariant sans son
 | Aucune couche de valeur ne depend d'un fournisseur de modele : le moteur passe par un adaptateur | Documente | `docs/cadrage.md` §2.1 — le moteur est Claude aujourd'hui, un modele local demain |
 | Les garde-fous sont dans le code, jamais seulement dans le prompt | Documente | `docs/cadrage.md` §2.3 — un prompt peut etre oublie a la compaction ou contourne par une injection |
 | Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur | Documente | `docs/cadrage.md` §2.4 et §4 |
-| Un droit implique sa capacite : `LIRE_DOCUMENTS` -> `CONTENU_NON_FIABLE`, `DELEGUER` -> `ACTION_EXTERIEURE` (`agents.CAPACITES_PAR_DROIT`, verifiee par `verifier_definitions` et lue par le rendu). La regle de deux s'applique a la fermeture de `delegue_a` quel que soit `contrat_sortie` : plus d'exemption, le Lecteur n'est dans aucun `delegue_a` | Documente (code sur `v0-2b2b-sl1`, non fusionne) | `docs/cadrage.md` §2.4 ; `agents.py` |
+| Un droit implique sa capacite : `LIRE_DOCUMENTS` -> `CONTENU_NON_FIABLE`, `DELEGUER` -> `ACTION_EXTERIEURE` (`agents.CAPACITES_PAR_DROIT`, verifiee par `verifier_definitions` et lue par le rendu). La regle de deux s'applique a la fermeture de `delegue_a` quel que soit `contrat_sortie` : plus d'exemption, le Lecteur n'est dans aucun `delegue_a` | Fusionne (SL1, PR #4, 9f81ec8) | `docs/cadrage.md` §2.4 ; `agents.py` |
 | Le Lecteur ne renvoie que des champs types, jamais de texte libre | Documente | `docs/cadrage.md` §4 |
 | Paiements : Sophia prepare, l'utilisateur signe avec itsme. Suppressions et envois : validation humaine, refus par defaut sans reponse | Documente | `docs/cadrage.md` §2.5 |
 | Rien n'est expose sur Internet : tout passe par le tailnet (exception transitoire : Remote Control, connexion sortante via Anthropic, jusqu'a la PWA) | Documente | `docs/cadrage.md` §2.6, decision du 2026-11-07 |
@@ -76,8 +76,7 @@ la piece jointe depuis le telephone (M6) attendent la personne.
   `StructuredOutput` est la sortie elle-meme, en clair au crochet. Statut : Mesure
   (2026-11-09, registre de mesures, M5). La validation reste a notre charge
   (`valider_sortie`) ; sortie hors schema : non mesuree.
-  Cote code (V0-2b2b SL3, `src/sophia/sortie_claude_code.py`, non fusionne a ce
-  jour) : le schema passe a `--json-schema` est **derive** de `SCHEMA_LECTEUR`
+  Cote code (V0-2b2b SL3, `src/sophia/sortie_claude_code.py`, fusionne, PR #8, f53ac33) : le schema passe a `--json-schema` est **derive** de `SCHEMA_LECTEUR`
   (`schema_json_lecteur`), jamais ecrit a la main. L'enveloppe est lue par
   `lire_enveloppe` : succes si et seulement si `subtype` vaut `success`, `is_error`
   vaut `false` et `structured_output` est un objet (son absence est un echec) ;
@@ -153,7 +152,7 @@ M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
   `hasTrustDialogAccepted` n'est pas pose : Documente, non mesure (M7). Le
   lanceur refuse la session interactive sans ce drapeau pour son repertoire
   d'execution ou l'un de ses ancetres (heritage du moteur : lu dans le binaire
-  2.1.321, non mesure ; D13) (V0-2b2b SL4a2, branche non fusionnee ; EXPLOITATION.md §3.8 c) :
+  2.1.321, non mesure ; D13) (V0-2b2b SL4a2, PR #10, 5841117, fusionnee ; EXPLOITATION.md §3.8 c) :
   ceinture, sur cette premisse documentee ; le `-p` du Lecteur n'en depend pas.
 - **Reglages invalides en `-p`** : « Settings files that fail validation are
   silently ignored in this mode » — un `.claude/settings.json` rejete ferait
@@ -167,8 +166,8 @@ M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
   `--remote-control` : non mesure (M4).
 - **Cles de `tool_input` d'`Agent`** : `{description, prompt, run_in_background,
   subagent_type}` ; `run_in_background` present 8 fois sur 8. Le crochet l'admet
-  a `false` booleen seul (decision D1, 2026-11-09 ; code sur la branche
-  `v0-2b2b-sl1`, non fusionne : `main` refuse encore toute delegation). Sans
+  a `false` booleen seul (decision D1, 2026-11-09 ; code fusionne,
+  PR #4, 9f81ec8). Sans
   `subagent_type`, le moteur lance `general-purpose` meme si un agent principal
   est regle ; `subagent_type: ""` donne `Agent type '' not found`. Statut :
   Mesure (2026-11-09, registre de mesures, M11, haiku).
