@@ -174,14 +174,19 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM portait main@dee3276 ; **la mise a jour du paquet vers
-    SL4a1 (58ba3f7) n'est pas constatee** — a faire avant de lancer le code de SL4a1.
+    automatisation) : la VM porte main@58ba3f7 (SL4a1) depuis le 2026-11-10 (roue
+    sha256 a9bfb66a...3acda, `--reinstall --no-deps`, managed-settings identiques,
+    §3.1). **Reste ouvert : premier lancement reel du code SL4a1** (moteur non demarre ;
+    `preparer_lancement` a six chemins verifie sans refus).
     Gestes root de SL4a1 **FAITS le 2026-11-10** (`/srv/sophia/lecteur`, `magasin`,
     `sorties` en sophia:sophia 0700 ; migration D14 : `run/boite_entree` etait vide,
     retiree par `rmdir`) ; la commande de lancement prend six arguments
     (`docs/EXPLOITATION.md` §2.5, §3.9) ;
   - etat de `/srv/sophia/run` (constate le 2026-11-10 apres migration D14) : `.claude`
     et `.sophia-verrou` seuls ; journal 0 ligne (aucun outil appele) ;
+  - etat de `/srv/sophia/lecteur` (constate le 2026-11-10 apres la verification sans
+    moteur) : `boite_entree/` (0700), `.claude/` et `.sophia-verrou` (sophia, 0600),
+    crees par le lanceur ;
   - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
     `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
   - §3.8 confiance du dossier (decision 2026-11-09 : a + c) : (a) FAIT le
