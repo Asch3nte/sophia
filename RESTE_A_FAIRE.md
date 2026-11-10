@@ -2,9 +2,10 @@
 
 > Mis a jour le 2026-11-10
 >
-> Etat present : V0-2b2b SL1, SL2a, SL2b et SL2c fusionnes (PR #4, PR #5, PR #6,
-> PR #7, merge 708c2d8) ; SL3 fait sur la branche `v0-2b2b-sl3` (code et bancs), en PR #8,
-> non fusionnee.
+> Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c et SL3 fusionnes (PR #4 a PR #8,
+> dernier merge f53ac33). SL4a1 en cours (branche `v0-2b2b-sl4a1`, cadrage expert en
+> cours). Restent SL4a2, SL4b, SL5 et V0-2c. Moteur de la VM : 2.1.321 (mis a jour
+> seul le 2026-11-10, depuis 2.1.319).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -19,10 +20,10 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8) ; restent SL3 a SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33) ; restent SL4a1 (en cours), SL4a2, SL4b, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
-    conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
+    conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b, SL5. claude-security
     reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
@@ -70,49 +71,25 @@
         (fusionnee, PR #6). Le rendu SL2a le donne deja au Lecteur
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
         reste a mesurer avant SL4b. **Reste pour SL4** : preuve de crochet (SL4b).
-        L'absence de `structured_output` = echec est fait en SL3 (sur la branche,
-        en PR #8, non fusionnee).
-    - **SL3 Contrat de sortie `-p`** — **FAIT sur la branche `v0-2b2b-sl3`, en PR #8,
-      non fusionnee** (session 2026-11-09). A archiver apres fusion. Livre :
-      `src/sophia/sortie_claude_code.py` (schema `--json-schema` derive de
-      `SCHEMA_LECTEUR` ; lecteur d'enveloppe `lire_enveloppe` : `subtype` success +
-      `is_error` false + `structured_output` objet, `result` jamais lu) ; liste
-      `INVISIBLES` etendue (D10) dans `sortie_lecteur` ; prompt du Lecteur (CR4)
-      corrige (pays IBAN, null seulement si admis, une seule ligne) ; module ajoute
-      a la zone de risque du manifeste.
-      Restes ouverts sortis du lot :
-      - invisibles hors D10, toujours admis : `Zs` varies, U+2800, U+303F,
-        U+13441-13442, U+16FE4, U+1D159 (consignes dans `docs/EXPLOITATION.md`) ;
-      - rejets de sortie entiere restants : cle IBAN fausse, communication fausse,
-        date impossible, fin < debut (le modele ne sait pas calculer mod 97) ;
-      - devise presente hors enum {EUR, USD, GBP, CHF} sans representation juste
-        (consigne au prompt : `autre` + bloc null) : a mesurer a la VM avant SL4b ;
-      - cote moteur, non reproductible ici : drapeau ECMA `v` et motif `[+-]` de
-        HORODATAGE (erreur de syntaxe sous `v`), `maxLength` compte en UTF-16 (schema
-        plus strict sur les astraux), mots-cles non admis par la sortie structuree ;
-      - survivants de mutation sans contrat : `null` dans un enum, ordre de
-        `required`, `not sortie` ;
-      - **mesure VM apres SL3, avant SL4b** : `-p --agent lecteur --json-schema
-        <schema derive>`, a observer (contrat 7.2) : schema accepte ou refuse par le
-        moteur, `structured_output` present, sortie hors schema (retry, `is_error`,
-        `subtype`), `type` de l'enveloppe, taille de l'enveloppe (`ENVELOPPE_MAX`
-        1 Mio, parametre).
-      Question « donner les referentiels au Lecteur ? » tranchee par D9 : non.
-    - **SL4a Arborescence du lanceur** (decision D2 avant) : exec du Lecteur (boite
+        L'absence de `structured_output` = echec est fait en SL3 (livre, PR #8,
+        f53ac33).
+    - **SL4a1 Arborescence du lanceur et execution du Lecteur** — **EN COURS**
+      (branche `v0-2b2b-sl4a1`, cadrage expert en cours) : exec du Lecteur (boite
       d'entree chez lui, D5) ; magasin hors cwd des deux sessions (emplacement et
       creation par le lanceur) ; repertoire des sorties rebaties ; `CONTENU_EXECUTION` ;
       module neutre pour les helpers de repertoire (CR8) ; garde CR2 (`Read` de tout
-      chemin du magasin refuse, banc) ; confiance du dossier §3.8 c (voir « A
-      faire »). **Mesure VM avant** : (c) lancer le lanceur deux fois + `ls config/skills`.
+      chemin du magasin refuse, banc). Mesure (c) faite le 2026-11-10 (voir ci-dessous).
       A revoir : les commentaires de `src/sophia/lanceur.py` (autour de l'ecriture du
       profil et du verrou de l'execution, ceux qui nomment « le Lecteur » : `grep -n
       Lecteur`) parlent du Lecteur dans l'execution de Sophia.
-      - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** (deduit de M2, a
-        confirmer) : le moteur cree `<config>/skills/` (synchro claude.ai) des qu'une
-        session tourne avec la synchro active, et le laisse non vide (`.trash/`) apres
-        `syncClaudeAiSkills: false` -> un lancement serait refuse (`extensions
-        interdites`). Retire par les mesures du 2026-11-09 ; toute session hors lanceur
-        le recreera.
+      - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** : MESURE FAITE le
+        2026-11-10 (registre `sophia-mesures-vm.md`, « Mesure (c) avant SL4a ») : deux
+        lancements du lanceur, `/srv/sophia/config/skills` jamais cree, second
+        lancement non refuse. La deduction de M2 ne tient donc pas sous les reglages du
+        lanceur : sans objet sous le lanceur. Reste vrai qu'une session hors lanceur,
+        synchro active, recreerait le repertoire (et le lancement suivant serait refuse).
+    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : a faire,
+      apres SL4a1 (voir « Confiance du dossier » dans « A faire »). D2 tranchee.
     - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
       sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
       duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
@@ -124,7 +101,21 @@
       mesure demandee par l'expert : `-p --agent lecteur --json-schema` avec `tools: Read`
       puis `Read, StructuredOutput` ; (e) reglage invalide en `-p` ; **sessions simultanees sur un meme config dir**
       (nouvelle, ajout de l'expert : conditionne D7) ; duree reelle `-p` sur
-      txt/pdf/png ; `O_TMPFILE` sur `/srv/sophia/run`.
+      txt/pdf/png ; `O_TMPFILE` sur `/srv/sophia/run`. **Restes de SL3 (livre) rattaches
+      ici** :
+      - invisibles hors D10, toujours admis : `Zs` varies, U+2800, U+303F,
+        U+13441-13442, U+16FE4, U+1D159 (consignes dans `docs/EXPLOITATION.md`) ;
+      - rejets de sortie entiere restants : cle IBAN fausse, communication fausse,
+        date impossible, fin < debut (le modele ne sait pas calculer mod 97) ;
+      - devise presente hors enum {EUR, USD, GBP, CHF} sans representation juste
+        (consigne au prompt : `autre` + bloc null) : a mesurer a la VM avant SL4b ;
+      - cote moteur, non reproductible ici : drapeau ECMA `v` et motif `[+-]` de
+        HORODATAGE (erreur de syntaxe sous `v`), `maxLength` compte en UTF-16 (schema
+        plus strict sur les astraux), mots-cles non admis par la sortie structuree ;
+      - **mesure VM avant SL4b** : `-p --agent lecteur --json-schema <schema derive>`,
+        a observer (contrat 7.2) : schema accepte ou refuse par le moteur,
+        `structured_output` present, sortie hors schema (retry, `is_error`, `subtype`),
+        `type` de l'enveloppe, taille de l'enveloppe (`ENVELOPPE_MAX` 1 Mio, parametre).
       - **(d) borne 1 Mio du crochet vs `PostToolUse` en base64** (deduit de M6) :
         l'entree `PostToolUse` d'un `Read` porte l'image ou le PDF entier en base64 ;
         au-dela de ~750 Kio de document (depot accepte 10 Mio), `TAILLE_MAX_ENTREE`
@@ -143,14 +134,15 @@
     - **Decisions de la personne** : D1 (`run_in_background` = `false` seul), D3
       (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
       **prises le 2026-11-09**, portees par SL1. **D5** (emplacement du Lecteur :
-      execution separee, profil propre) **prise le 2026-11-09**, portee par SL2a/SL4a.
+      execution separee, profil propre) **prise le 2026-11-09**, portee par SL2a/SL4a1.
       **D8** (attribution du principal au journal, en SL2b) **prise le 2026-11-09**.
       **D9** (referentiels jamais donnes au Lecteur ; `emetteur_id` et
       `organisateur_id` valent `null` seuls) et **D10** (liste etendue des
       invisibles refuses, faux rejets emoji + FE0F assumes) **prises le 2026-11-09**,
-      portees par SL3 (en PR #8, non fusionnee). Signe des montants : negatif = debit (decision
-      du 2026-11-09, `docs/DOMAINE.md`). SL3 en un seul lot (decision). A prendre : **D2** confiance en `-p`
-      (avant SL4a ; reco : interactif seul) ; **D6** lecture des sorties par
+      portees par SL3 (livre, PR #8, f53ac33). Signe des montants : negatif = debit (decision
+      du 2026-11-09, `docs/DOMAINE.md`). SL3 en un seul lot (decision). **D2** (confiance du dossier exigee pour la
+      session interactive seule, le `-p` du Lecteur n'en depend pas) **prise le
+      2026-11-10**, portee par SL4a2. A prendre : **D6** lecture des sorties par
       Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
       mesure des sessions simultanees).
     - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
@@ -159,7 +151,9 @@
       mesurer apres SL4b ; grammaire `IDENTIFIANT_COMPTE` `[a-z0-9_]{1,64}` choisie sans
       source, a confirmer quand `comptes` aura une source ; raffinement « IBAN inconnu
       pour emetteur connu » (lien emetteur->IBAN absent du domaine) ; plugins integres
-      du config dir (decision separee, voir « Plugins du config dir »).
+      du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
+      mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
+      `not sortie`.
   - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
     (jeton de longue duree pour abonnement ; existence verifiee dans
     `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
@@ -179,7 +173,7 @@
   passe, seul autorise en SSH ; mot de passe et root desactives) ; `sophia`
   (sans sudo, sans SSH, home 0700). `/srv/sophia` (root, 0755), `/srv/sophia/run`
   et `/srv/sophia/config` (sophia, 0700). Mises a jour automatiques. Claude Code
-  2.1.319 et uv 0.13.7 sous `sophia`. **Deploye le 2026-11-09** (constate) : uv 0.13.7
+  2.1.321 (mis a jour seul depuis 2.1.319 le 2026-11-10) et uv 0.13.7 sous `sophia`. **Deploye le 2026-11-09** (constate) : uv 0.13.7
   pour root (`/usr/local/bin/uv`, archive verifiee par son .sha256) ; wheel
   `sophia-0.1.0` (main@dee3276) dans `/opt/sophia/venv`, Python 3.14.10 sous
   `/opt/sophia/python`, tout root:root sans g+w/o+w ; managed-settings en place ;
@@ -204,7 +198,7 @@
     (secure_path) n'a pas `/home/sophia/.local/bin` -> « claude introuvable dans le
     PATH » ; `-i` le resout : a decider, chemin absolu du moteur ou `-i` documente ;
     (4) aucune commande de lancement n'etait documentee (maintenant : §2.5) ;
-  - **a verifier / decider (constate au demarrage, 2026-11-09)** : moteur 2.1.319,
+  - **a verifier / decider (constate au demarrage, 2026-11-09)** : moteur 2.1.319 au demarrage (2.1.321 depuis le 2026-11-10),
     abonnement Claude Pro, modele par defaut **Opus 5.5** (le lanceur ne fixe aucun
     modele, verifie dans `lanceur.py` : quota consomme plus vite, choix a decider) ;
     trois avertissements « Deny rule Tmux / REPL / WebBrowser matches no tool » :
@@ -244,7 +238,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 en cours, SL4a2, SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
@@ -289,12 +283,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
-- **Confiance du dossier (chantier §3.8 c, decide le 2026-11-09, non commence)** :
+- **Confiance du dossier (chantier §3.8 c, decide le 2026-11-09, non commence ; SL4a2)** :
   le lanceur verifie en lecture seule `projects["<repertoire d'execution>"].hasTrustDialogAccepted`
   dans le `.claude.json` du config dir et refuse de demarrer sinon, en nommant le
   geste (a) (la personne accepte le dialogue une fois, par ssh). Lot de l'atelier,
-  a cadrer (porte par V0-2b2b SL4a ; decision D2 : s'il s'applique aussi au
-  lancement `-p` du Lecteur, ou les crochets tournent sans confiance : M7).
+  a cadrer (porte par V0-2b2b SL4a2 ; D2 tranchee le 2026-11-10 : confiance exigee
+  pour la session interactive seule, le `-p` du Lecteur n'en depend pas).
 - **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
   (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le
@@ -305,13 +299,16 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   `-plugin-authoring`), aucun reglage rendu ne les retire. `plugins/` contient la
   place de marche officielle auto-installee, `store/`, `synced/`, aucun plugin
   installe. A decider : controler `plugins/`, et que faire des integres. Lie a
-  V0-2b2b SL4a (c).
+  V0-2b2b SL4a1, point (c).
 - **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
   `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
   precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
 - **Mise a jour automatique du moteur** (a decider) : le moteur est installe sous
   le compte `sophia`, le lanceur ne la maitrise pas ; les cles lues dans 2.1.319
-  sont a revoir a chaque version.
+  sont a revoir a chaque version. **Constate le 2026-11-10** : le moteur s'est mis a
+  jour seul, 2.1.319 -> 2.1.321 (« Update installed »), pendant la mesure (c), donc
+  sous le lanceur : la mise a jour est active et les cles lues dans 2.1.319 ne sont
+  plus garanties.
 - **V0-3 Memoire par resumes** : resumes de conversations avec les reponses de
   Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
   verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
