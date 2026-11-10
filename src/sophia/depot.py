@@ -112,8 +112,11 @@ def _publier(execution: int, boite: int, nom: str, contenu: bytes) -> None:
         os.fsync(temporaire)
         try:
             # Un O_TMPFILE se lie par /proc avec `follow_symlinks` (AT_SYMLINK_FOLLOW) :
-            # mesure le 2026-11-09 sur tmpfs, ouvert sans O_EXCL ; systeme de fichiers
-            # de la VM non mesure.
+            # mesure le 2026-11-09 sur tmpfs, ouvert sans O_EXCL, puis le 2026-11-10
+            # sur la VM (/srv/sophia/lecteur, Python 3.14.10) : `os.link` avec
+            # `dst_dir_fd` passe par linkat. Sans `dst_dir_fd`, EXDEV sous CPython <= 3.13
+            # (3.12.14) ; sous 3.14.7, `os.link` suit le lien meme sans (mesure de la
+            # passe adverse 1) : on passe `dst_dir_fd` dans tous les cas.
             os.link(
                 f"/proc/self/fd/{temporaire}",
                 nom,

@@ -11,6 +11,8 @@ import re
 
 # Decision de la personne du 2026-11-09 : au depot comme au crochet.
 TAILLE_MAX_DOCUMENT = 10 * 2**20
+# Borne d'un PDF (D17 c), lue par SL4b2 ; la borne du crochet apres l'outil est choisie d'apres elle.
+TAILLE_MAX_PDF = 4 * 2**20
 # Ordre de reconnaissance : la premiere signature qui ouvre le contenu l'emporte ; un
 # contenu sans signature n'est `txt` que s'il est de l'UTF-8 strict.
 SIGNATURES = (

@@ -84,9 +84,11 @@ PRINCIPAL_LECTEUR = "lecteur"
 # Large pour un etat de compte dedie, sans permettre d'epuiser la memoire.
 TAILLE_MAX_LUE = 16 * 2**20
 MOTEUR = "claude"
-# Premiere version qui honore `onFailure` sur un hook (avis expert V0-2a §1,
-# documentation, non verifie ici). Avant, un crochet en echec laisse passer.
-VERSION_MOTEUR_MIN = (2, 1, 295)
+# La seule version acceptee : la derniere mesuree sur la VM (2026-11-10). Une autre,
+# superieure comprise, arrete tout lancement : le comportement de `onFailure`, des
+# crochets et des reglages geres n'est garanti que par la mesure. Mise a jour du
+# moteur : mesurer, puis relever cette constante (docs/EXPLOITATION.md §3.2).
+VERSION_MOTEUR_ATTENDUE = (2, 1, 322)
 _VERSION = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?: .*)?", re.ASCII)
 # `<moteur> --version` : borne en temps et en octets, la sortie attendue tient en une
 # ligne courte (« 2.1.319 (Claude Code) », mesure le 2026-11-08).
@@ -112,6 +114,9 @@ ENVIRONNEMENT_IMPOSE = {
     "CLAUDE_CODE_FORK_SUBAGENT": "0",
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
     "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS": "1",
+    # Reconnu par `claude doctor` (« disabled (set by env) », mesure le 2026-11-10,
+    # moteur 2.1.322) ; effet sur une vraie mise a jour non constate (aucune disponible).
+    "DISABLE_AUTOUPDATER": "1",
 }
 
 
@@ -586,7 +591,7 @@ def _refus_confiance(config: Path, execution: Path, fichier: Path, trouve: str) 
     filtre += ".hasTrustDialogAccepted"
     return (
         f"{debut} ; geste, une fois, par ssh : `sudo -u {compte} -i env -C "
-        f"{shlex.quote(str(execution))} "
+        f"{shlex.quote(str(execution))} DISABLE_AUTOUPDATER=1 "
         f"CLAUDE_CONFIG_DIR={shlex.quote(str(config))} claude`, accepter le "
         "dialogue de confiance, quitter aussitot (/exit) ; verifier : "
         f"`sudo -u {compte} jq {shlex.quote(filtre)} "
@@ -818,16 +823,17 @@ def verifier_version_moteur(texte: str) -> tuple[int, int, int]:
 
     Fonction pure. Forme attendue : `X.Y.Z`, suivi ou non d'un blanc et d'un texte
     (« 2.1.319 (Claude Code) », mesure le 2026-11-08). Refuse une version
-    anterieure a `VERSION_MOTEUR_MIN`, ou illisible.
+    autre que `VERSION_MOTEUR_ATTENDUE` (superieure comprise), ou illisible.
     """
     trouve = _VERSION.fullmatch(texte.strip()) if type(texte) is str else None
     if trouve is None:
         raise LancementRefuse("version du moteur illisible")
     version = (int(trouve[1]), int(trouve[2]), int(trouve[3]))
-    if version < VERSION_MOTEUR_MIN:
-        attendue = ".".join(map(str, VERSION_MOTEUR_MIN))
+    if version != VERSION_MOTEUR_ATTENDUE:
+        attendue = ".".join(map(str, VERSION_MOTEUR_ATTENDUE))
         raise LancementRefuse(
-            f"moteur trop ancien : {'.'.join(map(str, version))} < {attendue}"
+            f"version du moteur non attendue : {'.'.join(map(str, version))}, "
+            f"attendue {attendue}"
         )
     return version
 
@@ -927,7 +933,13 @@ def construire_environnement(
 
 
 def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
-    """Le moteur en chemin absolu, trouve par le PATH de `environnement`. N'ecrit rien.
+    """Le moteur en chemin absolu et resolu, trouve par le PATH de `environnement`.
+
+    N'ecrit rien. Le chemin rendu est celui de `os.path.realpath` (liens suivis,
+    installeur natif : `~/.local/bin/claude` -> `versions/X`) : `--version` et `exec`
+    visent ainsi le meme fichier, un lien qui bascule entre les deux ne change rien
+    (repro faux moteur de la passe adverse 1, registre ; `argv[0]` devient le nom
+    du fichier versionne, effet sur le moteur non mesure).
 
     Resolu ici, avant `chdir`, et sans aucune entree relative : `execvpe` essaierait
     une entree vide dans le repertoire courant (mesure le 2026-11-07, PATH
@@ -941,7 +953,7 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     moteur = shutil.which(MOTEUR, path=chemin)
     if moteur is None:
         raise LancementRefuse(f"{MOTEUR} introuvable dans le PATH : {chemin!r}")
-    return (moteur,)
+    return (os.path.realpath(moteur),)
 
 
 def _verrouiller(descripteur: int, chemin: Path) -> None:
@@ -1307,10 +1319,10 @@ def preparer_lancement(
     lit en dernier, sous le verrou, avec l'environnement et le repertoire de la
     session (`version_moteur`, remplacable pour ne pas lancer le moteur) : profil et
     journal sont alors en place, `--version` ne trouve rien que la session ne
-    trouverait. En dessous de `VERSION_MOTEUR_MIN`, `onFailure` n'est pas honore et
-    un crochet en echec laisse passer : refus. La confiance du dossier de Sophia
-    (`verifier_confiance_dossier`) est exigee apres la premiere passe des chemins,
-    puis de nouveau sous les verrous, apres la version du moteur. Le refus de cette
+    trouverait. Toute version autre que `VERSION_MOTEUR_ATTENDUE` : refus. La
+    confiance du dossier de Sophia (`verifier_confiance_dossier`) est exigee apres la
+    premiere passe des chemins, puis de nouveau sous les verrous, apres la version du
+    moteur. Le refus de cette
     revalidation arrive apres l'ecriture des profils, du magasin / des sorties et du
     journal (inevitable : `--version` d'abord) : « refus avant ecriture » ne vaut que
     pour la premiere passe.

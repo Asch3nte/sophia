@@ -1,0 +1,64 @@
+{
+  "disableSideloadFlags": true,
+  "pluginConfigs": {
+    "cc-plugin-sec-default@builtin": {
+      "options": {
+        "allowManagedModsOnly": true
+      }
+    }
+  },
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Monitor",
+      "Tmux",
+      "REPL",
+      "WebFetch",
+      "WebSearch",
+      "WebBrowser",
+      "RemoteTrigger",
+      "ScheduleWakeup",
+      "SendUserMessage",
+      "ReadMcpResourceDirTool",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Read(.claude/**)",
+      "Read(.profil-*/**)",
+      "Agent(Explore)",
+      "Agent(Plan)",
+      "Agent(general-purpose)",
+      "Agent(fork)",
+      "AskUserQuestion",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "EnterPlanMode",
+      "EnterWorktree",
+      "ExitPlanMode",
+      "ExitWorktree",
+      "Glob",
+      "Grep",
+      "LSP",
+      "ListAgents",
+      "ListMcpResourcesTool",
+      "PushNotification",
+      "ReadMcpResourceTool",
+      "SendMessage",
+      "Skill",
+      "TaskCreate",
+      "TaskGet",
+      "TaskList",
+      "TaskOutput",
+      "TaskStop",
+      "TaskUpdate",
+      "TeamCreate",
+      "TeamDelete",
+      "TodoWrite",
+      "ToolSearch",
+      "Workflow"
+    ]
+  }
+}

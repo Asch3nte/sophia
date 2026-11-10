@@ -1373,3 +1373,87 @@ def test_le_lecteur_n_a_ni_donnees_privees_ni_action_ni_delegation():
     assert lecteur.capacites == {CNF}
     assert Droit.DELEGUER not in lecteur.droits
     assert not lecteur.delegue_a
+
+
+# --- SL4b1a (D20) : reglages geres = le fichier installe sur la VM -----------
+#
+# `donnees/managed-settings.installe.json` est la copie, octet pour octet, du
+# fichier installe (1258 o). Le rendu doit le redonner exactement ; son `deny` est
+# DERIVE des deux profils, pas recopie.
+
+INSTALLE = Path(__file__).parent / "donnees" / "managed-settings.installe.json"
+SHA256_INSTALLE = "6365e908280935e9a653a30c46cfa9c19259eb86758bef3636bc715d283c56f4"
+
+
+def deny_du_profil(principal):
+    return json.loads(rendre_settings_projet(principal))["permissions"]["deny"]
+
+
+def test_la_donnee_figee_est_bien_le_fichier_installe():
+    import hashlib
+
+    octets = INSTALLE.read_bytes()
+    assert len(octets) == 1258
+    assert hashlib.sha256(octets).hexdigest() == SHA256_INSTALLE
+
+
+def test_les_reglages_geres_sont_le_fichier_installe_octet_pour_octet():
+    assert rendre_settings_managed().encode("utf-8") == INSTALLE.read_bytes()
+
+
+def test_les_reglages_geres_gardent_les_cles_existantes_et_coupent_les_connecteurs():
+    s = managed()
+    assert s["disableSideloadFlags"] is True
+    assert s["disableClaudeAiConnectors"] is True
+    options = s["pluginConfigs"]["cc-plugin-sec-default@builtin"]["options"]
+    assert options == {"allowManagedModsOnly": True}
+
+
+def test_le_deny_gere_est_l_intersection_des_deux_profils_dans_l_ordre_de_sophia():
+    lecteur = set(deny_du_profil("lecteur"))
+    attendu = [r for r in deny_du_profil("sophia") if r in lecteur]
+    assert managed()["permissions"]["deny"] == attendu
+    assert len(attendu) == 49
+
+
+def test_le_deny_gere_n_a_jamais_structured_output():
+    deny = managed()["permissions"]["deny"]
+    assert not any(r.partition("(")[0] == "StructuredOutput" for r in deny)
+
+
+def test_une_regle_propre_a_un_seul_profil_n_est_pas_dans_le_deny_gere():
+    sophia, lecteur = set(deny_du_profil("sophia")), set(deny_du_profil("lecteur"))
+    propres = sophia ^ lecteur
+    assert propres, "les deux profils auraient le meme deny : le banc ne garde rien"
+    assert not propres & set(managed()["permissions"]["deny"])
+
+
+def test_une_regle_ajoutee_aux_deux_profils_apparait_dans_le_deny_gere(monkeypatch):
+    from sophia import rendu_claude_code as rendu
+
+    monkeypatch.setattr(
+        rendu, "_REFUS_EXPLICITES", (*_REFUS_EXPLICITES, "OutilTemoinSL4b1a")
+    )
+    assert "OutilTemoinSL4b1a" in deny_du_profil("sophia")
+    assert "OutilTemoinSL4b1a" in deny_du_profil("lecteur")
+    assert "OutilTemoinSL4b1a" in managed()["permissions"]["deny"]
+    assert rendre_settings_managed().encode() != INSTALLE.read_bytes()
+
+
+def test_structuredoutput_refuse_par_les_deux_profils_reste_absent_du_deny_gere(
+    monkeypatch,
+):
+    # StructuredOutput est refuse au niveau de l'instance par le profil, jamais
+    # par le managed : meme si les deux profils le refusent, il n'y entre pas.
+    # Garde l'exclusion de _refus_communs : sans elle la regle, commune aux deux
+    # profils, passerait dans le deny gere.
+    from sophia import rendu_claude_code as rendu
+
+    monkeypatch.setattr(
+        rendu, "_REFUS_EXPLICITES", (*_REFUS_EXPLICITES, "StructuredOutput")
+    )
+    assert "StructuredOutput" in deny_du_profil("sophia")
+    assert "StructuredOutput" in deny_du_profil("lecteur")
+    assert "StructuredOutput" not in managed()["permissions"]["deny"]
+    # temoin : une regle commune ajoutee de la meme facon, elle, y entre.
+    assert managed()["permissions"]["deny"]
