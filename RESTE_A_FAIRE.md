@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-09
+> Mis a jour le 2026-11-10
 >
-> Etat present : V0-2b2b SL1, SL2a et SL2b fusionnes (PR #4, PR #5, PR #6, merge
-> 372d065) ; SL2c (`--principal` absent -> ligne `erreur_interne`) sur la branche
-> `v0-2b2b-sl2c`, en PR, non fusionnee.
+> Etat present : V0-2b2b SL1, SL2a, SL2b et SL2c fusionnes (PR #4, PR #5, PR #6,
+> PR #7, merge 708c2d8) ; SL3 fait sur la branche `v0-2b2b-sl3` (code et bancs), en PR #8,
+> non fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -19,7 +19,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c en PR, non fusionnee ; restent le reste de V0-2b2b (SL3 a SL5) et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8) ; restent SL3 a SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a, SL4b, SL5. claude-security
@@ -67,24 +67,37 @@
         - **a faire savoir a la personne** : apres la premiere ligne v2, un retour
           arriere du code arrete tout (`journal_indisponible`) et impose un journal
           neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
-      - **SL2c `--principal` absent : ligne `erreur_interne`** (decision personne
-        2026-11-09 : « ligne erreur_interne oui ») — **en PR, non fusionnee** (branche
-        `v0-2b2b-sl2c`, non fusionnee). Passe adverse 1/3, classe max C5 (K2, doc), cout K2
-        accepte (« garder + consigne »), consigne dans `docs/EXPLOITATION.md` §2.2 et
-        §2.4. Reste : fusion, puis archivage de cette entree.
-      - **(b) `StructuredOutput` pour le Lecteur** : autorisation faite en SL2b
         (fusionnee, PR #6). Le rendu SL2a le donne deja au Lecteur
         (`outils_de`, derive de `contrat_sortie`) ; son usage avec `--json-schema`
-        reste a mesurer avant SL4b. **Reste pour SL3/SL4** : traiter l'absence de
-        `structured_output` comme un echec (SL3) ; preuve de crochet (SL4b).
-    - **SL3 Contrat de sortie `-p`** (pur, adaptateur) : schema JSON depuis
-      `SCHEMA_LECTEUR` pour `--json-schema` ; lecteur d'enveloppe (succes = `subtype`
-      success + `structured_output` present, sinon echec ; l'enveloppe porte
-      `total_cost_usd`, flottant que `decoder_strict` refuse : lire
-      `structured_output`, pas `result`) ; prompt du Lecteur (CR4) ; selecteurs de
-      variation (Mn) dans les textes de `sortie_lecteur`. Voisin SL3/SL4b : les
-      referentiels sont vides, tout emetteur non nul est rejete ; donner les
-      referentiels au Lecteur ? (a decider).
+        reste a mesurer avant SL4b. **Reste pour SL4** : preuve de crochet (SL4b).
+        L'absence de `structured_output` = echec est fait en SL3 (sur la branche,
+        en PR #8, non fusionnee).
+    - **SL3 Contrat de sortie `-p`** — **FAIT sur la branche `v0-2b2b-sl3`, en PR #8,
+      non fusionnee** (session 2026-11-09). A archiver apres fusion. Livre :
+      `src/sophia/sortie_claude_code.py` (schema `--json-schema` derive de
+      `SCHEMA_LECTEUR` ; lecteur d'enveloppe `lire_enveloppe` : `subtype` success +
+      `is_error` false + `structured_output` objet, `result` jamais lu) ; liste
+      `INVISIBLES` etendue (D10) dans `sortie_lecteur` ; prompt du Lecteur (CR4)
+      corrige (pays IBAN, null seulement si admis, une seule ligne) ; module ajoute
+      a la zone de risque du manifeste.
+      Restes ouverts sortis du lot :
+      - invisibles hors D10, toujours admis : `Zs` varies, U+2800, U+303F,
+        U+13441-13442, U+16FE4, U+1D159 (consignes dans `docs/EXPLOITATION.md`) ;
+      - rejets de sortie entiere restants : cle IBAN fausse, communication fausse,
+        date impossible, fin < debut (le modele ne sait pas calculer mod 97) ;
+      - devise presente hors enum {EUR, USD, GBP, CHF} sans representation juste
+        (consigne au prompt : `autre` + bloc null) : a mesurer a la VM avant SL4b ;
+      - cote moteur, non reproductible ici : drapeau ECMA `v` et motif `[+-]` de
+        HORODATAGE (erreur de syntaxe sous `v`), `maxLength` compte en UTF-16 (schema
+        plus strict sur les astraux), mots-cles non admis par la sortie structuree ;
+      - survivants de mutation sans contrat : `null` dans un enum, ordre de
+        `required`, `not sortie` ;
+      - **mesure VM apres SL3, avant SL4b** : `-p --agent lecteur --json-schema
+        <schema derive>`, a observer (contrat 7.2) : schema accepte ou refuse par le
+        moteur, `structured_output` present, sortie hors schema (retry, `is_error`,
+        `subtype`), `type` de l'enveloppe, taille de l'enveloppe (`ENVELOPPE_MAX`
+        1 Mio, parametre).
+      Question « donner les referentiels au Lecteur ? » tranchee par D9 : non.
     - **SL4a Arborescence du lanceur** (decision D2 avant) : exec du Lecteur (boite
       d'entree chez lui, D5) ; magasin hors cwd des deux sessions (emplacement et
       creation par le lanceur) ; repertoire des sorties rebaties ; `CONTENU_EXECUTION` ;
@@ -103,7 +116,9 @@
     - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
       sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
       duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
-      D7) ; **preuve de crochet** (sortie acceptee seulement si le journal porte, pour
+      D7) ; **interdire un journal qui capture les variables locales** ; attraper
+      `EnveloppeRejetee` et `SortieRejetee` **nommement** (ni l'une ni l'autre n'est
+      une `ValueError`) ; **preuve de crochet** (sortie acceptee seulement si le journal porte, pour
       le `session_id`, les `permis` `PreToolUse` Read et StructuredOutput ; neutralise
       (e)) ; (d) ; option de restriction du Lecteur au document. **Mesures VM avant** :
       mesure demandee par l'expert : `-p --agent lecteur --json-schema` avec `tools: Read`
@@ -129,7 +144,12 @@
       (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
       **prises le 2026-11-09**, portees par SL1. **D5** (emplacement du Lecteur :
       execution separee, profil propre) **prise le 2026-11-09**, portee par SL2a/SL4a.
-      **D8** (attribution du principal au journal, en SL2b) **prise le 2026-11-09**. A prendre : **D2** confiance en `-p`
+      **D8** (attribution du principal au journal, en SL2b) **prise le 2026-11-09**.
+      **D9** (referentiels jamais donnes au Lecteur ; `emetteur_id` et
+      `organisateur_id` valent `null` seuls) et **D10** (liste etendue des
+      invisibles refuses, faux rejets emoji + FE0F assumes) **prises le 2026-11-09**,
+      portees par SL3 (en PR #8, non fusionnee). Signe des montants : negatif = debit (decision
+      du 2026-11-09, `docs/DOMAINE.md`). SL3 en un seul lot (decision). A prendre : **D2** confiance en `-p`
       (avant SL4a ; reco : interactif seul) ; **D6** lecture des sorties par
       Sophia (avant SL5 ; non tranche) ; **D7** declenchement (avant SL4b ; depend de la
       mesure des sessions simultanees).
@@ -224,7 +244,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 a SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :

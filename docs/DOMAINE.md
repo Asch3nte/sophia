@@ -76,6 +76,14 @@ la piece jointe depuis le telephone (M6) attendent la personne.
   `StructuredOutput` est la sortie elle-meme, en clair au crochet. Statut : Mesure
   (2026-11-09, registre de mesures, M5). La validation reste a notre charge
   (`valider_sortie`) ; sortie hors schema : non mesuree.
+  Cote code (V0-2b2b SL3, `src/sophia/sortie_claude_code.py`, non fusionne a ce
+  jour) : le schema passe a `--json-schema` est **derive** de `SCHEMA_LECTEUR`
+  (`schema_json_lecteur`), jamais ecrit a la main. L'enveloppe est lue par
+  `lire_enveloppe` : succes si et seulement si `subtype` vaut `success`, `is_error`
+  vaut `false` et `structured_output` est un objet (son absence est un echec) ;
+  `result` n'est **jamais lu**. Statut : Decision (2026-11-09), non mesure en `-p`.
+- **Signe des montants** : `montant_centimes` est un entier signe, **negatif = debit**
+  (-12,50 EUR donne -1250). Statut : Decision de la personne (2026-11-09).
 - `Read` de txt, png et pdf fonctionne en `-p` ; `tool_input` = `{file_path}` ;
   la `tool_response` du `PostToolUse` porte le texte, ou **l'image ou le PDF
   entier en base64**. Statut : Mesure (2026-11-09, registre de mesures, M6).
