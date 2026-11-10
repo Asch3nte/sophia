@@ -34,3 +34,7 @@
 
 - ~~SL2b Reconnaissance du principal et StructuredOutput~~ ✅ **fait** (2026-11-09) — PR #6 fusionnee, merge 372d065 (commit 754f743). `--principal` rendu et exige au crochet ; `StructuredOutput` (classe `sortie`) permis au seul principal lecteur, derive de `contrat_sortie is not None` (decision personne 2026-11-09 : garde contrat_sortie, clos) ; D8 journal v2 (cle `principal`), v1 relues, v1 apres v2 et v1 de classe `sortie` = `JournalAltere`. Porte verte (3576), passe adverse 1/3 (classe max C5), mutations 6/6 tuees. Restes ouverts (P1, P2, P3, `traiter`, flaky test_f1, avis a faire savoir) gardes dans RESTE_A_FAIRE.md.
 - ~~dettes SL1 recouvrees en SL2b~~ ✅ **fait** (2026-11-09) — PR #6, 372d065 : bancs `Read` de la boite prouves de bout en bout par `main` sous definitions reelles (`test_le_principal_lecteur_lit_personne_d_autre`) ; `tests/definitions_banc.py` supprime au profit du principal reel.
+
+### En cours > V0-2b2b > SL2 — archive le 2026-11-09
+
+- ~~**SL2c `--principal` absent : ligne `erreur_interne`** (decision personne 2026-11-09 : « ligne erreur_interne oui »). Passe adverse 1/3, classe max C5 (K2, doc), cout K2 accepte (« garder + consigne »), consigne dans `docs/EXPLOITATION.md` §2.2 et §2.4.~~ ✅ **fait** (2026-11-09) — PR #7, merge 708c2d8
