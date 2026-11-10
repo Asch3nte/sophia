@@ -2,12 +2,10 @@
 
 > Mis a jour le 2026-11-10
 >
-> Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c et SL3 fusionnes (PR #4 a PR #8,
-> dernier merge f53ac33). SL4a1 FAIT sur la branche `v0-2b2b-sl4a1` (code non
-> commite au 2026-11-10 sauf CR8, 1c8b305), **non fusionne** (PR a venir) : a
-> deployer avec les gestes root neufs et la migration D14 (`docs/EXPLOITATION.md`
-> §3.9). Restent SL4a2, SL4b, SL5 et V0-2c. Moteur de la VM : 2.1.321 (mis a jour
-> seul le 2026-11-10, depuis 2.1.319).
+> Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c, SL3 et SL4a1 fusionnes (PR #4 a
+> PR #9, dernier merge 58ba3f7). Prochain : SL4a2. Restent SL4b, SL5 et V0-2c.
+> Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
+> Moteur de la VM : 2.1.321 (mis a jour seul le 2026-11-10, depuis 2.1.319).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -22,7 +20,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33) ; restent SL4a1 (en cours), SL4a2, SL4b, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7) ; restent SL4a2, SL4b, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b, SL5. claude-security
@@ -75,33 +73,13 @@
         reste a mesurer avant SL4b. **Reste pour SL4** : preuve de crochet (SL4b).
         L'absence de `structured_output` = echec est fait en SL3 (livre, PR #8,
         f53ac33).
-    - **SL4a1 Arborescence du lanceur et execution du Lecteur** — **FAIT sur la
-      branche `v0-2b2b-sl4a1`, NON FUSIONNE** (PR a venir ; CR8 commite en 1c8b305,
-      le reste non commite au 2026-11-10 ; a archiver a la fusion). Decisions D11 a D14
-      prises le 2026-11-10 : D11 profil du Lecteur ecrit au lancement de Sophia sous
-      verrou propre ; D12 trois arguments `--repertoire-lecteur`, `--magasin`,
-      `--sorties` ; D13 sorties hors des deux cwd, disjointes du magasin ; D14
-      `boite_entree` dans l'execution de Sophia = refus + consigne de migration.
-      Livre : exec du Lecteur (boite chez lui, D5, contenu ferme par execution
-      `CONTENU_EXECUTION_SOPHIA`/`_LECTEUR`) ; magasin et sorties hors cwd, crees
-      0700 par le lanceur ; disjonctions textuelle et par identite ; garde du parent ;
-      module neutre `repertoires.py` (CR8) ; garde CR2 (bancs). Trois passes adverses
-      (classe max C3), budget epuise ; controle par `mountinfo` retire par decision.
-      **Restes ouverts (hors frontiere, consignes dans `docs/EXPLOITATION.md` §1)** :
-      alias par montage d'un descendant, empilement, casse sans nom existant,
-      overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin d'`executer`
-      (fermable par `fchdir`) ; ACL non lues ; parent du config dir sans garde ;
-      `OSError` brute d'`ecrire_profil`/`prendre_verrou`. **Avant de fusionner** :
-      PR, merge, puis archivage de cette entree. Mesure (c) faite le 2026-11-10 (voir
-      ci-dessous).
-      - **(c) `<config>/skills/` vs `EXTENSIONS_INTERDITES`** : MESURE FAITE le
-        2026-11-10 (registre `sophia-mesures-vm.md`, « Mesure (c) avant SL4a ») : deux
-        lancements du lanceur, `/srv/sophia/config/skills` jamais cree, second
-        lancement non refuse. La deduction de M2 ne tient donc pas sous les reglages du
-        lanceur : sans objet sous le lanceur. Reste vrai qu'une session hors lanceur,
-        synchro active, recreerait le repertoire (et le lancement suivant serait refuse).
-    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : a faire,
-      apres SL4a1 (voir « Confiance du dossier » dans « A faire »). D2 tranchee.
+    - **Restes de SL4a1 (livre, PR #9, 58ba3f7), hors frontiere** : consignes dans
+      `docs/EXPLOITATION.md` §1 — alias par montage d'un descendant, empilement, casse
+      sans nom existant, overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin
+      d'`executer` (fermable par `fchdir`) ; ACL non lues ; parent du config dir sans
+      garde ; `OSError` brute d'`ecrire_profil`/`prendre_verrou`.
+    - **SL4a2 Confiance du dossier (§3.8 c), session interactive seule** : a faire ;
+      SL4a1 fusionne (voir « Confiance du dossier » dans « A faire »). D2 tranchee.
     - **SL4b Lancement `-p` et declenchement au depot** (claude-security ici) :
       sous-processus a arguments fixes, env en liste blanche + `ENVIRONNEMENT_IMPOSE`,
       duree bornee, stdout borne ; `ranger_sortie` + ecriture ; declenchement (decision
@@ -196,14 +174,14 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM porte main@dee3276. **Au deploiement de SL4a1** : gestes
-    root neufs (creer `/srv/sophia/lecteur`, `/srv/sophia/magasin`,
-    `/srv/sophia/sorties`, sophia 0700) et **migration D14** (retirer
-    `/srv/sophia/run/boite_entree`, vide ou son contenu deplace dans
-    `/srv/sophia/lecteur/boite_entree`, sinon refus « contenu non prevu ») ; la
-    commande de lancement prend alors six arguments (`docs/EXPLOITATION.md` §2.5, §3.9) ;
-  - etat de `/srv/sophia/run` apres lancement (constate avant SL4a1) : `.claude/`,
-    `boite_entree/`, `.sophia-verrou` crees par le lanceur ; journal 0 ligne (aucun outil appele) ;
+    automatisation) : la VM portait main@dee3276 ; **la mise a jour du paquet vers
+    SL4a1 (58ba3f7) n'est pas constatee** — a faire avant de lancer le code de SL4a1.
+    Gestes root de SL4a1 **FAITS le 2026-11-10** (`/srv/sophia/lecteur`, `magasin`,
+    `sorties` en sophia:sophia 0700 ; migration D14 : `run/boite_entree` etait vide,
+    retiree par `rmdir`) ; la commande de lancement prend six arguments
+    (`docs/EXPLOITATION.md` §2.5, §3.9) ;
+  - etat de `/srv/sophia/run` (constate le 2026-11-10 apres migration D14) : `.claude`
+    et `.sophia-verrou` seuls ; journal 0 ligne (aucun outil appele) ;
   - §3.6 FUSE (a decider) : pas de `fusermount3` ni de paquet fuse/fuse3 (seul
     `libfuse3-4`), mais `/dev/fuse` 0666 et `kernel.unprivileged_userns_clone` = 1 ;
   - §3.8 confiance du dossier (decision 2026-11-09 : a + c) : (a) FAIT le
@@ -259,7 +237,7 @@
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
 V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
-commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 fait sur la branche `v0-2b2b-sl4a1`, non fusionne ; SL4a2, SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
+commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2, SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
 - **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
   forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
