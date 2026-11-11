@@ -6,9 +6,19 @@ repertoire du Lecteur ; il le rend tenu dans `PreparationLecteur.verrou`, que
 l'appelant libere par `os.close`. `lancer_lecteur` refait, a chaque document, les
 lectures qui fondent le lancement (chemins et verrou, reglages geres, settings du
 config dir, journal, document), reecrit le profil du Lecteur, relit la version du
-moteur, puis lance `-p` a arguments fixes et rend les octets de stdout, ceux de stderr
-(bornes) et le code de sortie, sans les interpreter : `lire_enveloppe`, la validation
-et le classement de stderr sont du lot suivant.
+moteur, prend un repere du journal (`journal.reperer`), puis lance `-p` a arguments
+fixes et rend les octets de stdout, ceux de stderr (bornes), le code de sortie et le
+repere, sans les interpreter : `lire_enveloppe`, la validation et le classement de
+stderr sont des lots suivants.
+
+`verifier_preuve_crochet` relit le journal depuis ce repere et exige que les crochets
+du Lecteur aient permis, pour la session de l'enveloppe, le `Read` du document
+attendu et le `StructuredOutput` (D20, registre SL4b1b2a) : sans ces lignes, rien
+ne montre que les crochets ont tourne, et la sortie ne vaut rien. L'inverse ne vaut
+pas : un `Read` du document avec `offset` ou `limit` est permis par le crochet mais
+ne compte pas, et donne `PREUVE_LECTURE` alors que les crochets ont tourne (passe
+adverse 1/3 SL4b1b2a, vrai crochet). Une ligne `permis` ne prouve pas que l'outil a
+tourne (`crochet_claude_code.traiter`).
 
 Le chef du moteur herite du verrou et recoit SIGKILL a la mort de l'appelant
 (`_lancer`) : aucun chef ne tourne sans que le verrou soit tenu. Ses crochets
@@ -38,13 +48,28 @@ import subprocess
 import termios
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
 from sophia.depot import document_conforme
 from sophia.document import NOM_DOCUMENT
+from sophia.journal import (
+    ABSENT,
+    APPELANT_PRINCIPAL,
+    SESSION,
+    Entree,
+    Evenement,
+    JournalAltere,
+    JournalIndisponible,
+    LireAttributs,
+    Repere,
+    empreinte,
+    lire_attributs_fd,
+    relire_depuis,
+    reperer,
+)
 from sophia.lanceur import (
     PRINCIPAL_LECTEUR,
     SETTINGS_UTILISATEUR,
@@ -67,6 +92,7 @@ from sophia.lanceur import (
     prendre_verrou,
     verifier_version_moteur,
 )
+from sophia.politique import ClasseAction, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_managed,
@@ -103,6 +129,9 @@ MAX_TOURS_LECTEUR = 6
 # Identifiant complet non mesure : seul l'alias `haiku` l'a ete (registre, §4).
 MODELE_LECTEUR = "claude-haiku-5-5"
 PROMPT = "Lis le document {chemin} avec Read et rends sa sortie."
+# Octets du journal relus par la preuve apres le repere. Choisi, non mesure (registre
+# SL4b1b2a) : au-dela, `PREUVE_JOURNAL`.
+FENETRE_MAX = 2**20
 # Ce que le chemin du Lecteur peut porter : il entre dans le prompt.
 _CHEMIN_ADMIS = re.compile(r"[A-Za-z0-9/._-]+", re.ASCII)
 # <linux/prctl.h>
@@ -138,10 +167,19 @@ class CodeLecture(StrEnum):
     # Classement systemique ou document reporte a SL4b2 (Q2).
     ECHEANCE = "echeance"
     STDOUT_DEPASSE = "stdout_depasse"
+    # Preuve de crochet (`exiger_preuve_crochet`), apres le `-p`. Classement reporte
+    # a SL4b2.
+    PREUVE_ABSENTE = "preuve_absente"
+    PREUVE_LECTURE = "preuve_lecture"
+    PREUVE_SORTIE = "preuve_sortie"
+    # Journal absent, illisible, remplace, altere ou au-dela de `FENETRE_MAX`, verrou
+    # non obtenu, ou `PreToolUse` de la session d'un autre principal ou appelant.
+    PREUVE_JOURNAL = "preuve_journal"
 
 
 class LectureRefusee(Exception):
-    """Le Lecteur n'a pas ete lance, ou son lancement a ete arrete.
+    """Le Lecteur n'a pas ete lance, ou son lancement a ete arrete, ou ce qu'il a
+    rendu n'est pas accepte (preuve de crochet).
 
     Ne porte que `code` : `str()` le rend, `args` ne contient rien d'autre. La cause,
     s'il y en a une, est chainee par `from`, jamais recopiee ; aucune ne vient de
@@ -175,12 +213,14 @@ class ResultatMoteur:
     """stdout du moteur, octet pour octet, son code de sortie (negatif : tue par un
     signal que le lancement n'a pas envoye), et les `STDERR_MAX` premiers octets de
     stderr, `stderr_tronque` si plus en a ete lu (ce qui n'est pas lu ne compte pas :
-    `_lancer`). Ni stdout ni stderr ne sont dans le `repr`."""
+    `_lancer`). Ni stdout ni stderr ne sont dans le `repr`. `repere` : le journal
+    juste avant le `-p`, pour `verifier_preuve_crochet`."""
 
     stdout: bytes = field(repr=False)
     code: int
     stderr: bytes = field(repr=False)
     stderr_tronque: bool
+    repere: Repere
 
 
 @dataclass
@@ -267,6 +307,7 @@ def lancer_lecteur(
     ),
     lire_attributs: Callable[[Path], int] = lire_attributs_fs,
     parent_modifiable: Callable[[Path], bool] = modifiable_par_le_compte,
+    lire_attributs_journal: LireAttributs = lire_attributs_fd,
     managed: Path | None = None,
     delai_s: float = DELAI_LECTEUR_S,
     sortie_max: int = ENVELOPPE_MAX,
@@ -279,8 +320,10 @@ def lancer_lecteur(
     ecriture du groupe ni des autres), settings du config dir (present, egal au
     rendu, jamais ecrit), journal (`exiger_journal_protege`), document (conforme au
     depot). Puis le profil du Lecteur est reecrit, et la version du moteur relue sur
-    `preparation.commande[0]` en dernier. Le premier echec leve `LectureRefusee`, sans
-    lancer `-p` ; avant le profil, rien n'est ecrit.
+    `preparation.commande[0]`, et enfin le repere du journal pris (`journal.reperer`,
+    attributs lus sur le descripteur par `lire_attributs_journal`) : son echec est
+    `JOURNAL`. Le premier echec leve `LectureRefusee`, sans lancer `-p` ; avant le
+    profil, rien n'est ecrit.
 
     Le `-p` a `delai_s` secondes et `sortie_max` octets de stdout : au-dela,
     `ECHEANCE` ou `STDOUT_DEPASSE`, aucun octet rendu, ni de stdout ni de stderr.
@@ -337,6 +380,12 @@ def lancer_lecteur(
         )
     except (LancementRefuse, OSError) as erreur:
         raise LectureRefusee(CodeLecture.VERSION) from erreur
+    # En dernier : les lignes d'autres sessions ecrites entre-temps restent hors de la
+    # fenetre de la preuve.
+    try:
+        repere = reperer(chemins.journal, lire_attributs=lire_attributs_journal)
+    except (JournalIndisponible, JournalAltere, OSError) as erreur:
+        raise LectureRefusee(CodeLecture.JOURNAL) from erreur
     return _lancer(
         _argv(preparation.commande[0], chemins.lecteur, nom),
         preparation.environnement,
@@ -344,6 +393,7 @@ def lancer_lecteur(
         verrou=preparation.verrou,
         delai_s=delai_s,
         sortie_max=sortie_max,
+        repere=repere,
     )
 
 
@@ -500,9 +550,19 @@ def _exiger_document(lecteur: Path, nom: str) -> None:
         os.close(repertoire)
 
 
+def chemin_document(lecteur: Path, nom: str) -> str:
+    """Le chemin du document `nom` tel que le prompt le donne au modele, et tel que
+    la preuve l'attend dans `file_path`.
+
+    Sans normalisation : le crochet n'admet qu'un chemin deja normal et la politique
+    exige que son `realpath` lui soit egal (registre SL4b1b2a) ; normaliser ici ne
+    pourrait qu'admettre plus. `lecteur` est le chemin resolu de `_verifier_chemins`."""
+    return f"{lecteur}/{BOITE_ENTREE}/{nom}"
+
+
 def _argv(moteur: str, lecteur: Path, nom: str) -> tuple[str, ...]:
     """Les arguments du `-p`, et eux seuls : aucune autre option (registre, §4)."""
-    chemin = f"{lecteur}/{BOITE_ENTREE}/{nom}"
+    chemin = chemin_document(lecteur, nom)
     return (
         moteur,
         "-p",
@@ -530,9 +590,11 @@ def _lancer(
     verrou: int,
     delai_s: float,
     sortie_max: int,
+    repere: Repere,
 ) -> ResultatMoteur:
     """Lance `argv` dans son propre groupe, lit stdout et stderr bornes, arrete le
-    groupe.
+    groupe. `repere` (pris par `lancer_lecteur` avant l'appel) est rendu tel quel
+    dans `ResultatMoteur`.
 
     `start_new_session` : le chef est seul de son groupe, de pgid son pid, des le
     retour de `Popen` (qui attend l'`exec` sur son tube d'erreur : lu dans
@@ -694,7 +756,118 @@ def _lancer(
         erreurs.octets.clear()
         raise LectureRefusee(refus) from cause
     return ResultatMoteur(
-        bytes(lu), processus.returncode, bytes(erreurs.octets), erreurs.tronque
+        bytes(lu),
+        processus.returncode,
+        bytes(erreurs.octets),
+        erreurs.tronque,
+        repere,
+    )
+
+
+def _compte(entree: Entree, annules: frozenset[str]) -> bool:
+    """`entree` est un `PreToolUse` permis, d'identifiant connu et non suivi d'un
+    refus au meme identifiant (permis non journalise puis `journal_indisponible` :
+    `crochet_claude_code._traiter`). Ce refus correctif s'ecrit au mieux : s'il ne
+    l'a pas ete, rien ne distingue le permis d'un autre, et il compte (meme classe
+    que « permis ne prouve pas l'execution »)."""
+    return (
+        entree.evenement is Evenement.AVANT_OUTIL
+        and entree.verdict is Verdict.PERMIS
+        and entree.tool_use_id != ABSENT
+        and entree.tool_use_id not in annules
+    )
+
+
+def exiger_preuve_crochet(
+    entrees: Iterable[Entree], *, session: str, document: str
+) -> None:
+    """Exige, parmi `entrees`, la trace des crochets du Lecteur pour `session`.
+
+    Seules comptent les lignes `PreToolUse` de `session` (en dehors de sa
+    grammaire : `PREUVE_ABSENTE`) ; aucune : `PREUVE_ABSENTE`. Chacune doit etre du
+    principal du Lecteur, en fil principal : sinon `PREUVE_JOURNAL`. Puis au moins
+    un `Read` permis, classe lecture, sans motif, de `tool_input` exactement
+    `{"file_path": document}` (son empreinte : le journal n'a pas de chemin), sinon
+    `PREUVE_LECTURE` ; et au moins un `StructuredOutput` permis, classe sortie,
+    sinon `PREUVE_SORTIE`. Un refus `PreToolUse` annule le permis de meme
+    identifiant, s'il a ete ecrit (`_compte`). Les autres lignes de la session
+    (apres coup, changement de config...) sont ignorees en entier, regle du
+    principal comprise : un `PostToolUse` n'a pas d'`agent_type` et s'ecrit a
+    appelant absent (passe adverse 1/3 SL4b1b2a, vrai crochet) ; un sous-agent reste
+    pris par ses `PreToolUse`. Les autres sessions et `t` n'entrent pas dans la
+    decision ; l'ordre des deux outils n'est pas exige. Rien n'est lu ni ecrit."""
+    if type(session) is not str or not SESSION.fullmatch(session):
+        raise LectureRefusee(CodeLecture.PREUVE_ABSENTE)
+    lignes = tuple(
+        entree
+        for entree in entrees
+        if entree.session == session and entree.evenement is Evenement.AVANT_OUTIL
+    )
+    if not lignes:
+        raise LectureRefusee(CodeLecture.PREUVE_ABSENTE)
+    if any(
+        entree.principal != PRINCIPAL_LECTEUR or entree.appelant != APPELANT_PRINCIPAL
+        for entree in lignes
+    ):
+        raise LectureRefusee(CodeLecture.PREUVE_JOURNAL)
+    annules = frozenset(
+        entree.tool_use_id for entree in lignes if entree.verdict is Verdict.REFUSE
+    )
+    attendue = empreinte({"file_path": document})
+    if not any(
+        _compte(entree, annules)
+        and entree.outil == "Read"
+        and entree.classe is ClasseAction.LECTURE
+        and entree.motif is None
+        and entree.empreinte_entree == attendue
+        for entree in lignes
+    ):
+        raise LectureRefusee(CodeLecture.PREUVE_LECTURE)
+    if not any(
+        _compte(entree, annules)
+        and entree.outil == "StructuredOutput"
+        and entree.classe is ClasseAction.SORTIE
+        for entree in lignes
+    ):
+        raise LectureRefusee(CodeLecture.PREUVE_SORTIE)
+
+
+def verifier_preuve_crochet(
+    preparation: PreparationLecteur,
+    repere: Repere,
+    *,
+    session: str,
+    nom: str,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    maximum: int = FENETRE_MAX,
+) -> None:
+    """Relit le journal de `preparation` depuis `repere` (`journal.relire_depuis`,
+    au plus `maximum` octets) et exige la preuve de crochet de `session` sur le
+    document `nom` (`exiger_preuve_crochet`).
+
+    Le journal est celui que les crochets recoivent (`rendre_profil`), jamais un
+    autre. Nom hors `NOM_DOCUMENT` : `DOCUMENT_NOM`. Journal absent, illisible,
+    remplace, altere ou trop long depuis le repere : `PREUVE_JOURNAL`, cause chainee.
+    SIGCHLD ignore par l'appelant : `SIGCHLD_IGNORE`, sans relire le journal, comme
+    `lancer_lecteur` (l'attente du verrou recolte un processus auxiliaire :
+    `journal._verrouiller_partage`).
+    """
+    if type(nom) is not str or not NOM_DOCUMENT.fullmatch(nom):
+        raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
+    _exiger_sigchld_suivi()
+    try:
+        entrees = relire_depuis(
+            preparation.chemins.journal,
+            repere,
+            maximum=maximum,
+            lire_attributs=lire_attributs,
+        )
+    except (JournalIndisponible, JournalAltere, OSError) as erreur:
+        raise LectureRefusee(CodeLecture.PREUVE_JOURNAL) from erreur
+    exiger_preuve_crochet(
+        entrees,
+        session=session,
+        document=chemin_document(preparation.chemins.lecteur, nom),
     )
 
 
