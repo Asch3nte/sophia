@@ -177,3 +177,13 @@
           signal debloque sur un autre fil d'un appelant multi-fils ; equite du verrou non
           mesuree sur la VM (fsync NAS) ; EMFILE sur F_DUPFD non teste ; borne de 2 s non
           testable via `verifier_preuve_crochet` (pas d'horloge injectee).~~ ✅ **fait** (2026-11-11) — PR #13, merge cfe4069 sur main. Les points restes ouverts (A la personne, appel de `verifier_preuve_crochet`, residuels vers 2b/SL4b2, mesure VM n°1) sont conserves dans RESTE_A_FAIRE.md.
+
+### Gestes root du deploiement — archive le 2026-11-11
+
+- ~~A faire sur la VM, SL4b1a etant fusionne (PR #11, 8c9b5cc) (personne) : (1) mettre le paquet a jour (VM main@58ba3f7 -> main@cfe4069)~~ ✅ **fait** (2026-11-11) — roue sha256 c339c794ff24fe88cfb200f6256a7716b96de0e7caa08d14e0f9f27425178f99, `--reinstall --no-deps`, 0 fichier g+w/o+w ; geste termine (registre sophia-mesures-vm.md)
+- ~~(2) reinstaller managed-settings par la procedure §3.2 (temporaire, `.new`, `mv -f`), non jouee sur la VM~~ ✅ **fait** (2026-11-11) — rc 0, sha256 6365e908... (1258 o) inchange
+- ~~(3) verifier que la VM porte le moteur 2.1.322~~ ✅ **fait** (2026-11-11) — `claude --version` = 2.1.322
+
+### Restes ouverts de SL4b1b2a — archive le 2026-11-11
+
+- ~~Avant SL4b1b2b, mesure VM n°1 (a faire) : un `-p` reel via `lancer_lecteur`, relecture des lignes du vrai crochet ; recopie exacte du chemin par haiku ; `Read` sans offset/limit sur gros documents~~ ✅ **fait** (2026-11-11) — 3/3 preuve OK, chemin recopie exactement, 18 lignes de journal ; residuel gros texte reporte sous SL4b1b2b

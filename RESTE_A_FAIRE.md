@@ -1,18 +1,15 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-11 (SL4b1b2a fusionne, PR #13, cfe4069)
+> Mis a jour le 2026-11-11 (VM a main@cfe4069, mesure VM n°1 faite)
 >
 > Etat present : V0-2b2b SL1 a SL4b1b1 fusionnes (PR #4 a PR #12), puis SL4b1b2a
-> (preuve de crochet D20, PR #13, merge cfe4069 sur main). Prochain : mesure VM n°1,
-> puis SL4b1b2b (branche `v0-2b2b-sl4b1b2b`). Restent SL4b1b2b, SL4b2, SL5 et V0-2c.
+> (preuve de crochet D20, PR #13, merge cfe4069 sur main). VM a main@cfe4069 (roue
+> sha256 c339c794...), moteur 2.1.322 confirme, §3.2 jouee, mesure VM n°1 faite
+> (2026-11-11). Prochain : SL4b1b2b (branche `v0-2b2b-sl4b1b2b`). Restent SL4b1b2b, SL4b2, SL5 et V0-2c.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. La VM porte encore main@58ba3f7 (SL4a1) : mise a jour vers
-> cfe4069 a faire, puis gestes VM de SL4b1a : moteur 2.1.322 a verifier, reinstallation
-> managed §3.2 (voir « Gestes root du deploiement »).
+> managed) : a la personne.
 > Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
-> Moteur de la VM : 2.1.321 d'apres l'en-tete du 2026-11-10 (mis a jour seul depuis
-> 2.1.319), 2.1.322 d'apres la mesure du meme jour : **a verifier**.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -99,7 +96,8 @@
           - **Rien n'appelle encore `verifier_preuve_crochet`** : SL4b1b2b l'enchaine.
           - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
             autre document de la meme session non refuse ; `offset`/`limit` non toleres
-            (journal v3 sinon).
+            (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b (voir « A la personne /
+            a trancher dans 2b »)**.
           - **Pour SL4b1b2b** : ne jamais journaliser la trace (le `__traceback__` de la cause
             retient la fenetre). **Pour SL4b2** : classer les causes multiples de `PREUVE_JOURNAL`.
           - Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
@@ -108,13 +106,14 @@
             multi-fils ; equite du verrou non mesuree sur la VM (fsync NAS) ; EMFILE sur
             F_DUPFD non teste ; borne de 2 s non testable via `verifier_preuve_crochet`
             (pas d'horloge injectee).
-          - **Avant SL4b1b2b, mesure VM n°1 (a faire)** : un `-p` reel via `lancer_lecteur`,
-            relecture des lignes du vrai crochet (jamais vu) ; recopie exacte du chemin par
-            haiku ; `Read` sans offset/limit sur gros documents.
           - claude-security : toujours prevu a la fin de SL4b1b2b, sur l'ensemble SL4b1b ;
         - **SL4b1b2b : `lire_enveloppe` -> validation -> `ranger_sortie` -> publication,
-          puis claude-security sur l'ensemble SL4b1b — A FAIRE, apres la mesure VM n°1** (2a fusionne). Les mesures VM
-          (ci-dessous) se font a part, avant 2b ;
+          puis claude-security sur l'ensemble SL4b1b — A FAIRE** (2a fusionne ; mesure VM n°1 faite le 2026-11-11 : 3/3 preuve OK) ;
+        - **A la personne / a trancher dans 2b** : gros document texte : la preuve passe sur un
+          `Read` exact permis mais echoue (`echec_outil`), le contenu etant lu par `Read`
+          offset/limit ; si le modele saute la tentative exacte, refus `preuve_lecture` (non
+          observe, 1 essai) ; seuil de la limite `Read` non mesure. Se rattache au point
+          « `offset`/`limit` non toleres » de SL4b1b2a (D17 d, residuel atteint en fonctionnement normal) ;
         - **decision stderr (2026-11-11)** : stderr est garde et transporte
           (`ResultatMoteur.stderr`, `stderr_tronque`), non classe, non journalise, hors
           quarantaine dans SL4b1b2 ; son classement en codes est reporte a SL4b2, apres
@@ -299,9 +298,8 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM porte main@58ba3f7 (SL4a1) depuis le 2026-11-10, mise a jour vers 8c9b5cc (SL4b1a, qui contient SL4a2) A FAIRE (roue
-    sha256 a9bfb66a...3acda, `--reinstall --no-deps`, managed-settings identiques,
-    §3.1). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
+    automatisation) : la VM porte main@cfe4069 depuis le 2026-11-11 (roue sha256
+    c339c794..., `--reinstall --no-deps`, §3.1 ; §3.2 jouee, managed inchange). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
     capture de la personne, commande de `docs/EXPLOITATION.md` §2.5 a six arguments) :
     le moteur demarre en session interactive (2.1.321, Opus 5.5, Claude Pro, `@sophia`,
     `/srv/sophia/run`, mode « don't ask on »), aucun refus du lanceur ; reste non
@@ -389,12 +387,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   le 2026-11-09 (decision de la personne ; le 2 ecarte) ; restent : retrait de FUSE
   au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
   (a) fait le 2026-11-09, (c) chantier de code).
-  **A faire sur la VM, SL4b1a etant fusionne (PR #11, 8c9b5cc)** (personne) : (1) mettre le paquet a jour
-  (la VM porte encore main@58ba3f7 ; cible : main@cfe4069) ; (2) **reinstaller managed-settings par la nouvelle
-  procedure §3.2** (rendu dans un temporaire, `.new`, `mv -f`), **non jouee sur la VM** :
-  le rendu doit redonner sha256 6365e908… (1258 o) ; (3) **verifier que la VM porte bien
-  le moteur 2.1.322** (l'en-tete du suivi dit 2.1.321, la mesure 2.1.322), sinon tout
-  lancement est refuse (`VERSION_MOTEUR_ATTENDUE`).
+  Gestes de SL4b1a sur la VM : faits le 2026-11-11 (paquet main@cfe4069, §3.2, moteur 2.1.322).
   Commandes : `docs/EXPLOITATION.md` §3. Code de V0-2a livre (PR #1) : aucun prealable de code.
 - **Ecarts de deploiement notes a V0-2a** (a mesurer sur la VM) : Python >= 3.14
   sous `/opt/sophia/python` (Debian 13 fournit 3.13.5, confirme ; 3.14.10 pose par uv le 2026-11-09) ; `ptrace_scope=1` n'empeche pas le moteur parent de tracer le
