@@ -2807,8 +2807,12 @@ def test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire(lieux, mode):
     _appel(lieux, _entree_profonde(mode))
     ordinaire, profonde = _journal(lieux)
     assert profonde["motif"] != "erreur_interne"
-    assert {k: v for k, v in profonde.items() if k != "prec"} == {
-        k: v for k, v in ordinaire.items() if k != "prec"
+    # `t` (horodatage a la seconde) differe si le passage chevauche une seconde : on
+    # le compare a part, par sa grammaire, et le reste de la ligne a l'identique.
+    for ligne in (ordinaire, profonde):
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ligne["t"])
+    assert {k: v for k, v in profonde.items() if k not in ("prec", "t")} == {
+        k: v for k, v in ordinaire.items() if k not in ("prec", "t")
     }
 
 
