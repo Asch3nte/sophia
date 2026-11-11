@@ -1,16 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-11 (SL4b1b1 fusionne ; SL4b1b2a fait sur la branche, non fusionne)
+> Mis a jour le 2026-11-11 (SL4b1b2a fusionne, PR #13, cfe4069)
 >
-> Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c, SL3 et SL4a1 fusionnes (PR #4 a
-> PR #9, 58ba3f7), SL4a2 (PR #10, 5841117), SL4b1a (PR #11, 8c9b5cc) et SL4b1b1
-> (lancement du Lecteur, PR #12, merge 0ec8fe1). SL4b1b2 (accepter la sortie) decoupe
-> par la personne le 2026-11-11 : **SL4b1b2a (preuve de crochet D20) FAIT sur la
-> branche `v0-2b2b-sl4b1b2`, commit et PR en cours, non fusionne**, SL4b1b2b a faire. Restent SL4b1b2, SL4b2, SL5 et V0-2c.
+> Etat present : V0-2b2b SL1 a SL4b1b1 fusionnes (PR #4 a PR #12), puis SL4b1b2a
+> (preuve de crochet D20, PR #13, merge cfe4069 sur main). Prochain : mesure VM n°1,
+> puis SL4b1b2b (branche `v0-2b2b-sl4b1b2b`). Restent SL4b1b2b, SL4b2, SL5 et V0-2c.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. La VM porte encore main@58ba3f7 (SL4a1) : mise a jour vers
-> 0ec8fe1 a faire, puis gestes VM de SL4b1a : moteur 2.1.322 a verifier, reinstallation
+> cfe4069 a faire, puis gestes VM de SL4b1a : moteur 2.1.322 a verifier, reinstallation
 > managed §3.2 (voir « Gestes root du deploiement »).
 > Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
 > Moteur de la VM : 2.1.321 d'apres l'en-tete du 2026-11-10 (mis a jour seul depuis
@@ -29,7 +27,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; restent SL4b1b2 (2a en cours), SL4b2, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; restent SL4b1b2b, SL4b2, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -95,36 +93,27 @@
       a la fin de SL4b1b2** :
       - **SL4b1b2 Accepter la sortie** — decoupe **decide par la personne le 2026-11-11**
         (SL4b1b1 fusionne) :
-        - **SL4b1b2a : preuve de crochet D20 seule — FAIT SUR LA BRANCHE
-          `v0-2b2b-sl4b1b2`, commit et PR en cours, NON FUSIONNE** (derniere porte pre-commit
-          apres X3 PASS le 2026-11-11 : format, lint, delta 4973 reussis, 0 echec, 6 ignores).
-          Livre : preuve de crochet pure (`chemin_document`, `exiger_preuve_crochet`,
-          `verifier_preuve_crochet`, `FENETRE_MAX`) + relecture bornee du journal depuis un
-          repere pris avant le `-p` (`journal.Repere`, `reperer`, `relire_depuis`) ; regle 2
-          restreinte aux `avant_outil` (decision orchestrateur) ; verrou partage par
-          processus auxiliaire (`_verrouiller_partage`, anti-famine), copie fd >= 3, signaux
-          masques pendant la phase ; SIGCHLD ignore refuse ; codes `PREUVE_ABSENTE`,
-          `PREUVE_LECTURE`, `PREUVE_SORTIE`, `PREUVE_JOURNAL` ; `docs/EXPLOITATION.md` §2.6.
-          **Rien n'appelle encore `verifier_preuve_crochet`** (2b l'enchaine).
-          Revue : relectures normales (C5/C6), 3 passes adverses (budget 3, la 3e decidee
-          par la personne) : max C3 (P1-1 famine, P2-1 fd <= 2, H1 `Popen._wait` sous
-          signal), aucun faux succes, aucun C0-C2 ; cloture sur C4 (X3), sans passe apres X3.
-          **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
-          autre document de la meme session non refuse ; `offset`/`limit` non toleres
-          (journal v3 sinon).
-          Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
-          ecrit = permis compte ; `PermissionRequest` refuse au meme id (non mesure) ;
-          `ConfigChange` etc. ignores ; `__traceback__` de la cause retient la fenetre (2b :
-          ne jamais journaliser la trace) ; `PREUVE_JOURNAL` multi-causes (classement SL4b2) ;
-          signal debloque sur un autre fil d'un appelant multi-fils ; equite du verrou non
-          mesuree sur la VM (fsync NAS) ; EMFILE sur F_DUPFD non teste ; borne de 2 s non
-          testable via `verifier_preuve_crochet` (pas d'horloge injectee).
-          **Avant SL4b1b2b, mesure VM n°1** : un `-p` reel via `lancer_lecteur`, relecture
-          des lignes du vrai crochet (jamais vu) ; recopie exacte du chemin par haiku ;
-          `Read` sans offset/limit sur gros documents.
-          claude-security : toujours prevu a la fin de SL4b1b2b, sur l'ensemble SL4b1b ;
+        - **Restes ouverts de SL4b1b2a** (lot fusionne : PR #13, cfe4069 ; preuve de crochet
+          pure livree, `verifier_preuve_crochet`, `exiger_preuve_crochet`, `chemin_document`,
+          `journal.Repere`/`reperer`/`relire_depuis`, codes `PREUVE_*`, `docs/EXPLOITATION.md` §2.6) :
+          - **Rien n'appelle encore `verifier_preuve_crochet`** : SL4b1b2b l'enchaine.
+          - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
+            autre document de la meme session non refuse ; `offset`/`limit` non toleres
+            (journal v3 sinon).
+          - **Pour SL4b1b2b** : ne jamais journaliser la trace (le `__traceback__` de la cause
+            retient la fenetre). **Pour SL4b2** : classer les causes multiples de `PREUVE_JOURNAL`.
+          - Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
+            ecrit = permis compte ; `PermissionRequest` refuse au meme id (non mesure) ;
+            `ConfigChange` etc. ignores ; signal debloque sur un autre fil d'un appelant
+            multi-fils ; equite du verrou non mesuree sur la VM (fsync NAS) ; EMFILE sur
+            F_DUPFD non teste ; borne de 2 s non testable via `verifier_preuve_crochet`
+            (pas d'horloge injectee).
+          - **Avant SL4b1b2b, mesure VM n°1 (a faire)** : un `-p` reel via `lancer_lecteur`,
+            relecture des lignes du vrai crochet (jamais vu) ; recopie exacte du chemin par
+            haiku ; `Read` sans offset/limit sur gros documents.
+          - claude-security : toujours prevu a la fin de SL4b1b2b, sur l'ensemble SL4b1b ;
         - **SL4b1b2b : `lire_enveloppe` -> validation -> `ranger_sortie` -> publication,
-          puis claude-security sur l'ensemble SL4b1b — A FAIRE, apres 2a**. Les mesures VM
+          puis claude-security sur l'ensemble SL4b1b — A FAIRE, apres la mesure VM n°1** (2a fusionne). Les mesures VM
           (ci-dessous) se font a part, avant 2b ;
         - **decision stderr (2026-11-11)** : stderr est garde et transporte
           (`ResultatMoteur.stderr`, `stderr_tronque`), non classe, non journalise, hors
@@ -401,7 +390,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
   (a) fait le 2026-11-09, (c) chantier de code).
   **A faire sur la VM, SL4b1a etant fusionne (PR #11, 8c9b5cc)** (personne) : (1) mettre le paquet a jour
-  (la VM porte encore main@58ba3f7) ; (2) **reinstaller managed-settings par la nouvelle
+  (la VM porte encore main@58ba3f7 ; cible : main@cfe4069) ; (2) **reinstaller managed-settings par la nouvelle
   procedure §3.2** (rendu dans un temporaire, `.new`, `mv -f`), **non jouee sur la VM** :
   le rendu doit redonner sha256 6365e908… (1258 o) ; (3) **verifier que la VM porte bien
   le moteur 2.1.322** (l'en-tete du suivi dit 2.1.321, la mesure 2.1.322), sinon tout

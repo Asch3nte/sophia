@@ -150,3 +150,30 @@
           lecture seule).
 
   ~~ ✅ **fait** (2026-11-11) — PR #12, merge 0ec8fe1. Sous-points encore ouverts deplaces dans SL4b1b2 et SL4b2 de RESTE_A_FAIRE.md.
+
+### SL4b1b2 Accepter la sortie (V0-2b2b SL4b1b) — archive le 2026-11-11
+
+- ~~**SL4b1b2a : preuve de crochet D20 seule — FAIT SUR LA BRANCHE
+          `v0-2b2b-sl4b1b2`, commit et PR en cours, NON FUSIONNE** (derniere porte pre-commit
+          apres X3 PASS le 2026-11-11 : format, lint, delta 4973 reussis, 0 echec, 6 ignores).
+          Livre : preuve de crochet pure (`chemin_document`, `exiger_preuve_crochet`,
+          `verifier_preuve_crochet`, `FENETRE_MAX`) + relecture bornee du journal depuis un
+          repere pris avant le `-p` (`journal.Repere`, `reperer`, `relire_depuis`) ; regle 2
+          restreinte aux `avant_outil` (decision orchestrateur) ; verrou partage par
+          processus auxiliaire (`_verrouiller_partage`, anti-famine), copie fd >= 3, signaux
+          masques pendant la phase ; SIGCHLD ignore refuse ; codes `PREUVE_ABSENTE`,
+          `PREUVE_LECTURE`, `PREUVE_SORTIE`, `PREUVE_JOURNAL` ; `docs/EXPLOITATION.md` §2.6.
+          **Rien n'appelle encore `verifier_preuve_crochet`** (2b l'enchaine).
+          Revue : relectures normales (C5/C6), 3 passes adverses (budget 3, la 3e decidee
+          par la personne) : max C3 (P1-1 famine, P2-1 fd <= 2, H1 `Popen._wait` sous
+          signal), aucun faux succes, aucun C0-C2 ; cloture sur C4 (X3), sans passe apres X3.
+          **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
+          autre document de la meme session non refuse ; `offset`/`limit` non toleres
+          (journal v3 sinon).
+          Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
+          ecrit = permis compte ; `PermissionRequest` refuse au meme id (non mesure) ;
+          `ConfigChange` etc. ignores ; `__traceback__` de la cause retient la fenetre (2b :
+          ne jamais journaliser la trace) ; `PREUVE_JOURNAL` multi-causes (classement SL4b2) ;
+          signal debloque sur un autre fil d'un appelant multi-fils ; equite du verrou non
+          mesuree sur la VM (fsync NAS) ; EMFILE sur F_DUPFD non teste ; borne de 2 s non
+          testable via `verifier_preuve_crochet` (pas d'horloge injectee).~~ ✅ **fait** (2026-11-11) — PR #13, merge cfe4069 sur main. Les points restes ouverts (A la personne, appel de `verifier_preuve_crochet`, residuels vers 2b/SL4b2, mesure VM n°1) sont conserves dans RESTE_A_FAIRE.md.
