@@ -27,6 +27,7 @@ Echeances : `delai_s` reduit a 1 s par parametre ; aucune attente de 60 s.
 
 import ast
 import contextlib
+import dataclasses
 import enum
 import errno
 import hashlib
@@ -47,6 +48,7 @@ from pathlib import Path
 import pytest
 
 from sophia import depot as depot_module
+from sophia import journal as journal_module
 from sophia import lanceur, rendu_claude_code
 from sophia import lecteur_claude_code as lc
 from sophia.agents import DefinitionInvalide
@@ -60,6 +62,7 @@ from sophia.lanceur import (
     ecrire_profil_lecteur,
     prendre_verrou,
 )
+from sophia.politique import ClasseAction, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_managed,
@@ -230,6 +233,16 @@ noter({"quoi": "p", "fichier": fichier, "argv": sys.argv, "env": environ(),
        "pid": os.getpid(), "pgid": os.getpgid(0), "sid": os.getsid(0),
        "descendant": descendant, "verrous": VERROUS, "sonde": sonde,
        "sigblk": SIGBLK})
+# Ce que les crochets ecriraient au journal pendant le -p (SL4b1b2a) : des octets
+# prepares par le banc, ajoutes tels quels.
+if r.get("ajouter"):
+    with open(r["ajouter"]["octets"], "rb") as _f:
+        _o = _f.read()
+    _fd = os.open(r["ajouter"]["journal"], os.O_WRONLY | os.O_APPEND)
+    try:
+        os.write(_fd, _o)
+    finally:
+        os.close(_fd)
 sortie = b""
 if r.get("stdout"):
     with open(r["stdout"], "rb") as f:
@@ -327,6 +340,12 @@ class Monde:
         for d in (self.journal, self.config, self.lecteur, self.sources):
             d.mkdir(mode=0o700)
         (self.lecteur / "boite_entree").mkdir(mode=0o700)
+        # Journal des crochets (SL4b1b2a) : le repere le relit avant le -p. Prive,
+        # dans un dossier 0700 ; l'attribut ajout-seul est injecte au lancement.
+        descripteur = os.open(
+            self.journal / "journal.jsonl", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
+        os.close(descripteur)
         (self.config / "settings.json").write_text(rendre_settings_utilisateur())
         self.managed.parent.mkdir()
         # L3 : le dossier du managed doit etre a root, comme le fichier.
@@ -422,6 +441,7 @@ class Monde:
         args = {
             "managed": self.managed,
             "lire_attributs": lambda fichier: FS_APPEND_FL,
+            "lire_attributs_journal": lambda descripteur: FS_APPEND_FL,
             "parent_modifiable": lambda parent: False,
             "delai_s": DELAI_LONG,
         }
@@ -2764,3 +2784,385 @@ def test_la_sauvegarde_et_le_fichier_neuf_du_managed_sont_toleres(monde):
         (dossier / voisin).chmod(0o644)
         monde.declarer_root(dossier / voisin)
     assert monde.lancer(prep, nom).code == 0
+
+
+# ---------------------------------------------------------------------------------
+# Preuve de crochet (SL4b1b2a) : repere pris avant le -p, verification sur le journal
+# ---------------------------------------------------------------------------------
+#
+# Contrat : registre sophia-sl4b1b2, « Expert-domaine SL4b1b2a » (fenetre,
+# branchement) et ecarts acceptes. Les lignes des crochets sont ecrites par
+# `journal.ecrire`, comme `crochet_claude_code._entree_journal` les construit.
+
+SESSION_P = "5e55a0-1c"
+
+
+def _ajout_seul(descripteur):
+    return FS_APPEND_FL
+
+
+def _ligne_crochet(**champs):
+    base = {
+        "evenement": journal_module.Evenement.AVANT_OUTIL,
+        "session": SESSION_P,
+        "principal": PRINCIPAL_LECTEUR,
+        "appelant": journal_module.APPELANT_PRINCIPAL,
+        "outil": "Read",
+        "classe": ClasseAction.LECTURE,
+        "verdict": Verdict.PERMIS,
+        "motif": None,
+        "mode": "dontAsk",
+        "empreinte_entree": journal_module.ABSENT,
+        "tool_use_id": "toolu_read_1",
+    }
+    base.update(champs)
+    return journal_module.Entree(**base)
+
+
+def _document_attendu(monde, nom: str) -> str:
+    # Recopie du contrat : f"{chemins.lecteur}/{BOITE_ENTREE}/{nom}", lecteur resolu.
+    return f"{monde.lecteur.resolve()}/boite_entree/{nom}"
+
+
+def _lignes_de_preuve(monde, nom, **kw):
+    return [
+        _ligne_crochet(
+            empreinte_entree=journal_module.empreinte(
+                {"file_path": _document_attendu(monde, nom)}
+            ),
+            **kw,
+        ),
+        _ligne_crochet(
+            outil="StructuredOutput",
+            classe=ClasseAction.SORTIE,
+            empreinte_entree=journal_module.empreinte({"champ": "valeur"}),
+            tool_use_id="toolu_so_1",
+            **kw,
+        ),
+    ]
+
+
+def _ecrire_journal(monde, entrees):
+    for entree in entrees:
+        journal_module.ecrire(monde.journal, entree, lire_attributs=_ajout_seul)
+
+
+def _fichier_journal(monde) -> Path:
+    return monde.journal / journal_module.FICHIER
+
+
+def _verifier(monde, prep, repere, nom, **kw):
+    kw.setdefault("session", SESSION_P)
+    kw.setdefault("lire_attributs", _ajout_seul)
+    return lc.verifier_preuve_crochet(prep, repere, nom=nom, **kw)
+
+
+def _refus_preuve(monde, prep, repere, nom, code, **kw):
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _verifier(monde, prep, repere, nom, **kw)
+    assert refus.value.code is code
+    assert str(refus.value) == str(code)
+    assert refus.value.args == (code,)
+    for texte in (str(refus.value), repr(refus.value)):
+        assert SESSION_P not in texte and nom not in texte
+    return refus.value
+
+
+def _preuve_ecrite(monde, nom):
+    """Repere sur le journal (deux lignes d'une autre session deja la), puis les
+    lignes de preuve de la session : le repere et la preparation."""
+    _ecrire_journal(
+        monde,
+        [
+            _ligne_crochet(
+                session="0dd-77",
+                principal="sophia",
+                outil="Agent",
+                classe=ClasseAction.DELEGATION,
+            )
+        ]
+        * 2,
+    )
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    return repere
+
+
+def test_sl4b1b2a_les_codes_de_preuve_existent():
+    assert {
+        "PREUVE_ABSENTE",
+        "PREUVE_LECTURE",
+        "PREUVE_SORTIE",
+        "PREUVE_JOURNAL",
+    } <= set(Code.__members__)
+    assert lc.FENETRE_MAX == 2**20
+
+
+def test_sl4b1b2a_signatures_de_la_preuve_et_du_lancement():
+    lancer = inspect.signature(lc.lancer_lecteur).parameters
+    assert lancer["lire_attributs_journal"].default is journal_module.lire_attributs_fd
+    verifier = inspect.signature(lc.verifier_preuve_crochet).parameters
+    # Le journal est celui de la preparation : aucun chemin fourni a part.
+    assert list(verifier)[:2] == ["preparation", "repere"]
+    assert not {"journal", "chemin", "fichier", "document"} & set(verifier)
+    assert verifier["maximum"].default == lc.FENETRE_MAX
+    assert verifier["lire_attributs"].default is journal_module.lire_attributs_fd
+    assert "repere" in {f.name for f in dataclasses.fields(lc.ResultatMoteur)}
+
+
+def test_sl4b1b2a_chemin_document_est_celui_de_l_argv_sans_normalisation(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    monde.lancer(prep, nom)
+    prompt = monde.lances()[-1]["argv"][-1]
+    attendu = _document_attendu(monde, nom)
+    assert lc.chemin_document(prep.chemins.lecteur, nom) == attendu
+    assert attendu in prompt
+    # Piege V0-2b1 : `//` en tete conserve, rien de normalise.
+    assert (
+        lc.chemin_document(Path("//srv/lecteur"), nom)
+        == f"//srv/lecteur/boite_entree/{nom}"
+    )
+
+
+def test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    fichier = _fichier_journal(monde)
+    _ecrire_journal(
+        monde,
+        [
+            _ligne_crochet(
+                session="0dd-77",
+                principal="sophia",
+                outil="Agent",
+                classe=ClasseAction.DELEGATION,
+            )
+        ],
+    )
+    avant = os.stat(fichier)
+    # Les lignes que les crochets ecriront pendant le -p : chainees a la queue
+    # actuelle, preparees puis retirees (sur place, meme inode), ajoutees par le
+    # faux moteur.
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    octets = fichier.read_bytes()[avant.st_size :]
+    os.truncate(fichier, avant.st_size)
+    (monde.racine / "ajout.bin").write_bytes(octets)
+    monde.regler(
+        ajouter={"octets": str(monde.racine / "ajout.bin"), "journal": str(fichier)}
+    )
+    resultat = monde.lancer(prep, nom)
+    assert len(monde.lances()) == 1
+    assert os.stat(fichier).st_size == avant.st_size + len(octets)
+    assert resultat.repere == journal_module.Repere(
+        avant.st_dev, avant.st_ino, avant.st_size
+    )
+    relues = journal_module.relire_depuis(
+        monde.journal,
+        resultat.repere,
+        maximum=lc.FENETRE_MAX,
+        lire_attributs=_ajout_seul,
+    )
+    assert relues == tuple(_lignes_de_preuve(monde, nom))
+    assert _verifier(monde, prep, resultat.repere, nom) is None
+
+
+@pytest.mark.parametrize(
+    "panne",
+    [
+        "sans-ajout-seul",
+        "ioctl-en-echec",
+        "absent",
+        "fifo",
+        "queue-tronquee",
+        "mode-ouvert",
+        "deux-liens",
+    ],
+)
+def test_sl4b1b2a_un_repere_impossible_est_journal_sans_lancer_le_p(monde, panne):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    fichier = _fichier_journal(monde)
+    kw = {}
+    if panne == "sans-ajout-seul":
+        kw["lire_attributs_journal"] = lambda fd: 0
+    elif panne == "ioctl-en-echec":
+        kw["lire_attributs_journal"] = lambda fd: (_ for _ in ()).throw(
+            OSError(errno.ENOTTY, "ioctl")
+        )
+    elif panne == "absent":
+        fichier.unlink()
+    elif panne == "fifo":
+        fichier.unlink()
+        os.mkfifo(fichier, 0o600)
+    elif panne == "queue-tronquee":
+        fichier.write_bytes(b'{"v":2,"t":')
+    elif panne == "mode-ouvert":
+        fichier.chmod(0o644)
+    else:
+        os.link(fichier, monde.racine / "second-lien")
+    refus = exiger_refus(monde, prep, nom, Code.JOURNAL, profil_intact=False, **kw)
+    assert monde.lances() == []
+    assert isinstance(
+        refus.__cause__,
+        (journal_module.JournalIndisponible, journal_module.JournalAltere),
+    )
+
+
+def test_sl4b1b2a_la_preuve_passe_sur_un_vrai_journal(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    assert _verifier(monde, prep, repere, nom) is None
+
+
+def test_sl4b1b2a_les_lignes_d_avant_le_repere_ne_prouvent_rien(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_ABSENTE)
+
+
+def test_sl4b1b2a_la_preuve_d_un_autre_document_est_lecture(monde):
+    nom = monde.deposer()
+    autre = monde.deposer(b"un autre document du banc\n")
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, autre)
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_LECTURE)
+
+
+def test_sl4b1b2a_une_autre_session_est_absente(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_ABSENTE, session="0dd-78")
+
+
+@pytest.mark.parametrize("nom", ["", "a" * 64, "../x.pdf", "A" * 64 + ".pdf", None])
+def test_sl4b1b2a_un_nom_hors_grammaire_est_document_nom_sans_lire(
+    monde, monkeypatch, nom
+):
+    prep = monde.preparer()
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+
+    def interdit(*a, **kw):
+        raise AssertionError("journal relu pour un nom hors grammaire")
+
+    monkeypatch.setattr(lc, "relire_depuis", interdit)
+    monkeypatch.setattr(journal_module, "relire_depuis", interdit)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _verifier(monde, prep, repere, nom)
+    assert refus.value.code is Code.DOCUMENT_NOM
+
+
+@pytest.mark.parametrize(
+    "panne",
+    [
+        "sans-ajout-seul",
+        "absent",
+        "remplace",
+        "altere",
+        "au-dela-du-maximum",
+        "raccourci",
+    ],
+)
+def test_sl4b1b2a_un_journal_inutilisable_est_preuve_journal_cause_chainee(
+    monde, panne
+):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    fichier = _fichier_journal(monde)
+    kw = {}
+    attendue = journal_module.JournalIndisponible
+    if panne == "sans-ajout-seul":
+        kw["lire_attributs"] = lambda fd: 0
+    elif panne == "absent":
+        fichier.unlink()
+    elif panne == "remplace":
+        neuf = monde.racine / "neuf.jsonl"
+        neuf.write_bytes(fichier.read_bytes())
+        neuf.chmod(0o600)
+        os.replace(neuf, fichier)
+        attendue = journal_module.JournalAltere
+    elif panne == "altere":
+        with open(fichier, "ab") as f:
+            f.write(b"ligne parasite\n")
+        attendue = journal_module.JournalAltere
+    elif panne == "au-dela-du-maximum":
+        kw["maximum"] = os.stat(fichier).st_size - repere.taille - 1
+    else:
+        os.truncate(fichier, repere.taille - 1)
+        attendue = journal_module.JournalAltere
+    refus = _refus_preuve(monde, prep, repere, nom, Code.PREUVE_JOURNAL, **kw)
+    assert isinstance(refus.__cause__, attendue)
+
+
+def test_sl4b1b2a_une_erreur_systeme_a_la_relecture_est_preuve_journal(
+    monde, monkeypatch
+):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    erreur = OSError(errno.EIO, "relecture")
+
+    def relire(*a, **kw):
+        raise erreur
+
+    monkeypatch.setattr(lc, "relire_depuis", relire)
+    refus = _refus_preuve(monde, prep, repere, nom, Code.PREUVE_JOURNAL)
+    assert refus.__cause__ is erreur
+
+
+@pytest.mark.parametrize("erreur", [RuntimeError("inattendue"), KeyboardInterrupt()])
+def test_sl4b1b2a_une_autre_erreur_a_la_relecture_traverse(monde, monkeypatch, erreur):
+    # Capte nommement : ce qui n'est ni JournalIndisponible, ni JournalAltere, ni
+    # OSError n'est pas un refus de preuve.
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+
+    def relire(*a, **kw):
+        raise erreur
+
+    monkeypatch.setattr(lc, "relire_depuis", relire)
+    with pytest.raises(type(erreur)) as vu:
+        _verifier(monde, prep, repere, nom)
+    assert vu.value is erreur
+
+
+def test_sl4b1b2a_le_refus_de_preuve_ne_porte_aucune_valeur_du_journal(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom)[1:])
+    refus = _refus_preuve(monde, prep, repere, nom, Code.PREUVE_LECTURE)
+    assert refus.__cause__ is None
+    assert "toolu" not in repr(refus) and "boite_entree" not in repr(refus)
+
+
+# V6 (registre sophia-sl4b1b2, « Implementeur V6 SIGCHLD ») : SIGCHLD ignore,
+# `verifier_preuve_crochet` rend SIGCHLD_IGNORE sans relire le journal, meme quand la
+# preuve y est et que rien ne le verrouille.
+@pytest.mark.parametrize("journal", ["preuve-presente", "journal-absent"])
+def test_sl4b1b2a_v6_sigchld_ignore_est_refuse_sans_relire(monde, monkeypatch, journal):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    if journal == "journal-absent":
+        _fichier_journal(monde).unlink()
+    relus = []
+
+    def espion(*a, **kw):
+        relus.append(a)
+        raise AssertionError("journal relu sous SIGCHLD ignore")
+
+    with monkeypatch.context() as m, sigchld(signal.SIG_IGN):
+        m.setattr(lc, "relire_depuis", espion)
+        m.setattr(journal_module, "relire_depuis", espion)
+        _refus_preuve(monde, prep, repere, nom, Code.SIGCHLD_IGNORE)
+    assert relus == []
+    # SIGCHLD restaure : la meme preuve passe (le refus tenait au seul SIGCHLD).
+    if journal == "preuve-presente":
+        assert _verifier(monde, prep, repere, nom) is None

@@ -57,9 +57,14 @@ import hashlib
 import json
 import os
 import re
+import signal
 import stat
 import struct
+import subprocess
+import sys
+import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -345,9 +350,9 @@ def _enumere(valeur: object, *enumerations: type[StrEnum]) -> StrEnum:
     raise ValueError("valeur hors enumeration")
 
 
-def _relire(ligne: bytes) -> tuple[int, str] | None:
-    """Version et `prec` de `ligne` (sans sa fin), si elle est exactement ce que
-    `_ligne` ecrit, dans l'une des deux versions.
+def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
+    """Version, `prec` et entree de `ligne` (sans sa fin), si elle est exactement ce
+    que `_ligne` ecrit, dans l'une des deux versions.
 
     Rebatie puis comparee octet a octet : ordre des cles, blancs et valeurs compris.
     Une ligne de `VERSION_SANS_PRINCIPAL` n'a que sa grammaire d'alors : ni la cle
@@ -394,7 +399,7 @@ def _relire(ligne: bytes) -> tuple[int, str] | None:
         return None
     if _ligne(entree, prec) != ligne + b"\n":
         return None
-    return version, prec
+    return version, prec, entree
 
 
 def _queue(descripteur: int, taille: int) -> str:
@@ -432,24 +437,28 @@ def lire_attributs_fd(descripteur: int) -> int:
     return struct.unpack_from("=i", tampon)[0]
 
 
-def _ouvrir(repertoire: Path, lire_attributs: LireAttributs) -> int:
+_ECRITURE = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+_LECTURE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+
+
+def _ouvrir(
+    repertoire: Path, lire_attributs: LireAttributs, drapeaux: int = _ECRITURE
+) -> int:
     """Ouvre le journal sous `repertoire`, et refuse ce qu'un tiers aurait pu poser.
 
     Le repertoire est ouvert sans suivre de lien et le fichier ouvert relativement a
-    lui (`dir_fd`) : rien ne se substitue entre les deux. Lecture et ecriture, sans
-    `O_CREAT` : la queue se relit sur le meme descripteur que celui qui ecrit.
-    `O_NONBLOCK` : un FIFO ne bloque pas l'ouverture (`lecture.py`). Le fichier doit
-    etre regulier, a ce compte, en 0600, sans second lien dur, et porter
-    `FS_APPEND_FL`, lu par `lire_attributs` sur ce descripteur.
+    lui (`dir_fd`) : rien ne se substitue entre les deux. Par defaut lecture et
+    ecriture, sans `O_CREAT` : la queue se relit sur le meme descripteur que celui
+    qui ecrit ; `_LECTURE` pour qui ne fait que relire. `O_NONBLOCK` : un FIFO ne
+    bloque pas l'ouverture (`lecture.py`). Le fichier doit etre regulier, a ce
+    compte, en 0600, sans second lien dur, et porter `FS_APPEND_FL`, lu par
+    `lire_attributs` sur ce descripteur.
     """
     dossier = os.open(repertoire, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         etat = os.fstat(dossier)
         if etat.st_uid != os.geteuid() or stat.S_IMODE(etat.st_mode) & 0o077:
             raise ValueError("repertoire du journal ouvert aux tiers")
-        drapeaux = (
-            os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-        )
         descripteur = os.open(FICHIER, drapeaux, 0o600, dir_fd=dossier)
     finally:
         os.close(dossier)
@@ -549,3 +558,259 @@ def verifier_chaine(fichier: Path) -> int:
             version_min = relue[0]
             attendu = hashlib.sha256(ligne[:-1]).hexdigest()
     return numero
+
+
+# Attente du verrou partage d'une relecture, au total. Choisie, non mesuree (registre
+# SL4b1b2a). Elle borne l'occupation de la file des ecrivains, pas une ecriture :
+# des ecrivains qui se passent le verrou exclusif sans trou la consomment entiere
+# (registre SL4b1b2a, passe adverse 1/3, famine.py).
+ATTENTE_VERROU_S = 2
+_PAS_VERROU_S = 0.01
+# Prise bloquante du verrou partage, par un processus auxiliaire sur le descripteur
+# herite (`_verrouiller_partage`).
+_PRISE_PARTAGEE = "import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_SH)"
+
+
+@dataclass(frozen=True)
+class Repere:
+    """Le journal a un instant : identite du fichier (`dev`, `ino`) et `taille`, qui
+    tombe juste apres le saut de ligne d'une ligne entiere et conforme, ou a 0
+    (`reperer`)."""
+
+    dev: int
+    ino: int
+    taille: int
+
+
+def _essayer_partage(descripteur: int) -> bool:
+    try:
+        fcntl.flock(descripteur, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _verrouiller_partage(descripteur: int, horloge: Callable[[], float]) -> None:
+    """Verrou partage sur `descripteur` en au plus `ATTENTE_VERROU_S` secondes de
+    `horloge` ; `JournalIndisponible` au-dela.
+
+    Essaye d'abord sans attendre. Sinon l'attente bloquante a lieu dans un processus
+    auxiliaire, qui recoit une copie du descripteur (`F_DUPFD_CLOEXEC`, numero >= 3 :
+    un numero <= 2 serait ecrase par les redirections du lancement ; copie fermee ici
+    sur tous les chemins, signaux masques pendant toute la phase) et y prend le verrou : un verrou `flock` appartient a la
+    description de fichier ouverte, partagee par les descripteurs dupliques, et
+    survit a la sortie de l'auxiliaire tant que notre descripteur reste
+    ouvert (flock(2) ; mesure registre SL4b1b2a, correctifs V1). Une attente
+    bloquante prend sa place parmi les demandes du noyau, la ou un sondage
+    `LOCK_NB` ne passe que dans un trou entre deux ecrivains, et des ecrivains qui se
+    passent le verrou n'en laissent pas (registre SL4b1b2a, passe adverse 1/3).
+    Pendant l'attente, le verrou est aussi essaye sans attendre tous les
+    `_PAS_VERROU_S` ; a l'echeance, l'auxiliaire est tue et attendu : un ecrivain
+    arrete sous son verrou exclusif ne retient ni processus, ni fil, ni
+    descripteur. Ni signal ni fil : l'echeance tient hors du fil principal.
+
+    Tous les signaux bloquables sont masques de la copie du descripteur a la
+    recolte de l'auxiliaire et a la fermeture de la copie, puis le masque d'avant
+    est retabli (`finally`) : aucune exception asynchrone (gestionnaire qui leve,
+    Ctrl-C) ne tombe entre la copie et le `try` qui la ferme, ni dans l'attente de
+    l'auxiliaire. Un Ctrl-C est donc differe de `ATTENTE_VERROU_S` secondes au plus,
+    puis leve au demasquage. L'auxiliaire demarre avec le masque d'avant (retabli
+    avant l'`exec`).
+
+    SIGCHLD ignore : `JournalIndisponible` avant tout auxiliaire. Le noyau le
+    recolterait seul, et le `kill` de l'echeance pourrait viser un pid reattribue
+    (l'appelant qui lance le moteur, mesure du 2026-11-10 sur un chef).
+    """
+    debut = horloge()
+    if _essayer_partage(descripteur):
+        return
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        raise JournalIndisponible("SIGCHLD ignore : attente du verrou impossible")
+    if not sys.executable:
+        raise JournalIndisponible("attente du verrou impossible (interpreteur inconnu)")
+    masque = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+        try:
+            copie = fcntl.fcntl(descripteur, fcntl.F_DUPFD_CLOEXEC, 3)
+        except OSError as erreur:
+            raise JournalIndisponible(
+                f"attente du verrou impossible ({type(erreur).__name__})"
+            ) from erreur
+        try:
+            try:
+                auxiliaire = subprocess.Popen(
+                    [sys.executable, "-I", "-S", "-c", _PRISE_PARTAGEE, str(copie)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    pass_fds=(copie,),
+                    env={},
+                    preexec_fn=lambda: signal.pthread_sigmask(  # noqa: PLW1509
+                        signal.SIG_SETMASK, masque
+                    ),
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as erreur:
+                raise JournalIndisponible(
+                    f"attente du verrou impossible ({type(erreur).__name__})"
+                ) from erreur
+            try:
+                while True:
+                    try:
+                        auxiliaire.wait(timeout=_PAS_VERROU_S)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if _essayer_partage(descripteur):
+                        return
+                    if auxiliaire.returncode is not None:
+                        raise JournalIndisponible("attente du verrou interrompue")
+                    if horloge() - debut >= ATTENTE_VERROU_S:
+                        raise JournalIndisponible("verrou du journal non obtenu")
+            finally:
+                if auxiliaire.returncode is None:
+                    auxiliaire.kill()
+                auxiliaire.wait()
+        finally:
+            os.close(copie)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, masque)
+
+
+def _ouvrir_relecture(repertoire: Path, lire_attributs: LireAttributs) -> int:
+    """Le journal de `repertoire` ouvert en lecture seule (`_LECTURE`), avec les
+    controles d'`ecrire` (`_ouvrir`) ; tout echec est `JournalIndisponible`."""
+    try:
+        return _ouvrir(repertoire, lire_attributs, _LECTURE)
+    except (OSError, ValueError) as erreur:
+        raise JournalIndisponible(
+            f"journal inaccessible ({type(erreur).__name__})"
+        ) from erreur
+
+
+def _fermer_relecture(descripteur: int) -> None:
+    """Ferme `descripteur` apres une relecture reussie ; un echec est
+    `JournalIndisponible`, jamais une `OSError` brute."""
+    try:
+        os.close(descripteur)
+    except OSError as erreur:
+        raise JournalIndisponible(
+            f"journal non ferme ({type(erreur).__name__})"
+        ) from erreur
+
+
+def reperer(
+    repertoire: Path,
+    *,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    horloge: Callable[[], float] = time.monotonic,
+) -> Repere:
+    """Identite et taille du journal de `repertoire`, pour `relire_depuis`.
+
+    Ouvert en lecture seule avec les controles d'`ecrire` (`_ouvrir`), puis, sous
+    verrou partage (`_verrouiller_partage`) : taille, et derniere ligne entiere et
+    conforme (`_queue`). Le repere tombe donc entre deux lignes, sur un fichier sans
+    ecriture en cours d'un ecrivain qui verrouille. `JournalIndisponible` si
+    l'ouverture, un controle, le verrou ou une lecture echoue ; `JournalAltere(0)` si
+    la queue n'est pas une ligne entiere et conforme.
+    """
+    descripteur = _ouvrir_relecture(repertoire, lire_attributs)
+    try:
+        try:
+            _verrouiller_partage(descripteur, horloge)
+            etat = os.fstat(descripteur)
+            _queue(descripteur, etat.st_size)
+        except OSError as erreur:
+            raise JournalIndisponible(
+                f"journal illisible ({type(erreur).__name__})"
+            ) from erreur
+        except ValueError as erreur:
+            raise JournalAltere(0) from erreur
+    except BaseException:
+        # L'exception en vol reste celle qui sort, meme si la fermeture echoue.
+        with suppress(OSError):
+            os.close(descripteur)
+        raise
+    _fermer_relecture(descripteur)
+    return Repere(etat.st_dev, etat.st_ino, etat.st_size)
+
+
+def _lire_fenetre(descripteur: int, repere: Repere, maximum: int) -> tuple[str, bytes]:
+    """`prec` attendu de la premiere ligne apres `repere`, et les octets qui suivent
+    `repere`, lus sous le verrou partage deja pris."""
+    etat = os.fstat(descripteur)
+    if (etat.st_dev, etat.st_ino) != (repere.dev, repere.ino):
+        raise JournalAltere(0)
+    if etat.st_size < repere.taille:
+        raise JournalAltere(0)
+    longueur = etat.st_size - repere.taille
+    if longueur > maximum:
+        raise JournalIndisponible("fenetre du journal au-dela de la borne")
+    try:
+        prec = _queue(descripteur, repere.taille)
+    except ValueError as erreur:
+        raise JournalAltere(0) from erreur
+    morceaux = []
+    lu = 0
+    while lu < longueur:
+        morceau = os.pread(descripteur, longueur - lu, repere.taille + lu)
+        if not morceau:
+            raise JournalAltere(0)
+        morceaux.append(morceau)
+        lu += len(morceau)
+    return prec, b"".join(morceaux)
+
+
+def relire_depuis(
+    repertoire: Path,
+    repere: Repere,
+    *,
+    maximum: int,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    horloge: Callable[[], float] = time.monotonic,
+) -> tuple[Entree, ...]:
+    """Les entrees ecrites au journal de `repertoire` apres `repere`, dans l'ordre.
+
+    Meme ouverture et memes controles que `reperer`. Sous verrou partage : le fichier
+    doit etre celui du repere (dev, ino) et pas plus court, la fenetre d'au plus
+    `maximum` octets ; elle est lue, avec la ligne qui precede le repere. Le verrou
+    est relache avant l'analyse : un ecrivain n'attend que la lecture. Puis la
+    fenetre doit finir par une fin de ligne, et chaque ligne etre entiere, au plus
+    `LIGNE_MAX` octets, conforme (`_relire`), de version `VERSION`, et porter
+    l'empreinte de la precedente, la premiere celle de la ligne avant le repere
+    (`PREC_INITIAL` sur un repere a 0).
+
+    `JournalIndisponible` : ouverture, controle, verrou, lecture, ou fenetre au-dela
+    de `maximum`. `JournalAltere` : autre fichier, fichier plus court, ligne avant le
+    repere ou fin de fenetre non conformes (ligne 0), ou ligne non conforme ou mal
+    chainee (son rang dans la fenetre, 1 pour la premiere apres le repere). Une
+    ligne arrivee apres la lecture n'est pas vue.
+    """
+    descripteur = _ouvrir_relecture(repertoire, lire_attributs)
+    try:
+        try:
+            _verrouiller_partage(descripteur, horloge)
+            prec, fenetre = _lire_fenetre(descripteur, repere, maximum)
+        except OSError as erreur:
+            raise JournalIndisponible(
+                f"journal illisible ({type(erreur).__name__})"
+            ) from erreur
+    except BaseException:
+        # L'exception en vol reste celle qui sort, meme si la fermeture echoue.
+        with suppress(OSError):
+            os.close(descripteur)
+        raise
+    # La fermeture relache le verrou, avant l'analyse.
+    _fermer_relecture(descripteur)
+    if fenetre and not fenetre.endswith(b"\n"):
+        raise JournalAltere(0)
+    entrees = []
+    attendu = prec
+    for numero, ligne in enumerate(fenetre.split(b"\n")[:-1], start=1):
+        if len(ligne) + 1 > LIGNE_MAX:
+            raise JournalAltere(numero)
+        relue = _relire(ligne)
+        if relue is None or relue[0] != VERSION or relue[1] != attendu:
+            raise JournalAltere(numero)
+        entrees.append(relue[2])
+        attendu = hashlib.sha256(ligne).hexdigest()
+    return tuple(entrees)

@@ -1,19 +1,17 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-11 (fin de SL4b1b1)
+> Mis a jour le 2026-11-11 (SL4b1b1 fusionne ; SL4b1b2a fait sur la branche, non fusionne)
 >
 > Etat present : V0-2b2b SL1, SL2a, SL2b, SL2c, SL3 et SL4a1 fusionnes (PR #4 a
-> PR #9, 58ba3f7), SL4a2 (confiance du dossier, PR #10, 5841117) et SL4b1a
-> (prealables du lancement, PR #11, merge 8c9b5cc). SL4b1b decoupe en SL4b1b1
-> (lancement du Lecteur : **fait sur la branche `v0-2b2b-sl4b1b`, non commite, non
-> fusionne**, porte verte, 4 passes adverses closes sur C4) et SL4b1b2 (accepter la sortie :
-> a faire). Restent SL4b1b, SL4b2, SL5 et V0-2c. Mesures VM avant SL4b et
-> decisions D7, D7bis, D16 a D20 + quarantaine faites le 2026-11-10 ; geste root D20
-> (managed-settings.json) fait le 2026-11-10. Prochaine etape : commit et PR de SL4b1b1,
-> puis SL4b1b2. Miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne.
-> La VM porte encore main@58ba3f7 (SL4a1) : mise a jour vers 8c9b5cc a faire, puis
-> gestes VM de SL4b1a : moteur 2.1.322 a verifier, reinstallation managed §3.2 (voir
-> « Gestes root du deploiement »).
+> PR #9, 58ba3f7), SL4a2 (PR #10, 5841117), SL4b1a (PR #11, 8c9b5cc) et SL4b1b1
+> (lancement du Lecteur, PR #12, merge 0ec8fe1). SL4b1b2 (accepter la sortie) decoupe
+> par la personne le 2026-11-11 : **SL4b1b2a (preuve de crochet D20) FAIT sur la
+> branche `v0-2b2b-sl4b1b2`, commit et PR en cours, non fusionne**, SL4b1b2b a faire. Restent SL4b1b2, SL4b2, SL5 et V0-2c.
+> Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
+> (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
+> managed) : a la personne. La VM porte encore main@58ba3f7 (SL4a1) : mise a jour vers
+> 0ec8fe1 a faire, puis gestes VM de SL4b1a : moteur 2.1.322 a verifier, reinstallation
+> managed §3.2 (voir « Gestes root du deploiement »).
 > Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
 > Moteur de la VM : 2.1.321 d'apres l'en-tete du 2026-11-10 (mis a jour seul depuis
 > 2.1.319), 2.1.322 d'apres la mesure du meme jour : **a verifier**.
@@ -31,7 +29,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **fait sur la branche, non commite, non fusionne** ; restent SL4b1b2, SL4b2, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; restent SL4b1b2 (2a en cours), SL4b2, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -95,57 +93,46 @@
       `/home/aschnt/projets/registres/sophia-mesures-vm.md`, « Mesures avant SL4b » et
       « Mesures complementaires SL4b et geste D20 ». claude-security **reporte de SL4b1a
       a la fin de SL4b1b2** :
-      - **SL4b1b1 Lancer le Lecteur et obtenir l'enveloppe** — **FAIT SUR LA BRANCHE
-        `v0-2b2b-sl4b1b`, NON COMMITE, NON FUSIONNE** (porte pre-commit verte : delta 4673
-        reussis, 0 echec, 6 ignores a la premiere porte ; apres S1, T1 a T3 et U1 a U3 :
-        delta 4698 verts, 0 echec, 6 ignores ; format et lint verts ; PR a ouvrir) :
-        - livre (verifie dans `src/sophia/lecteur_claude_code.py`) : adaptateur
-          `preparer_lecteur` / `lancer_lecteur` (`ResultatMoteur` : stdout + code, rien
-          interprete ; `LectureRefusee(CodeLecture)` nommee) ; verrou rl pris et tenu par
-          le chef du `-p` (le chef herite du verrou, `PR_SET_PDEATHSIG` = SIGKILL : le
-          chef ne tourne jamais sans verrou) ; **managed** compare octet pour octet au rendu,
-          fichier root/0644 sans lien, dossier root sans ecriture tierce et sans voisines
-          lues par le moteur (`VOISINS_MANAGED`, lues dans le binaire 2.1.322, non mesure) ;
-          `settings.json` du config dir **exige** egal au rendu (jamais ecrit par le
-          Lecteur) ; **profil reecrit a chaque `-p`** (Q4) ; **version relue a chaque `-p`**
-          sur `commande[0]` ; argv fixe (15 elements : `--agent lecteur`, `--model
-          claude-haiku-5-5` id fige, `--max-turns 6`, schema derive) ; env en liste
-          blanche ; **60 s** mur puis arret du groupe (TERM, grace 2 s, KILL) ; stdout
-          borne a `ENVELOPPE_MAX` ; masque de signaux rendu tel quel ; SIGCHLD ignore
-          refuse (`SIGCHLD_IGNORE`, aussi cote Sophia dans `lire_version_moteur`) ; stderr
-          **lu** dans un tube (selectors, jamais bloquant), borne `STDERR_MAX` 64 Kio, surplus
-          lu et jete (`stderr_tronque`), rendu dans `ResultatMoteur`, jamais journalise,
-          jamais une cause de refus (decision de la personne du 2026-11-11, qui remplace
-          Q6 : le garder pour le traiter plus tard) ;
-        - zone de risque `lecteur_claude_code.py` au manifeste (`.claude/project.json`,
-          niveau 2) ; test des adaptateurs etendu ; `docs/EXPLOITATION.md` §2.6 ;
-          `lanceur.py` (`_exiger_verrou_designe`, `_lire_jusqu_a_la_fin`) et `depot.py`
-          (`document_conforme`) refactorises, comportement de Sophia et de
-          `sophia-deposer` inchange ;
-        - revue : code-reviewer et silent-failure-hunter (aucun C1/C2), correctifs K1-K10 et
-          L1-L4 puis M1-M3 ; **passes adverses : 4** (3 au budget + 1 decidee par la personne),
-          **cloture sur C4** (H4-1 a H4-3 corriges par U1 a U3, aucune passe de plus) ; classe
-          max du lot C4 ; **ecart accepte** : un tube deja plein pendant la grace d'un arret
-          sur refus bloque le moteur jusqu'au SIGKILL (2 s au plus) ; mutants survivants N4
-          et mutant `reste = 0` de `_vider` (banc U1) a rejouer par la passe de mutation (controle SIGCHLD place apres le profil, fd du
-          dossier managed non compte, etc.) ;
-        - **reste pour fusionner** : commit, PR, validation par la personne ;
-        - acceptes, non corriges : F8 (`wait` sans borne apres SIGKILL : echec ferme,
-          verrou tenu) ; F9 (descendant `setsid` tenant stdout : ECHEANCE a 60 s) ; R5
-          (imports prives du lanceur) ; Ctrl-C pendant `wait()` apres SIGKILL laisse le chef
-          non recolte ; residuels hors frontiere : `chdir` par chemin, fichier versionne
-          reecrit entre `--version` et l'exec, document remplace apres controle, descendants
-          du moteur et verrou non mesures sur vrai moteur ; jointures de chemins du moteur
-          par variable et saut des noms en `.` dans `managed-settings.d` non verifies ;
-        - **a constater avant SL4b2** : la VM porte `/etc/claude-code` en 0755 root,
-          `managed-settings.json` 0644 root sha256 6365e908 (= rendu), seule autre entree
-          `managed-settings.json.avant-d20` tolerée : la garde passe (constat 2026-11-11, ssh
-          lecture seule).
-      - **SL4b1b2 Accepter la sortie** — A FAIRE, apres SL4b1b1 (fusion) :
-        - **stderr a consommer** : `ResultatMoteur` porte `stderr` et `stderr_tronque` ;
-          classement de stderr en codes et stockage eventuel **a decider** (la fiche de
-          quarantaine ne porte que nos codes : a revoir si la personne veut y voir des
-          extraits) ;
+      - **SL4b1b2 Accepter la sortie** — decoupe **decide par la personne le 2026-11-11**
+        (SL4b1b1 fusionne) :
+        - **SL4b1b2a : preuve de crochet D20 seule — FAIT SUR LA BRANCHE
+          `v0-2b2b-sl4b1b2`, commit et PR en cours, NON FUSIONNE** (derniere porte pre-commit
+          apres X3 PASS le 2026-11-11 : format, lint, delta 4973 reussis, 0 echec, 6 ignores).
+          Livre : preuve de crochet pure (`chemin_document`, `exiger_preuve_crochet`,
+          `verifier_preuve_crochet`, `FENETRE_MAX`) + relecture bornee du journal depuis un
+          repere pris avant le `-p` (`journal.Repere`, `reperer`, `relire_depuis`) ; regle 2
+          restreinte aux `avant_outil` (decision orchestrateur) ; verrou partage par
+          processus auxiliaire (`_verrouiller_partage`, anti-famine), copie fd >= 3, signaux
+          masques pendant la phase ; SIGCHLD ignore refuse ; codes `PREUVE_ABSENTE`,
+          `PREUVE_LECTURE`, `PREUVE_SORTIE`, `PREUVE_JOURNAL` ; `docs/EXPLOITATION.md` §2.6.
+          **Rien n'appelle encore `verifier_preuve_crochet`** (2b l'enchaine).
+          Revue : relectures normales (C5/C6), 3 passes adverses (budget 3, la 3e decidee
+          par la personne) : max C3 (P1-1 famine, P2-1 fd <= 2, H1 `Popen._wait` sous
+          signal), aucun faux succes, aucun C0-C2 ; cloture sur C4 (X3), sans passe apres X3.
+          **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
+          autre document de la meme session non refuse ; `offset`/`limit` non toleres
+          (journal v3 sinon).
+          Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
+          ecrit = permis compte ; `PermissionRequest` refuse au meme id (non mesure) ;
+          `ConfigChange` etc. ignores ; `__traceback__` de la cause retient la fenetre (2b :
+          ne jamais journaliser la trace) ; `PREUVE_JOURNAL` multi-causes (classement SL4b2) ;
+          signal debloque sur un autre fil d'un appelant multi-fils ; equite du verrou non
+          mesuree sur la VM (fsync NAS) ; EMFILE sur F_DUPFD non teste ; borne de 2 s non
+          testable via `verifier_preuve_crochet` (pas d'horloge injectee).
+          **Avant SL4b1b2b, mesure VM n°1** : un `-p` reel via `lancer_lecteur`, relecture
+          des lignes du vrai crochet (jamais vu) ; recopie exacte du chemin par haiku ;
+          `Read` sans offset/limit sur gros documents.
+          claude-security : toujours prevu a la fin de SL4b1b2b, sur l'ensemble SL4b1b ;
+        - **SL4b1b2b : `lire_enveloppe` -> validation -> `ranger_sortie` -> publication,
+          puis claude-security sur l'ensemble SL4b1b — A FAIRE, apres 2a**. Les mesures VM
+          (ci-dessous) se font a part, avant 2b ;
+        - **decision stderr (2026-11-11)** : stderr est garde et transporte
+          (`ResultatMoteur.stderr`, `stderr_tronque`), non classe, non journalise, hors
+          quarantaine dans SL4b1b2 ; son classement en codes est reporte a SL4b2, apres
+          echantillons VM (voir SL4b2) ;
+        - **mutants a rejouer** par la passe de mutation sur le code de SL4b1b1 : survivants
+          N4 (controle SIGCHLD place apres le profil, fd du dossier managed non compte,
+          etc.) et mutant `reste = 0` de `_vider` (banc U1) ;
         - **preuve de crochet** (D20) : pour le `session_id` de l'enveloppe et `agent_type`
           lecteur, `PreToolUse` Read permis sur le document attendu ET `PreToolUse`
           StructuredOutput permis ; `PostToolUse` ecarte ; sortie refusee sinon (un
@@ -190,7 +177,7 @@
         Lecteur compare au rendu : reinstaller en meme temps que le code). L'env du `-p`
         porte deja `DISABLE_AUTOUPDATER=1` (SL4b1a) ;
       - le profil du Lecteur ne depend plus de la confiance de Sophia (`preparer_lecteur`,
-        D2) : l'ancien blocage « issu de SL4a2 » est leve avec SL4b1b1, une fois fusionne.
+        D2) : l'ancien blocage « issu de SL4a2 » est leve (SL4b1b1 livre, PR #12, 0ec8fe1).
     - **SL4b2 Declenchement au depot, reprise, quarantaine** — A FAIRE, apres SL4b1b
       (claude-security reserve a SL4b) :
       - **declenchement D7 A** : appel synchrone dans `sophia-deposer`, vide toute la
@@ -210,7 +197,23 @@
       - **restriction du Lecteur au seul document traite** (incluse, decision) : un document
         injecte peut aujourd'hui faire lire un autre document de la boite ;
       - **borne PDF au depot ~4 Mio** (D17 c) ;
-      - **restes de SL4b1b1 a traiter ici** :
+      - **restes de SL4b1b1 a traiter ici** (SL4b1b1 livre, PR #12, 0ec8fe1) :
+        - **stderr a classer en codes** (et stockage eventuel) : apres echantillons VM ;
+          la fiche de quarantaine ne porte que nos codes : a revoir si la personne veut y
+          voir des extraits ; stderr jamais journalise d'ici la ;
+        - **acceptes, non corriges** : F8 (`wait` sans borne apres SIGKILL : echec ferme,
+          verrou tenu) ; F9 (descendant `setsid` tenant stdout : ECHEANCE a 60 s) ; R5
+          (imports prives du lanceur) ; Ctrl-C pendant `wait()` apres SIGKILL laisse le chef
+          non recolte ; residuels hors frontiere : `chdir` par chemin, fichier versionne
+          reecrit entre `--version` et l'exec, document remplace apres controle, descendants
+          du moteur et verrou non mesures sur vrai moteur ; jointures de chemins du moteur
+          par variable et saut des noms en `.` dans `managed-settings.d` non verifies ;
+        - **ecart accepte** : un tube deja plein pendant la grace d'un arret sur refus bloque
+          le moteur jusqu'au SIGKILL (2 s au plus) ;
+        - **a constater avant SL4b2** : la VM porte `/etc/claude-code` en 0755 root,
+          `managed-settings.json` 0644 root sha256 6365e908 (= rendu), seule autre entree
+          `managed-settings.json.avant-d20` toleree : la garde passe (constat 2026-11-11, ssh
+          lecture seule) ;
         - descendant hors groupe qui ecrit sur stderr apres fermeture du tube : EPIPE ou
           SIGPIPE (sans effet sur le moteur, passe 4) ; ecriture d'un membre du groupe
           juste avant le SIGKILL perdue (non mesure) ;
@@ -271,7 +274,7 @@
       **Q3** `settings.json` du config dir absent ou different du rendu : refus, le Lecteur
       n'ecrit jamais le config dir ; **Q4** profil reecrit a chaque `-p` ; **Q5** managed
       root et sans ecriture groupe/autres. Q2 (classement `ECHEANCE`) reportee a SL4b2 ;
-      Q6 (stderr jete) **renversee** par la personne le 2026-11-11 : stderr est garde (voir SL4b1b1).
+      Q6 (stderr jete) **renversee** par la personne le 2026-11-11 : stderr est garde et transporte (voir SL4b1b2, decision stderr).
     - **Hors 2b2b** (mesures ou decisions separees) : F1, faux rejets a mesurer sur
       vrais exports (IBAN coupe par saut de ligne, communication sans `+++`, CSV/CODA),
       apres SL4b2 ; fin `23:59:59` et fin exclusive iCalendar d'une journee entiere, a
@@ -453,7 +456,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
     sophia -m 0700 /srv/sophia/run /srv/sophia/config` est dans l'en-tete §3 de
     `docs/EXPLOITATION.md` (rien a faire sur la VM actuelle, deja en place).
   - **Pour SL4b1b** : le profil du Lecteur est ecrit par `preparer_lecteur`/`lancer_lecteur`
-    sans la confiance de Sophia (SL4b1b1, non fusionne) ; voir l'entree SL4b1b.
+    sans la confiance de Sophia (SL4b1b1, livre, PR #12, 0ec8fe1) ; voir l'entree SL4b1b.
 - **Plugins du config dir** (non decide) : controle de `<config>/plugins/` par le lanceur
   (commentaire « attend la mesure M2 » de `lanceur.verifier_config_dir`). M2
   (2026-11-09) a mesure : sans les reglages du lanceur, une session charge le

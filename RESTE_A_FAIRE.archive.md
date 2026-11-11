@@ -99,3 +99,54 @@
       « le moteur ne lit que `managed-settings.json` » est **non verifie** ; l'effet sur le
       moteur de `argv[0]` = fichier versionne (realpath) est **non mesure** (lu dans le
       binaire 2.1.322 : source Bun, repli seulement).~~ ✅ **fait** (2026-11-10) — PR #11, merge 8c9b5cc
+
+### V0-2 / V0-2b2b / SL4b1b — archive le 2026-11-11
+
+- ~~**SL4b1b1 Lancer le Lecteur et obtenir l'enveloppe** — **FAIT SUR LA BRANCHE
+        `v0-2b2b-sl4b1b`, NON COMMITE, NON FUSIONNE** (porte pre-commit verte : delta 4673
+        reussis, 0 echec, 6 ignores a la premiere porte ; apres S1, T1 a T3 et U1 a U3 :
+        delta 4698 verts, 0 echec, 6 ignores ; format et lint verts ; PR a ouvrir) :
+        - livre (verifie dans `src/sophia/lecteur_claude_code.py`) : adaptateur
+          `preparer_lecteur` / `lancer_lecteur` (`ResultatMoteur` : stdout + code, rien
+          interprete ; `LectureRefusee(CodeLecture)` nommee) ; verrou rl pris et tenu par
+          le chef du `-p` (le chef herite du verrou, `PR_SET_PDEATHSIG` = SIGKILL : le
+          chef ne tourne jamais sans verrou) ; **managed** compare octet pour octet au rendu,
+          fichier root/0644 sans lien, dossier root sans ecriture tierce et sans voisines
+          lues par le moteur (`VOISINS_MANAGED`, lues dans le binaire 2.1.322, non mesure) ;
+          `settings.json` du config dir **exige** egal au rendu (jamais ecrit par le
+          Lecteur) ; **profil reecrit a chaque `-p`** (Q4) ; **version relue a chaque `-p`**
+          sur `commande[0]` ; argv fixe (15 elements : `--agent lecteur`, `--model
+          claude-haiku-5-5` id fige, `--max-turns 6`, schema derive) ; env en liste
+          blanche ; **60 s** mur puis arret du groupe (TERM, grace 2 s, KILL) ; stdout
+          borne a `ENVELOPPE_MAX` ; masque de signaux rendu tel quel ; SIGCHLD ignore
+          refuse (`SIGCHLD_IGNORE`, aussi cote Sophia dans `lire_version_moteur`) ; stderr
+          **lu** dans un tube (selectors, jamais bloquant), borne `STDERR_MAX` 64 Kio, surplus
+          lu et jete (`stderr_tronque`), rendu dans `ResultatMoteur`, jamais journalise,
+          jamais une cause de refus (decision de la personne du 2026-11-11, qui remplace
+          Q6 : le garder pour le traiter plus tard) ;
+        - zone de risque `lecteur_claude_code.py` au manifeste (`.claude/project.json`,
+          niveau 2) ; test des adaptateurs etendu ; `docs/EXPLOITATION.md` §2.6 ;
+          `lanceur.py` (`_exiger_verrou_designe`, `_lire_jusqu_a_la_fin`) et `depot.py`
+          (`document_conforme`) refactorises, comportement de Sophia et de
+          `sophia-deposer` inchange ;
+        - revue : code-reviewer et silent-failure-hunter (aucun C1/C2), correctifs K1-K10 et
+          L1-L4 puis M1-M3 ; **passes adverses : 4** (3 au budget + 1 decidee par la personne),
+          **cloture sur C4** (H4-1 a H4-3 corriges par U1 a U3, aucune passe de plus) ; classe
+          max du lot C4 ; **ecart accepte** : un tube deja plein pendant la grace d'un arret
+          sur refus bloque le moteur jusqu'au SIGKILL (2 s au plus) ; mutants survivants N4
+          et mutant `reste = 0` de `_vider` (banc U1) a rejouer par la passe de mutation (controle SIGCHLD place apres le profil, fd du
+          dossier managed non compte, etc.) ;
+        - **reste pour fusionner** : commit, PR, validation par la personne ;
+        - acceptes, non corriges : F8 (`wait` sans borne apres SIGKILL : echec ferme,
+          verrou tenu) ; F9 (descendant `setsid` tenant stdout : ECHEANCE a 60 s) ; R5
+          (imports prives du lanceur) ; Ctrl-C pendant `wait()` apres SIGKILL laisse le chef
+          non recolte ; residuels hors frontiere : `chdir` par chemin, fichier versionne
+          reecrit entre `--version` et l'exec, document remplace apres controle, descendants
+          du moteur et verrou non mesures sur vrai moteur ; jointures de chemins du moteur
+          par variable et saut des noms en `.` dans `managed-settings.d` non verifies ;
+        - **a constater avant SL4b2** : la VM porte `/etc/claude-code` en 0755 root,
+          `managed-settings.json` 0644 root sha256 6365e908 (= rendu), seule autre entree
+          `managed-settings.json.avant-d20` tolerée : la garde passe (constat 2026-11-11, ssh
+          lecture seule).
+
+  ~~ ✅ **fait** (2026-11-11) — PR #12, merge 0ec8fe1. Sous-points encore ouverts deplaces dans SL4b1b2 et SL4b2 de RESTE_A_FAIRE.md.
