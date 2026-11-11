@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@3bbfb79 ; SL4b1b2b2 fait sur sa branche, non commite)
+> Mis a jour le 2026-11-12 (main@3bbfb79 ; SL4b1b2b2 commite 16e1dd6, PR #16 ouverte, NON FUSIONNE)
 >
 > Etat present : V0-2b2b SL1 a SL4b1b2b1 fusionnes (PR #4 a PR #15 ; derniere : PR #15,
 > merge 3bbfb79). Sur la branche `v0-2b2b-sl4b1b2b2` : SL4b1b2b2 (enchainement
-> `accepter_sortie`) fait, NON COMMITE, PR a ouvrir, NON FUSIONNE ; budget adverse 3/3
+> `accepter_sortie`) fait, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE ; budget adverse 3/3
 > consomme, clos sans 4e passe sur decision de la personne (2026-11-12). Reste : appelant
 > d'`accepter_sortie` (SL4b2), claude-security sur SL4b1b (non lance), SL5, V0-2c ;
 > `re._cache` retient l'IBAN du document (lot a part). VM a main@cfe4069 (moteur 2.1.322).
@@ -111,7 +111,7 @@
         - **SL4b1b2b** — decoupe par la personne le 2026-11-11 en b1 (publication neutre)
           puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
           - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — fait sur la branche
-            `v0-2b2b-sl4b1b2b2`, NON COMMITE, PR a ouvrir, NON FUSIONNE** (archiver a la fusion).
+            `v0-2b2b-sl4b1b2b2`, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE** (archiver a la fusion).
             Livre : `accepter_sortie` / `_accepter` (nom/type -> `lire_enveloppe` -> rc non nul = refus
             `MOTEUR_CODE` -> `verifier_preuve_crochet` -> `sortie_presente` -> `_relire_document`/
             `_lire_conforme` par fd de la boite (`_dans_la_boite`) -> `ranger_sortie` -> `publier_sortie`),
@@ -120,7 +120,7 @@
             vides, verdict memorise par appel). Tests `-k sl4b1b2b2` 213 verts, lint et format verts
             (dernier delta du testeur P3). Budget adverse 3/3 consomme ; decision de la personne du
             2026-11-12 : corriger et clore SANS 4e passe adverse (porte sautee, annoncee). Le
-            docstring du module et `docs/EXPLOITATION.md` §2.6 sont modifies (non commites).
+            docstring du module et `docs/EXPLOITATION.md` §2.6 sont modifies (commites dans 16e1dd6).
             **L'appelant d'`accepter_sortie` reste a ecrire (SL4b2).** Puis claude-security sur SL4b1b
             (NON lance dans ce lot : toujours a faire).
           - **Residuels de SL4b1b2b2, rattaches a SL4b2 sauf mention** :
