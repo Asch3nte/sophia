@@ -6,12 +6,19 @@ du referentiel `comptes` se range dans un fichier nomme par sa reference, tiree 
 est un repertoire existant, fourni par l'appelant : le lanceur le place hors des
 repertoires d'execution et le cree (`--magasin`, V0-2b2b SL4a1). Ce module
 n'importe pas le journal : aucun texte n'y entre. Aucun message de `MagasinRefuse` ne porte texte ni chemin ;
-les `OSError` remontent telles quelles, avec leur `filename` (chemin du magasin ou
-reference). Ce que la personne seule lit, ce sont les textes ranges ici ; ce que
+les `OSError` de `ranger` et `lire` remontent telles quelles, avec leur
+`filename` quand l'appel porte un nom ; sans nom pour les erreurs sur descripteur
+(write, fsync, fstat, ENOSPC) et pour l'EINVAL de `ouvrir_repertoire`, sauf `publier_sortie` et `sortie_presente`, qui les
+convertissent en `PublicationRefusee` sans chemin. Celles-ci publient les sorties
+rebaties (`<empreinte de nom>.json`, 0400, jamais d'ecrasement) dans un repertoire
+`sorties` existant et prive, jamais cree ; un NUL dans son chemin donne `SORTIES`.
+Ce que la personne seule lit, ce sont les textes ranges ici ; ce que
 Sophia lira, ce sont les sorties rebaties, qui ne portent que des references. Que
 nul modele ne lise les textes est une garde posee en V0-2b2b, pas ici.
 """
 
+import enum
+import json
 import os
 import secrets
 import stat
@@ -19,6 +26,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from sophia.document import LONGUEUR_EMPREINTE, NOM_DOCUMENT
 from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import (
     REFERENCE,
@@ -222,3 +230,221 @@ def ranger_sortie(
     verifier_sortie_sophia(sortie, emetteurs=emetteurs, comptes=comptes)
     ranger(magasin, textes)
     return sortie
+
+
+MODE_SORTIE = 0o400
+SUFFIXE_SORTIE = ".json"
+LIBELLE_SORTIES = "sorties"
+
+
+class CodePublication(enum.Enum):
+    """Pourquoi une publication est refusee : ensemble ferme."""
+
+    SORTIES = "sorties"
+    PRESENTE = "presente"
+    ECRITURE = "ecriture"
+
+
+class PublicationRefusee(Exception):
+    """La publication d'une sortie est refusee. `args == (code,)` : ni chemin, ni
+    contenu, ni cause chainee. Ne derive pas de `ValueError`."""
+
+    def __init__(self, code: CodePublication) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class _SortiesNonPrivees(Exception):
+    """Interne : `exiger_repertoire_prive` refuse les sorties."""
+
+
+def _nom_publie(nom: object) -> str | None:
+    """Nom de la sortie publiee pour le document `nom`, `None` si `nom` n'est pas un
+    nom de document (`NOM_DOCUMENT`)."""
+    if type(nom) is not str or NOM_DOCUMENT.fullmatch(nom) is None:
+        return None
+    return nom[:LONGUEUR_EMPREINTE] + SUFFIXE_SORTIE
+
+
+def _canonique(sortie: object) -> bytes | None:
+    """JSON canonique de `sortie` en octets ASCII, `None` s'il n'est pas serialisable.
+
+    Rend `None` plutot que lever, meme motif que `_encoder` : levee dans le `except`,
+    l'erreur garderait en `__context__` une exception qui porte la valeur. Toute
+    `Exception` (un `Mapping` dont l'iteration ou `__getitem__` leve, `RecursionError`
+    comprise) rend `None`, sauf `MemoryError` qui traverse. Une cle de premier niveau
+    qui n'est pas un `str` rend `None` (json la convertirait en texte en silence).
+    """
+    if not isinstance(sortie, Mapping):
+        return None
+    try:
+        donnees = dict(sortie)
+        if any(type(cle) is not str for cle in donnees):
+            return None
+        return json.dumps(
+            donnees,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("ascii")
+    except MemoryError:
+        raise
+    except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
+        return None
+
+
+def _fermer(descripteur: int) -> bool:
+    """Ferme `descripteur` ; rend `False` si `os.close` leve une `OSError` (erreur
+    d'ecriture differee d'un systeme de fichiers reseau), qui n'est pas propagee."""
+    try:
+        os.close(descripteur)
+    except OSError:
+        return False
+    return True
+
+
+def _ouvrir_sorties(sorties: Path) -> int:
+    """Descripteur des `sorties`, exigees existantes et privees ; jamais creees.
+
+    Leve `PublicationRefusee` `SORTIES` (hors des blocs `except`), fd ferme : absent,
+    lien, non prive, `OSError` ou `ValueError` de l'ouverture (NUL dans le chemin ;
+    mesure : `ouvrir_repertoire(Path("a\\0b"))` leve `ValueError`). Un `TypeError`
+    (`sorties` ni `str` ni `os.PathLike` rendant un `str`, mesure :
+    `ouvrir_repertoire(3)`) est un defaut de l'appelant : il traverse.
+    """
+    try:
+        descripteur = ouvrir_repertoire(sorties)
+    except OSError, ValueError:
+        descripteur = None
+    if descripteur is None:
+        raise PublicationRefusee(CodePublication.SORTIES)
+    try:
+        exiger_repertoire_prive(descripteur, LIBELLE_SORTIES, _SortiesNonPrivees)
+        prive = True
+    except OSError, _SortiesNonPrivees:
+        prive = False
+    except BaseException:
+        _fermer(descripteur)
+        raise
+    if not prive:
+        _fermer(descripteur)
+        raise PublicationRefusee(CodePublication.SORTIES)
+    return descripteur
+
+
+def _lier_sortie(repertoire: int, nom: str, octets: bytes) -> CodePublication | None:
+    """Lie dans `repertoire`, sous `nom`, un fichier 0400 qui porte `octets`.
+
+    Rend `None` si publie, sinon le code de refus. Forme de `depot._publier`
+    (`O_TMPFILE` cree dans le repertoire, lie par `/proc/self/fd` avec
+    `dst_dir_fd` et `follow_symlinks=True`), sans reprise de son commentaire de
+    mesure : voir `depot._publier`. Apres un lien reussi, la fermeture du temporaire
+    et la synchronisation du repertoire sont couvertes ensemble : une `OSError` de
+    l'une ou de l'autre, comme toute autre exception (interruption comprise), retire
+    le nom (au mieux) ; l'`OSError` devient `ECRITURE`, toute autre exception est
+    relancee. Une fermeture qui echoue sur un chemin deja en refus ne remplace pas
+    ce refus. Fenetre non couverte : une interruption entre `os.link` et la sortie
+    du `try` interne (instructions suivantes ; non mesuree).
+    """
+    try:
+        temporaire = os.open(
+            ".",
+            os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC,
+            MODE_SORTIE,
+            dir_fd=repertoire,
+        )
+    except OSError:
+        return CodePublication.ECRITURE
+    code: CodePublication | None = None
+    try:
+        ecrire_tout(temporaire, octets)
+        os.fchmod(temporaire, MODE_SORTIE)
+        os.fsync(temporaire)
+        os.link(
+            f"/proc/self/fd/{temporaire}",
+            nom,
+            dst_dir_fd=repertoire,
+            follow_symlinks=True,
+        )
+    except FileExistsError:
+        code = CodePublication.PRESENTE
+    except OSError:
+        code = CodePublication.ECRITURE
+    finally:
+        ferme = _fermer(temporaire)
+    if code is not None:
+        return code
+    try:
+        if not ferme:
+            raise OSError
+        os.fsync(repertoire)
+    except BaseException as erreur:
+        try:
+            os.unlink(nom, dir_fd=repertoire)
+        except OSError:
+            pass
+        if not isinstance(erreur, OSError):
+            raise
+        code = CodePublication.ECRITURE
+    return code
+
+
+def publier_sortie(sorties: Path, nom: str, sortie: Mapping[str, object]) -> str:
+    """Publie `sortie` dans `sorties` sous `<empreinte de nom>.json` ; rend ce nom.
+
+    `nom` est un nom de document (`NOM_DOCUMENT`) : la sortie porte son empreinte.
+    Contenu : JSON canonique (ASCII, cles triees, sans espace), fichier 0400, jamais
+    d'ecrasement. `sorties` doit exister, au compte, ferme aux tiers : jamais cree.
+    Leve `PublicationRefusee` : `SORTIES` (absent, lien, non prive), `PRESENTE` (le
+    nom existe, rien n'est touche), `ECRITURE` (`nom` ou `sortie` invalides, dont une
+    cle de premier niveau non `str` ou un `Mapping` qui leve ; ou une `OSError` du
+    temporaire, du lien, de la fermeture du temporaire apres lien ou de la
+    synchronisation, `EXDEV` et `EOPNOTSUPP` compris). Une autre exception
+    (`KeyboardInterrupt`, `MemoryError`, `TypeError` si `sorties` est de mauvais
+    type) traverse. L'echec de fermeture du
+    repertoire n'est pas propage : il ne change ni le succes ni le refus (au mieux,
+    non mesure). Le refus est leve hors de tout `except` : aucune cause chainee ne
+    retient chemin ni contenu.
+    """
+    publie = _nom_publie(nom)
+    octets = _canonique(sortie)
+    if publie is None or octets is None:
+        raise PublicationRefusee(CodePublication.ECRITURE)
+    descripteur = _ouvrir_sorties(sorties)
+    try:
+        code = _lier_sortie(descripteur, publie, octets)
+    finally:
+        _fermer(descripteur)
+    if code is not None:
+        raise PublicationRefusee(code)
+    return publie
+
+
+def sortie_presente(sorties: Path, nom: str) -> bool:
+    """Vrai si la sortie du document `nom` existe deja dans `sorties` (sans suivre de
+    lien : un lien du meme nom compte comme present).
+
+    Pre-controle : ne remplace pas le refus `PRESENTE` de `publier_sortie`. Meme
+    refus `SORTIES` que lui si `sorties` est absent ou non prive ; `nom` invalide ou
+    toute autre `OSError` de `stat` : `ECRITURE` / `SORTIES` respectivement. Un
+    `TypeError` (`sorties` de mauvais type), `KeyboardInterrupt` et `MemoryError`
+    traversent.
+    """
+    publie = _nom_publie(nom)
+    if publie is None:
+        raise PublicationRefusee(CodePublication.ECRITURE)
+    descripteur = _ouvrir_sorties(sorties)
+    try:
+        try:
+            os.stat(publie, dir_fd=descripteur, follow_symlinks=False)
+            present: bool | None = True
+        except FileNotFoundError:
+            present = False
+        except OSError:
+            present = None
+    finally:
+        _fermer(descripteur)
+    if present is None:
+        raise PublicationRefusee(CodePublication.SORTIES)
+    return present
