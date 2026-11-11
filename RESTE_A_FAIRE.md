@@ -5,7 +5,7 @@
 > Etat present : V0-2b2b SL1 a SL4b1b2a fusionnes (PR #4 a PR #14 ; derniere : PR #14,
 > merge 601f5e3, bancs instables corriges). Sur la branche `v0-2b2b-sl4b1b2b` : SL4b1b2b1
 > (publication neutre, `magasin.py`) fait, portes vertes, 2 passes adverses consommees,
-> NON COMMITE, NON FUSIONNE. Reste : SL4b1b2b2 (enchainement `accepter_sortie`, A FAIRE),
+> commite (9cd86dd), PR #15 ouverte, NON FUSIONNE. Reste : SL4b1b2b2 (enchainement `accepter_sortie`, A FAIRE),
 > puis claude-security sur SL4b1b ; SL4b2, SL5, V0-2c. VM a main@cfe4069 (moteur 2.1.322,
 > mesure VM n°1 faite).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
@@ -110,8 +110,8 @@
           - claude-security : toujours prevu a la fin de SL4b1b2b2, sur l'ensemble SL4b1b ;
         - **SL4b1b2b** — decoupe par la personne le 2026-11-11 en b1 (publication neutre)
           puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
-          - **SL4b1b2b1 Publication neutre — fait sur la branche `v0-2b2b-sl4b1b2b`, NON
-            COMMITE, NON FUSIONNE** (commit et PR a suivre ; archiver a la fusion).
+          - **SL4b1b2b1 Publication neutre — fait sur la branche `v0-2b2b-sl4b1b2b`,
+            commite (9cd86dd), pousse, PR #15 ouverte, NON FUSIONNE** (archiver a la fusion).
             `magasin.publier_sortie`, `sortie_presente`, `PublicationRefusee`,
             `CodePublication` (SORTIES, PRESENTE, ECRITURE) ; portes vertes, 2 passes
             adverses consommees (budget clos). Fichiers : `src/sophia/magasin.py`,
