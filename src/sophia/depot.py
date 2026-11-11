@@ -57,13 +57,19 @@ def _exiger_boite(descripteur: int) -> None:
     exiger_repertoire_prive(descripteur, "boite d'entree", DepotRefuse)
 
 
-def _exiger_present_conforme(boite: int, nom: str) -> None:
-    """Refuse un `nom` deja present qui n'est pas le document qu'il annonce.
+def document_conforme(boite: int, nom: str) -> bool:
+    """Vrai si `nom`, dans `boite`, est le document qu'il annonce. N'ecrit rien.
 
     Regulier, nlink 1, mode 0400 et sha256 du contenu egal aux 64 hex du nom, sur un
     descripteur ouvert sans suivre de lien : ce que la politique exigera a la lecture
-    (`politique._empreinte_conforme`). Rien n'est touche : le fichier present n'est ni
-    corrige ni retire.
+    (`politique._empreinte_conforme`). Faux seulement sur une alteration attestee :
+    etat non conforme (lien, non regulier, autre mode, plusieurs liens), contenu
+    au-dela de `TAILLE_MAX_DOCUMENT` ou empreinte fausse. Une ouverture en echec
+    est attestee par l'etat du nom, lu sans suivre de lien (un lien donne `ELOOP`
+    a l'ouverture, un mode 0000 `EACCES` hors root : mesure le 2026-11-10) ;
+    sinon elle remonte (`OSError`, dont `FileNotFoundError` pour un nom absent),
+    comme une lecture en echec. Partage par le depot et le lancement du Lecteur,
+    qui distingue l'alteration de la panne.
     """
     try:
         descripteur = os.open(
@@ -71,23 +77,41 @@ def _exiger_present_conforme(boite: int, nom: str) -> None:
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
             dir_fd=boite,
         )
-    except OSError as erreur:
-        raise DepotRefuse(MESSAGE_PRESENT) from erreur
+    except FileNotFoundError:
+        raise
+    except OSError:
+        if not _etat_conforme(os.stat(nom, dir_fd=boite, follow_symlinks=False)):
+            return False
+        raise
     try:
-        etat = os.fstat(descripteur)
-        if (
-            not stat.S_ISREG(etat.st_mode)
-            or etat.st_nlink != 1
-            or stat.S_IMODE(etat.st_mode) != MODE_DOCUMENT
-        ):
-            raise DepotRefuse(MESSAGE_PRESENT)
+        if not _etat_conforme(os.fstat(descripteur)):
+            return False
         try:
             empreinte = empreinte_descripteur(descripteur, TAILLE_MAX_DOCUMENT)
-        except (OSError, ValueError) as erreur:
-            raise DepotRefuse(MESSAGE_PRESENT) from erreur
+        except ValueError:
+            return False
     finally:
         os.close(descripteur)
-    if empreinte != nom[:LONGUEUR_EMPREINTE]:
+    return empreinte == nom[:LONGUEUR_EMPREINTE]
+
+
+def _etat_conforme(etat: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(etat.st_mode)
+        and etat.st_nlink == 1
+        and stat.S_IMODE(etat.st_mode) == MODE_DOCUMENT
+    )
+
+
+def _exiger_present_conforme(boite: int, nom: str) -> None:
+    """Refuse un `nom` deja present qui n'est pas le document qu'il annonce
+    (`document_conforme`). Rien n'est touche : le fichier present n'est ni corrige
+    ni retire."""
+    try:
+        conforme = document_conforme(boite, nom)
+    except OSError as erreur:
+        raise DepotRefuse(MESSAGE_PRESENT) from erreur
+    if not conforme:
         raise DepotRefuse(MESSAGE_PRESENT)
 
 

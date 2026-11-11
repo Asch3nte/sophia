@@ -6188,3 +6188,22 @@ def test_sl4b1a_f3_la_version_est_lue_sur_le_meme_chemin_que_celui_de_l_exec(
     lancement = monde.preparer(version_moteur=lecteur, base=env)
     assert vus == [lancement.commande[0]] == [str(cible.resolve())]
     assert not os.path.islink(lancement.commande[0])
+
+
+# --- L2 (H2) : SIGCHLD ignore, la version ne se lit pas ----------------------
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_sigchld_ignore_refuse_la_lecture_de_version(tmp_path, code):
+    """Sous SIG_IGN le noyau recolte le fils, subprocess invente rc 0 : un moteur qui
+    sort 1 passerait. Refus LancementRefuse quel que soit son code ; la disposition
+    retablie, le meme moteur (code 0) se lit."""
+    moteur = moteur_sh(tmp_path / "m", f"echo '{VERSION_VALIDE}'\nexit {code}")
+    precedent = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        with pytest.raises(LancementRefuse):
+            lire(moteur, tmp_path)
+    finally:
+        signal.signal(signal.SIGCHLD, precedent)
+    if code == 0:
+        assert verifier_version_moteur(lire(moteur, tmp_path)) == (2, 1, 322)

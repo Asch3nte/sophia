@@ -118,10 +118,12 @@ NEUTRES = [p for p in sorted(SRC.glob("*.py")) if p not in ADAPTATEURS]
 NEUTRES_DU_LOT = ["politique.py", "validation.py", "journal.py", "repertoires.py"]
 
 
-def test_les_adaptateurs_sont_exactement_le_rendu_le_crochet_et_la_sortie():
+def test_les_adaptateurs_sont_exactement_le_rendu_le_crochet_la_sortie_et_le_lecteur():
     # Decision de la personne (V0-2b2b SL3) : `sortie_claude_code.py` est un adaptateur.
+    # Decision de la personne (V0-2b2b SL4b1b1, Q1) : `lecteur_claude_code.py` aussi.
     assert [p.name for p in ADAPTATEURS] == [
         "crochet_claude_code.py",
+        "lecteur_claude_code.py",
         "rendu_claude_code.py",
         "sortie_claude_code.py",
     ]

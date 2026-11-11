@@ -78,3 +78,24 @@
 ### A faire / Confiance du dossier (§3.8 c ; SL4a2) — archive le 2026-11-10
 
 - ~~Confiance du dossier (chantier §3.8 c ; SL4a2) : le lanceur lit en lecture seule `.claude.json` du config dir (`verifier_confiance_dossier`, `preparer_lancement`, 2 passes, D2 : interactif seul) ; accepte la confiance du repertoire ou d'un ancetre (D13) ; refuse « installation incomplete » (D15) ou nomme le geste (a) (D11)~~ ✅ **fait** (2026-11-10) — PR #10, merge 5841117. Les restes ouverts du lot restent dans le fichier actif.
+
+### V0-2b2b, sous-lots — archive le 2026-11-10
+
+- ~~  - **SL4b1a Prealables du lancement** — fusionne (porte pre-commit verte : 4494 reussis ; passes adverses 1 et
+      2 faites, cloture sans passe 3 sur decision de la personne le 2026-11-10 ; a
+      archiver une fois commite, valide et fusionne). Livre dans l'arbre de travail :
+      `DISABLE_AUTOUPDATER=1` dans `lanceur.ENVIRONNEMENT_IMPOSE` (D19) et dans la commande
+      du geste §3.8 (a) rendue par le refus de confiance ; version **exacte**
+      `VERSION_MOTEUR_ATTENDUE = (2, 1, 322)` (`VERSION_MOTEUR_MIN` supprimee) ; moteur
+      resolu par `realpath` une fois, meme chemin pour `--version` et l'exec
+      (`construire_commande`) ; `rendre_settings_managed()` rend octet pour octet le fichier
+      installe (sha256 6365e908…, 1258 o, donnee `tests/donnees/managed-settings.installe.json`),
+      `permissions.deny` derive (`_refus_communs` : 49 regles) ; borne d'entree du crochet
+      par evenement (`borne_entree` : 1 Mio, 8 Mio pour PostToolUse/PostToolUseFailure) ;
+      `document.TAILLE_MAX_PDF` (4 Mio), **non branchee** (SL4b2) ; commentaire de
+      `depot.py` mis a jour (mesure VM) ; `docs/EXPLOITATION.md` §3.2 (rendu dans un
+      temporaire, `.new` puis `mv -f`, `python3 -I`), §3.8 (a), mise a jour du moteur.
+      Restes a **ne pas** croire faits : la procedure §3.2 n'a **pas ete jouee sur la VM** ;
+      « le moteur ne lit que `managed-settings.json` » est **non verifie** ; l'effet sur le
+      moteur de `argv[0]` = fichier versionne (realpath) est **non mesure** (lu dans le
+      binaire 2.1.322 : source Bun, repli seulement).~~ ✅ **fait** (2026-11-10) — PR #11, merge 8c9b5cc
