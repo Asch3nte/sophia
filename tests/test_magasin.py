@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import traceback
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -796,3 +797,1116 @@ def test_f4_un_nom_sans_dernier_composant_est_einval(nom):
     with pytest.raises(OSError) as info:
         ranger(nom, dict.fromkeys(refs(1), "t"))
     assert info.value.errno == errno.EINVAL
+
+
+# --- SL4b1b2b1 : publication neutre de la sortie du Lecteur ------------------
+# Contrat : registre sophia-sl4b1b2, « Decisions de la personne (SL4b1b2b) » et
+# « Contrat b1 ». Les bancs n'ecrivent que sous tmp_path.
+
+import errno as _errno
+import hashlib
+
+from sophia.magasin import (
+    CodePublication,
+    PublicationRefusee,
+    publier_sortie,
+    sortie_presente,
+)
+
+EMPREINTE_PUB = hashlib.sha256(b"doc").hexdigest()
+NOM_PUB = f"{EMPREINTE_PUB}.pdf"
+NOM_PUBLIE = f"{EMPREINTE_PUB}.json"
+SORTIE_PUB = {"zeta": 1, "alpha": "é☃ TEMOIN_pub", "m": [True, None, 2.5]}
+OCTETS_PUB = json.dumps(
+    SORTIE_PUB, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+).encode()
+
+
+@pytest.fixture
+def sorties(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    repertoire = parent / "sorties"
+    repertoire.mkdir()
+    repertoire.chmod(0o700)
+    return repertoire
+
+
+def fds_ouverts():
+    return sorted(os.listdir("/proc/self/fd"))
+
+
+def noms_pub(rep):
+    return sorted(p.name for p in rep.iterdir())
+
+
+def refus_de(appel, *args):
+    with pytest.raises(PublicationRefusee) as info:
+        appel(*args)
+    return info.value
+
+
+def est_repertoire(fd):
+    return stat.S_ISDIR(os.fstat(fd).st_mode)
+
+
+def test_pub_succes_contenu_nom_mode_et_rien_d_autre(sorties):
+    rendu = publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert rendu == NOM_PUBLIE
+    fichier = sorties / NOM_PUBLIE
+    assert fichier.read_bytes() == OCTETS_PUB
+    assert stat.S_IMODE(fichier.stat().st_mode) == 0o400
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert not fichier.is_symlink()
+
+
+@pytest.mark.parametrize("extension", ["pdf", "txt"])
+def test_pub_le_nom_rendu_derive_de_l_empreinte_quelle_que_soit_l_extension(
+    sorties, extension
+):
+    assert publier_sortie(sorties, f"{EMPREINTE_PUB}.{extension}", {}) == NOM_PUBLIE
+
+
+def test_pub_une_sortie_vide_est_publiee(sorties):
+    publier_sortie(sorties, NOM_PUB, {})
+    assert (sorties / NOM_PUBLIE).read_bytes() == b"{}"
+
+
+def test_pub_un_mapping_non_dict_est_accepte(sorties):
+    from types import MappingProxyType
+
+    publier_sortie(sorties, NOM_PUB, MappingProxyType({"b": 1, "a": 2}))
+    assert (sorties / NOM_PUBLIE).read_bytes() == b'{"a":2,"b":1}'
+
+
+def test_pub_le_contenu_est_ascii_pur(sorties):
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    brut = (sorties / NOM_PUBLIE).read_bytes()
+    assert brut.isascii() and b"\\u2603" in brut
+
+
+def test_pub_le_temporaire_est_cree_dans_sorties_et_fsync_fichier_et_repertoire(
+    sorties, monkeypatch
+):
+    ouvertures, syncs = [], []
+    vrai_open, vrai_fsync = os.open, os.fsync
+
+    def espion_open(chemin, flags, *a, **k):
+        if (flags & os.O_TMPFILE) == os.O_TMPFILE:
+            ouvertures.append(os.fstat(k["dir_fd"]).st_ino)
+        return vrai_open(chemin, flags, *a, **k)
+
+    def espion_fsync(fd):
+        syncs.append("rep" if est_repertoire(fd) else "fichier")
+        return vrai_fsync(fd)
+
+    monkeypatch.setattr(mg.os, "open", espion_open)
+    monkeypatch.setattr(mg.os, "fsync", espion_fsync)
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert ouvertures == [sorties.stat().st_ino]
+    assert syncs == ["fichier", "rep"]
+
+
+def test_pub_le_fichier_est_synchronise_avant_d_etre_lie(sorties, monkeypatch):
+    ordre = []
+    vrai_link, vrai_fsync = os.link, os.fsync
+
+    def espion_link(*a, **k):
+        ordre.append("link")
+        return vrai_link(*a, **k)
+
+    def espion_fsync(fd):
+        ordre.append("rep" if est_repertoire(fd) else "fichier")
+        return vrai_fsync(fd)
+
+    monkeypatch.setattr(mg.os, "link", espion_link)
+    monkeypatch.setattr(mg.os, "fsync", espion_fsync)
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert ordre == ["fichier", "link", "rep"]
+
+
+def test_pub_aucun_fd_fui_au_succes(sorties):
+    avant = fds_ouverts()
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert fds_ouverts() == avant
+
+
+def test_pub_une_ecriture_courte_est_reprise(sorties, monkeypatch):
+    vrai = os.write
+
+    def court(fd, donnees):
+        return vrai(fd, bytes(donnees)[:3])
+
+    monkeypatch.setattr(mg.os, "write", court)
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert (sorties / NOM_PUBLIE).read_bytes() == OCTETS_PUB
+
+
+# --- SORTIES -------------------------------------------------------------------
+
+
+def _absent(tmp_path):
+    return tmp_path / "absent"
+
+
+def _lien(tmp_path):
+    reel = tmp_path / "reel"
+    reel.mkdir()
+    reel.chmod(0o700)
+    lien = tmp_path / "lien"
+    lien.symlink_to(reel)
+    return lien
+
+
+def _fichier(tmp_path):
+    f = tmp_path / "fichier"
+    f.write_bytes(b"x")
+    f.chmod(0o700)
+    return f
+
+
+def _groupe(tmp_path):
+    d = tmp_path / "groupe"
+    d.mkdir()
+    d.chmod(0o750)
+    return d
+
+
+def _autres(tmp_path):
+    d = tmp_path / "autres"
+    d.mkdir()
+    d.chmod(0o705)
+    return d
+
+
+MAUVAISES_SORTIES = [_absent, _lien, _fichier, _groupe, _autres]
+
+
+@pytest.mark.parametrize("fabrique", MAUVAISES_SORTIES, ids=lambda f: f.__name__)
+def test_pub_sorties_refusees_pour_publier(tmp_path, fabrique):
+    chemin = fabrique(tmp_path)
+    avant = fds_ouverts()
+    noms_avant = sorted(p.name for p in tmp_path.iterdir())
+    exc = refus_de(publier_sortie, chemin, NOM_PUB, SORTIE_PUB)
+    assert exc.args == (CodePublication.SORTIES,)
+    assert fds_ouverts() == avant
+    assert sorted(p.name for p in tmp_path.iterdir()) == noms_avant
+
+
+@pytest.mark.parametrize("fabrique", MAUVAISES_SORTIES, ids=lambda f: f.__name__)
+def test_pub_sorties_refusees_pour_sortie_presente(tmp_path, fabrique):
+    chemin = fabrique(tmp_path)
+    avant = fds_ouverts()
+    exc = refus_de(sortie_presente, chemin, NOM_PUB)
+    assert exc.args == (CodePublication.SORTIES,)
+    assert fds_ouverts() == avant
+
+
+def _chemin_nul(tmp_path):
+    return Path(str(tmp_path / "TEMOIN_chemin") + "\0suite")
+
+
+@pytest.mark.parametrize("appel", ["publier", "presente"])
+@pytest.mark.parametrize("forme", ["path", "str"])
+def test_pub_sorties_avec_nul_est_refusee_sorties_nue_sans_rien_creer(
+    tmp_path, appel, forme
+):
+    chemin = _chemin_nul(tmp_path)
+    if forme == "str":
+        chemin = str(chemin)
+    avant = fds_ouverts()
+    noms_avant = noms_pub(tmp_path)
+    try:
+        if appel == "publier":
+            publier_sortie(chemin, NOM_PUB, SORTIE_PUB)
+        else:
+            sortie_presente(chemin, NOM_PUB)
+    except PublicationRefusee as exc:
+        refus = exc
+    else:
+        pytest.fail("PublicationRefusee attendue")
+    assert type(refus) is PublicationRefusee
+    assert refus.args == (CodePublication.SORTIES,)
+    assert refus.__context__ is None
+    assert refus.__cause__ is None
+    texte = str(refus) + repr(refus) + "".join(traceback.format_exception(refus))
+    for interdit in ("TEMOIN_chemin", str(tmp_path), "suite", "\\x00", "\0"):
+        assert interdit not in texte, interdit
+    assert fds_ouverts() == avant
+    assert noms_pub(tmp_path) == noms_avant
+
+
+@pytest.mark.parametrize("sorties_invalides", [3, None], ids=["int", "None"])
+@pytest.mark.parametrize("appel", ["publier", "presente"])
+def test_pub_sorties_de_mauvais_type_leve_typeerror_et_ne_fuit_pas(
+    sorties_invalides, appel
+):
+    avant = fds_ouverts()
+    with pytest.raises(TypeError) as info:
+        if appel == "publier":
+            publier_sortie(sorties_invalides, NOM_PUB, SORTIE_PUB)
+        else:
+            sortie_presente(sorties_invalides, NOM_PUB)
+    assert type(info.value) is TypeError
+    assert not isinstance(info.value, PublicationRefusee)
+    assert fds_ouverts() == avant
+
+
+def test_pub_sorties_absentes_ne_sont_pas_creees(tmp_path):
+    refus_de(publier_sortie, _absent(tmp_path), NOM_PUB, SORTIE_PUB)
+    refus_de(sortie_presente, _absent(tmp_path), NOM_PUB)
+    assert noms_pub(tmp_path) == []
+
+
+def test_pub_sorties_lien_ne_publie_rien_dans_la_cible(tmp_path):
+    lien = _lien(tmp_path)
+    refus_de(publier_sortie, lien, NOM_PUB, SORTIE_PUB)
+    assert noms_pub(tmp_path / "reel") == []
+
+
+def test_pub_sorties_non_privees_ne_publie_rien(tmp_path):
+    for fabrique in (_groupe, _autres):
+        d = fabrique(tmp_path)
+        refus_de(publier_sortie, d, NOM_PUB, SORTIE_PUB)
+        assert noms_pub(d) == []
+
+
+def test_pub_sorties_lien_dans_le_chemin_intermediaire_n_est_pas_l_affaire_du_dernier_composant(
+    tmp_path,
+):
+    """Seul le DERNIER composant est refuse s'il est un lien (O_NOFOLLOW)."""
+    reel = tmp_path / "reel"
+    reel.mkdir()
+    (reel / "sorties").mkdir()
+    (reel / "sorties").chmod(0o700)
+    (tmp_path / "via").symlink_to(reel)
+    publier_sortie(tmp_path / "via" / "sorties", NOM_PUB, {})
+    assert noms_pub(reel / "sorties") == [NOM_PUBLIE]
+
+
+# --- PRESENTE --------------------------------------------------------------------
+
+
+def test_pub_nom_deja_present_fichier_est_refuse_et_rien_n_est_touche(sorties):
+    existant = sorties / NOM_PUBLIE
+    existant.write_bytes(b"ORIGINAL")
+    existant.chmod(0o644)
+    avant = existant.stat()
+    avant_fds = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    assert exc.args == (CodePublication.PRESENTE,)
+    assert existant.read_bytes() == b"ORIGINAL"
+    apres = existant.stat()
+    assert (apres.st_ino, apres.st_mode, apres.st_mtime_ns) == (
+        avant.st_ino,
+        avant.st_mode,
+        avant.st_mtime_ns,
+    )
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert fds_ouverts() == avant_fds
+
+
+def test_pub_une_deuxieme_publication_identique_est_refusee_presente(sorties):
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, {"autre": 1})
+    assert exc.code is CodePublication.PRESENTE
+    assert (sorties / NOM_PUBLIE).read_bytes() == OCTETS_PUB
+
+
+def test_pub_nom_deja_present_lien_symbolique_est_refuse_sans_toucher_la_cible(
+    tmp_path, sorties
+):
+    cible = tmp_path / "cible"
+    cible.write_bytes(b"CIBLE")
+    (sorties / NOM_PUBLIE).symlink_to(cible)
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    assert exc.args == (CodePublication.PRESENTE,)
+    assert cible.read_bytes() == b"CIBLE"
+    assert (sorties / NOM_PUBLIE).is_symlink()
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+
+
+def test_pub_lien_symbolique_pendant_est_refuse_presente(sorties):
+    (sorties / NOM_PUBLIE).symlink_to(sorties / "nulle-part")
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    assert exc.code is CodePublication.PRESENTE
+    assert not (sorties / "nulle-part").exists()
+
+
+def test_pub_presente_ne_dit_rien_du_contenu_en_cas_de_collision_d_extension(sorties):
+    """Deux documents de meme empreinte (.pdf, .txt) donnent le meme nom publie."""
+    publier_sortie(sorties, f"{EMPREINTE_PUB}.pdf", {"a": 1})
+    exc = refus_de(publier_sortie, sorties, f"{EMPREINTE_PUB}.txt", {"a": 2})
+    assert exc.code is CodePublication.PRESENTE
+    assert (sorties / NOM_PUBLIE).read_bytes() == b'{"a":1}'
+
+
+def test_pub_sortie_presente_vrai_faux(sorties):
+    assert sortie_presente(sorties, NOM_PUB) is False
+    publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    assert sortie_presente(sorties, NOM_PUB) is True
+    assert (
+        sortie_presente(sorties, f"{hashlib.sha256(b'autre').hexdigest()}.pdf") is False
+    )
+
+
+def test_pub_sortie_presente_un_lien_du_meme_nom_est_present_meme_pendant(sorties):
+    (sorties / NOM_PUBLIE).symlink_to(sorties / "nulle-part")
+    assert sortie_presente(sorties, NOM_PUB) is True
+
+
+def test_pub_sortie_presente_ne_cree_ni_ne_modifie_rien(sorties):
+    avant = fds_ouverts()
+    assert sortie_presente(sorties, NOM_PUB) is False
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_sortie_presente_ne_regarde_pas_le_nom_du_document_mais_le_nom_publie(
+    sorties,
+):
+    (sorties / NOM_PUB).write_bytes(b"x")  # le .pdf lui-meme n'est pas la sortie
+    assert sortie_presente(sorties, NOM_PUB) is False
+
+
+def test_pub_sortie_presente_une_oserror_de_stat_autre_qu_absent_est_un_refus_et_ferme_le_fd(
+    sorties, monkeypatch
+):
+    def casse(*a, **k):
+        raise OSError(_errno.EIO, f"E/S {sorties}")
+
+    avant = fds_ouverts()
+    monkeypatch.setattr(mg.os, "stat", casse)
+    exc = refus_de(sortie_presente, sorties, NOM_PUB)
+    monkeypatch.undo()
+    assert isinstance(exc, PublicationRefusee) and len(exc.args) == 1
+    assert fds_ouverts() == avant
+
+
+# --- ECRITURE : entrees invalides ------------------------------------------------
+
+NOMS_MAL_FORMES = [
+    "",
+    "doc.pdf",
+    EMPREINTE_PUB,
+    EMPREINTE_PUB + ".json",
+    EMPREINTE_PUB + ".exe",
+    EMPREINTE_PUB.upper() + ".pdf",
+    EMPREINTE_PUB[:-1] + ".pdf",
+    EMPREINTE_PUB + "0.pdf",
+    "../" + NOM_PUB,
+    "/" + NOM_PUB,
+    NOM_PUB + "\n",
+    " " + NOM_PUB,
+    "a/" + NOM_PUB,
+]
+
+
+@pytest.mark.parametrize("nom", NOMS_MAL_FORMES)
+def test_pub_un_nom_mal_forme_est_refuse_ecriture_et_rien_n_est_cree(
+    tmp_path, sorties, nom
+):
+    avant = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, nom, SORTIE_PUB)
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert fds_ouverts() == avant
+
+
+@pytest.mark.parametrize("nom", [None, 12, b"x", EMPREINTE_PUB.encode() + b".pdf"])
+def test_pub_un_nom_qui_n_est_pas_un_str_est_refuse_ecriture(sorties, nom):
+    exc = refus_de(publier_sortie, sorties, nom, SORTIE_PUB)
+    assert exc.code is CodePublication.ECRITURE
+
+
+def test_pub_un_sous_type_de_str_est_refuse(sorties):
+    class Faux(str):
+        pass
+
+    exc = refus_de(publier_sortie, sorties, Faux(NOM_PUB), {})
+    assert exc.code is CodePublication.ECRITURE
+    assert noms_pub(sorties) == []
+
+
+@pytest.mark.parametrize("nom", ["", "mauvais", EMPREINTE_PUB + ".exe"])
+def test_pub_sortie_presente_nom_mal_forme_est_refuse_ecriture(sorties, nom):
+    exc = refus_de(sortie_presente, sorties, nom)
+    assert exc.args == (CodePublication.ECRITURE,)
+
+
+def _circulaire():
+    d = {}
+    d["moi"] = d
+    return d
+
+
+@pytest.mark.parametrize(
+    "sortie",
+    [
+        {"x": object()},
+        {"x": {1, 2}},
+        {"x": b"octets"},
+        {1, 2},
+        ["liste", "pas", "mapping"],
+        "texte",
+        None,
+        _circulaire(),
+        {(1, 2): "cle tuple"},
+    ],
+    ids=lambda s: type(s).__name__ + ":" + repr(s)[:15],
+)
+def test_pub_une_sortie_non_serialisable_est_refusee_ecriture_sans_rien_creer(
+    sorties, sortie
+):
+    avant = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, sortie)
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert fds_ouverts() == avant
+
+
+def test_pub_une_sortie_trop_profonde_est_refusee_ecriture(sorties):
+    profonde = {}
+    courant = profonde
+    for _ in range(100000):
+        courant["x"] = {}
+        courant = courant["x"]
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, profonde)
+    assert exc.code is CodePublication.ECRITURE
+    assert noms_pub(sorties) == []
+
+
+# --- ECRITURE : pannes injectees -------------------------------------------------
+
+
+def _injecter(monkeypatch, nom, quand, erreur):
+    vrai = getattr(os, nom)
+
+    def faux(*a, **k):
+        if quand(*a, **k):
+            raise erreur
+        return vrai(*a, **k)
+
+    monkeypatch.setattr(mg.os, nom, faux)
+
+
+def _est_tmpfile(chemin, flags, *a, **k):
+    # O_TMPFILE contient O_DIRECTORY : comparer le masque entier.
+    return (flags & os.O_TMPFILE) == os.O_TMPFILE
+
+
+def _fsync_fichier(fd):
+    return not est_repertoire(fd)
+
+
+def _fsync_repertoire(fd):
+    return est_repertoire(fd)
+
+
+def _toujours(*a, **k):
+    return True
+
+
+PANNES = [
+    ("open", _est_tmpfile, _errno.EOPNOTSUPP),
+    ("open", _est_tmpfile, _errno.ENOSPC),
+    ("fsync", _fsync_fichier, _errno.EIO),
+    ("link", _toujours, _errno.EXDEV),
+    ("link", _toujours, _errno.ENOSPC),
+    ("link", _toujours, _errno.EOPNOTSUPP),
+    ("fsync", _fsync_repertoire, _errno.EIO),
+    ("write", _toujours, _errno.ENOSPC),
+    ("fchmod", _toujours, _errno.EPERM),
+]
+
+
+@pytest.mark.parametrize(
+    "nom,quand,code_errno", PANNES, ids=lambda x: getattr(x, "__name__", str(x))
+)
+def test_pub_une_panne_systeme_est_refusee_ecriture_sans_nom_ni_fd_fui(
+    sorties, monkeypatch, nom, quand, code_errno
+):
+    avant = fds_ouverts()
+    erreur = OSError(code_errno, f"panne dans {sorties} : TEMOIN_pub")
+    _injecter(monkeypatch, nom, quand, erreur)
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert fds_ouverts() == avant
+
+
+def test_pub_apres_une_panne_la_publication_suivante_reussit(sorties, monkeypatch):
+    _injecter(monkeypatch, "link", _toujours, OSError(_errno.EXDEV, "x"))
+    refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert publier_sortie(sorties, NOM_PUB, SORTIE_PUB) == NOM_PUBLIE
+
+
+def test_pub_fsync_repertoire_en_echec_retire_le_nom_publie(sorties, monkeypatch):
+    vu = {}
+    vrai_unlink = os.unlink
+
+    def espion_unlink(chemin, *a, **k):
+        vu["unlink"] = chemin
+        return vrai_unlink(chemin, *a, **k)
+
+    monkeypatch.setattr(mg.os, "unlink", espion_unlink)
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, OSError(_errno.EIO, "io"))
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert exc.code is CodePublication.ECRITURE
+    assert vu["unlink"] == NOM_PUBLIE
+    assert not (sorties / NOM_PUBLIE).exists()
+    assert not (sorties / NOM_PUBLIE).is_symlink()
+
+
+def test_pub_fsync_repertoire_en_echec_et_unlink_en_echec_meme_refus(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, OSError(_errno.EIO, "io"))
+    _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, f"{sorties}"))
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert exc.__context__ is None and exc.__cause__ is None
+    assert fds_ouverts() == avant
+
+
+def test_pub_le_retrait_ne_vise_que_le_nom_que_l_on_a_lie(sorties, monkeypatch):
+    """Un fsync de repertoire qui echoue ne retire pas un AUTRE fichier de sorties."""
+    autre = sorties / ("f" * 64 + ".json")
+    autre.write_bytes(b"AUTRE")
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, OSError(_errno.EIO, "io"))
+    refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert noms_pub(sorties) == [autre.name]
+    assert autre.read_bytes() == b"AUTRE"
+
+
+def test_pub_un_echec_de_lien_present_ne_retire_pas_le_fichier_existant(
+    sorties, monkeypatch
+):
+    """PRESENTE : le nom existant n'est pas le notre, on ne le retire jamais, meme si
+    le fsync de repertoire echouerait."""
+    (sorties / NOM_PUBLIE).write_bytes(b"ORIGINAL")
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, OSError(_errno.EIO, "io"))
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert exc.code is CodePublication.PRESENTE
+    assert (sorties / NOM_PUBLIE).read_bytes() == b"ORIGINAL"
+
+
+def test_pub_la_panne_au_lien_n_appelle_pas_le_fsync_du_repertoire(
+    sorties, monkeypatch
+):
+    appels = []
+    vrai = os.fsync
+
+    def espion(fd):
+        appels.append(est_repertoire(fd))
+        return vrai(fd)
+
+    monkeypatch.setattr(mg.os, "fsync", espion)
+    _injecter(monkeypatch, "link", _toujours, OSError(_errno.EXDEV, "x"))
+    refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels == [False]
+
+
+# --- forme de l'exception -------------------------------------------------------
+
+
+def test_pub_l_exception_a_le_type_exact_et_n_est_pas_une_valueerror():
+    assert not issubclass(PublicationRefusee, ValueError)
+    assert issubclass(PublicationRefusee, Exception)
+    assert not issubclass(PublicationRefusee, OSError)
+    assert [c.name for c in CodePublication] == ["SORTIES", "PRESENTE", "ECRITURE"]
+
+
+def _declencher(cas, tmp_path, sorties, monkeypatch):
+    if cas == "sorties":
+        return refus_de(publier_sortie, tmp_path / "absent", NOM_PUB, SORTIE_PUB)
+    if cas == "presente":
+        (sorties / NOM_PUBLIE).write_bytes(b"x")
+        return refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    if cas == "ecriture-nom":
+        return refus_de(publier_sortie, sorties, "mauvais", SORTIE_PUB)
+    if cas == "ecriture-sortie":
+        return refus_de(publier_sortie, sorties, NOM_PUB, {"x": object()})
+    if cas == "ecriture-link":
+        _injecter(
+            monkeypatch,
+            "link",
+            _toujours,
+            OSError(_errno.EXDEV, f"{sorties} TEMOIN_pub"),
+        )
+        return refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    if cas == "ecriture-open":
+        _injecter(
+            monkeypatch, "open", _est_tmpfile, OSError(_errno.ENOSPC, f"{sorties}")
+        )
+        return refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    if cas == "ecriture-fsync":
+        _injecter(
+            monkeypatch, "fsync", _fsync_fichier, OSError(_errno.EIO, f"{sorties}")
+        )
+        return refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    if cas == "sortie-presente-sorties":
+        return refus_de(sortie_presente, tmp_path / "absent", NOM_PUB)
+    raise AssertionError(cas)
+
+
+CAS_EXCEPTION = {
+    "sorties": CodePublication.SORTIES,
+    "presente": CodePublication.PRESENTE,
+    "ecriture-nom": CodePublication.ECRITURE,
+    "ecriture-sortie": CodePublication.ECRITURE,
+    "ecriture-link": CodePublication.ECRITURE,
+    "ecriture-open": CodePublication.ECRITURE,
+    "ecriture-fsync": CodePublication.ECRITURE,
+    "sortie-presente-sorties": CodePublication.SORTIES,
+}
+
+
+@pytest.mark.parametrize("cas", CAS_EXCEPTION)
+def test_pub_l_exception_est_nue_sans_cause_ni_chemin_ni_contenu(
+    cas, tmp_path, sorties, monkeypatch
+):
+    exc = _declencher(cas, tmp_path, sorties, monkeypatch)
+    monkeypatch.undo()
+    assert type(exc) is PublicationRefusee
+    assert not isinstance(exc, ValueError)
+    assert exc.args == (CAS_EXCEPTION[cas],)
+    assert exc.args[0] is CAS_EXCEPTION[cas]
+    assert exc.code is CAS_EXCEPTION[cas]
+    assert exc.__context__ is None
+    assert exc.__cause__ is None
+    texte = str(exc) + repr(exc) + "".join(traceback.format_exception(exc))
+    for interdit in (str(tmp_path), "TEMOIN_pub", EMPREINTE_PUB, "\\u2603", "parent"):
+        assert interdit not in repr(exc) + str(exc), interdit
+    assert "TEMOIN_pub" not in texte
+
+
+# --- interruptions ---------------------------------------------------------------
+
+
+def test_pub_keyboardinterrupt_au_fsync_du_fichier_traverse_sans_nom_ni_fd(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_fichier, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+@pytest.mark.parametrize("nom_appel", ["write", "fchmod", "link"])
+def test_pub_keyboardinterrupt_avant_le_lien_traverse_sans_nom_ni_fd(
+    sorties, monkeypatch, nom_appel
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, nom_appel, _toujours, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_keyboardinterrupt_au_fsync_du_repertoire_traverse_sans_nom_publie_ni_fd(
+    sorties, monkeypatch
+):
+    """Contrat : une interruption ne laisse ni nom publie ni fd."""
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert fds_ouverts() == avant
+    assert noms_pub(sorties) == []
+
+
+def test_pub_memoryerror_traverse_et_ne_laisse_pas_de_fd(sorties, monkeypatch):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_fichier, MemoryError())
+    with pytest.raises(MemoryError):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_keyboardinterrupt_au_controle_du_repertoire_ferme_le_fd(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    monkeypatch.setattr(
+        mg,
+        "exiger_repertoire_prive",
+        lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert fds_ouverts() == avant
+
+
+def test_pub_keyboardinterrupt_au_stat_de_sortie_presente_ferme_le_fd(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "stat", _toujours, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        sortie_presente(sorties, NOM_PUB)
+    monkeypatch.undo()
+    assert fds_ouverts() == avant
+
+
+# --- neutralite ------------------------------------------------------------------
+
+
+def test_pub_magasin_ne_nomme_aucun_moteur_meme_en_commentaire():
+    """`test_definitions_neutres` ne garde le texte brut (mot du moteur, `mcp__`) que
+    pour `NEUTRES_DU_LOT`, qui ne contient pas `magasin.py` : cette garde-ci comble."""
+    texte = Path(mg.__file__).read_text(encoding="utf-8").lower()
+    assert "claude" not in texte
+    assert "mcp__" not in texte
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits du parent")
+def test_pub_le_temporaire_est_cree_dans_sorties_donc_le_parent_peut_etre_ferme_en_ecriture(
+    sorties,
+):
+    """Le parent (ex. /srv/sophia, root 0755) n'est pas inscriptible par le compte :
+    le temporaire ne peut pas y etre cree."""
+    sorties.parent.chmod(0o500)
+    try:
+        assert publier_sortie(sorties, NOM_PUB, SORTIE_PUB) == NOM_PUBLIE
+        assert (sorties / NOM_PUBLIE).read_bytes() == OCTETS_PUB
+    finally:
+        sorties.parent.chmod(0o700)
+
+
+# --- SL4b1b2b1 Y2 : JSON strict (NaN / Infinity refuses) --------------------------
+
+
+@pytest.mark.parametrize(
+    "sortie",
+    [
+        {"x": float("nan")},
+        {"x": float("inf")},
+        {"x": float("-inf")},
+        {"a": {"b": [1, {"c": float("nan")}]}},
+        {"a": [float("inf")]},
+        {"a": {"b": {"c": float("-inf")}}},
+    ],
+    ids=["nan", "inf", "-inf", "nan-imbrique", "inf-liste", "-inf-profond"],
+)
+def test_pub_nan_et_infinity_sont_refuses_ecriture_sans_rien_creer(sorties, sortie):
+    avant = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, sortie)
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+    assert noms_pub(sorties.parent) == ["sorties"]
+    assert fds_ouverts() == avant
+
+
+# --- SL4b1b2b1 Y1 : toute exception apres le lien retire le nom -------------------
+
+
+@pytest.mark.parametrize("erreur_type", [MemoryError, RuntimeError])
+def test_pub_exception_au_fsync_du_repertoire_traverse_telle_quelle_sans_nom_ni_fd(
+    sorties, monkeypatch, erreur_type
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, erreur_type())
+    with pytest.raises(erreur_type) as info:
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert type(info.value) is erreur_type
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_keyboardinterrupt_au_fsync_repertoire_et_unlink_en_echec_traverse_seule(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    _injecter(monkeypatch, "fsync", _fsync_repertoire, KeyboardInterrupt())
+    _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, "perm"))
+    with pytest.raises(KeyboardInterrupt) as info:
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert type(info.value) is KeyboardInterrupt
+    assert not isinstance(info.value, PublicationRefusee)
+    assert fds_ouverts() == avant
+
+
+# --- SL4b1b2b1 Z1-Z3 : close en echec, Mapping qui leve, cles non str ----------
+
+
+def _close_echoue(monkeypatch, quand, erreur):
+    """os.close ferme pour de vrai (pas de fd fui par le banc) puis leve `erreur`
+    quand `quand(fd)` ; `quand` est evalue avant la fermeture."""
+    vrai = os.close
+    appels = []
+
+    def faux(fd):
+        voulu = quand(fd)
+        vrai(fd)
+        if voulu:
+            appels.append(fd)
+            raise erreur
+
+    monkeypatch.setattr(mg.os, "close", faux)
+    return appels
+
+
+def _est_fichier(fd):
+    return not est_repertoire(fd)
+
+
+def _eio():
+    return OSError(_errno.EIO, "close differe")
+
+
+def test_pub_close_du_temporaire_en_echec_apres_lien_est_ecriture_et_retire_le_nom(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, _est_fichier, _eio())
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels  # le close du temporaire a bien ete atteint
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert exc.__context__ is None and exc.__cause__ is None
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_close_du_temporaire_en_echec_et_unlink_en_echec_reste_ecriture(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    _close_echoue(monkeypatch, _est_fichier, _eio())
+    _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, "perm"))
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert fds_ouverts() == avant
+
+
+def test_pub_close_du_temporaire_en_echec_sur_un_chemin_presente_garde_presente(
+    sorties, monkeypatch
+):
+    existant = sorties / NOM_PUBLIE
+    existant.write_bytes(b"EXISTANT")
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, _est_fichier, _eio())
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert exc.args == (CodePublication.PRESENTE,)
+    assert existant.read_bytes() == b"EXISTANT"
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+    assert fds_ouverts() == avant
+
+
+def test_pub_close_du_temporaire_en_echec_sur_un_chemin_ecriture_garde_ecriture_sans_retrait(
+    sorties, monkeypatch
+):
+    """Refus d'origine ECRITURE (lien en echec) : conserve, et aucun retrait n'est
+    tente (rien n'a ete lie ; un fichier du meme nom ne doit pas etre touche)."""
+    retraits = []
+    vrai_unlink = os.unlink
+
+    def espion(chemin, *a, **k):
+        retraits.append(chemin)
+        return vrai_unlink(chemin, *a, **k)
+
+    monkeypatch.setattr(mg.os, "unlink", espion)
+    _injecter(monkeypatch, "link", _toujours, OSError(_errno.EXDEV, "x"))
+    appels = _close_echoue(monkeypatch, _est_fichier, _eio())
+    avant = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert retraits == []
+    assert fds_ouverts() == avant
+
+
+def test_pub_close_du_repertoire_en_echec_apres_succes_rend_le_nom(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, est_repertoire, _eio())
+    rendu = publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert rendu == NOM_PUBLIE
+    assert (sorties / NOM_PUBLIE).read_bytes() == OCTETS_PUB
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+    assert fds_ouverts() == avant
+
+
+def _prepare_presente(sorties, monkeypatch):
+    (sorties / NOM_PUBLIE).write_bytes(b"EXISTANT")
+    return sorties
+
+
+def _prepare_ecriture(sorties, monkeypatch):
+    _injecter(monkeypatch, "link", _toujours, OSError(_errno.EXDEV, "x"))
+    return sorties
+
+
+def _prepare_sorties(sorties, monkeypatch):
+    sorties.chmod(0o770)
+    return sorties
+
+
+@pytest.mark.parametrize(
+    "preparer,attendu",
+    [
+        (_prepare_presente, CodePublication.PRESENTE),
+        (_prepare_ecriture, CodePublication.ECRITURE),
+        (_prepare_sorties, CodePublication.SORTIES),
+    ],
+    ids=["presente", "ecriture", "sorties"],
+)
+def test_pub_close_du_repertoire_en_echec_apres_refus_garde_le_refus_d_origine(
+    sorties, monkeypatch, preparer, attendu
+):
+    preparer(sorties, monkeypatch)
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, est_repertoire, _eio())
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert exc.args == (attendu,)
+    assert exc.__context__ is None and exc.__cause__ is None
+    assert fds_ouverts() == avant
+
+
+@pytest.mark.parametrize("existe", [True, False])
+def test_pub_sortie_presente_close_du_repertoire_en_echec_garde_la_reponse(
+    sorties, monkeypatch, existe
+):
+    if existe:
+        (sorties / NOM_PUBLIE).write_bytes(b"x")
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, est_repertoire, _eio())
+    rendu = sortie_presente(sorties, NOM_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert rendu is existe
+    assert fds_ouverts() == avant
+
+
+def test_pub_sortie_presente_close_en_echec_apres_stat_en_echec_garde_sorties(
+    sorties, monkeypatch
+):
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, est_repertoire, _eio())
+    _injecter(monkeypatch, "stat", _toujours, OSError(_errno.EIO, "io"))
+    exc = refus_de(sortie_presente, sorties, NOM_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert exc.args == (CodePublication.SORTIES,)
+    assert fds_ouverts() == avant
+
+
+def test_pub_sortie_presente_close_en_echec_sur_sorties_non_privees_garde_sorties(
+    sorties, monkeypatch
+):
+    sorties.chmod(0o770)
+    avant = fds_ouverts()
+    appels = _close_echoue(monkeypatch, est_repertoire, _eio())
+    exc = refus_de(sortie_presente, sorties, NOM_PUB)
+    monkeypatch.undo()
+    assert appels
+    assert exc.args == (CodePublication.SORTIES,)
+    assert fds_ouverts() == avant
+
+
+# Z2 : un Mapping qui leve
+
+
+class _ItereEtLeve(Mapping):
+    def __init__(self, erreur):
+        self.erreur = erreur
+
+    def __iter__(self):
+        raise self.erreur
+
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, cle):
+        raise KeyError(cle)
+
+
+class _GetitemLeve(Mapping):
+    def __init__(self, erreur):
+        self.erreur = erreur
+
+    def __iter__(self):
+        return iter(["a"])
+
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, cle):
+        raise self.erreur
+
+
+@pytest.mark.parametrize("classe", [_ItereEtLeve, _GetitemLeve])
+@pytest.mark.parametrize("erreur", [KeyError("TEMOIN_pub"), RuntimeError("TEMOIN_pub")])
+def test_pub_un_mapping_qui_leve_est_refuse_ecriture_sans_cause_ni_rien_creer(
+    sorties, classe, erreur
+):
+    avant = fds_ouverts()
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, classe(erreur))
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert exc.__context__ is None and exc.__cause__ is None
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+@pytest.mark.parametrize("classe", [_ItereEtLeve, _GetitemLeve])
+def test_pub_un_mapping_qui_leve_memoryerror_traverse(sorties, classe):
+    avant = fds_ouverts()
+    with pytest.raises(MemoryError):
+        publier_sortie(sorties, NOM_PUB, classe(MemoryError()))
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant
+
+
+# Z3 : cles de premier niveau
+
+
+@pytest.mark.parametrize("cle", [1, True, None, 1.5], ids=repr)
+def test_pub_une_cle_non_str_au_premier_niveau_est_refusee_ecriture(sorties, cle):
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, {cle: "v"})
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+
+
+def test_pub_une_cle_non_str_parmi_des_cles_str_est_refusee(sorties):
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, {"a": 1, 2: "v"})
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert noms_pub(sorties) == []
+
+
+def test_pub_une_cle_str_est_acceptee(sorties):
+    assert publier_sortie(sorties, NOM_PUB, {"1": "v"}) == NOM_PUBLIE
+    assert (sorties / NOM_PUBLIE).read_bytes() == b'{"1":"v"}'

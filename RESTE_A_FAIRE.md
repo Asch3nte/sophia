@@ -1,11 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-11 (VM a main@cfe4069, mesure VM n°1 faite)
+> Mis a jour le 2026-11-11 (PR #14 fusionnee, main@601f5e3 ; SL4b1b2b decoupe)
 >
-> Etat present : V0-2b2b SL1 a SL4b1b1 fusionnes (PR #4 a PR #12), puis SL4b1b2a
-> (preuve de crochet D20, PR #13, merge cfe4069 sur main). VM a main@cfe4069 (roue
-> sha256 c339c794...), moteur 2.1.322 confirme, §3.2 jouee, mesure VM n°1 faite
-> (2026-11-11). Prochain : SL4b1b2b (branche `v0-2b2b-sl4b1b2b`). Restent SL4b1b2b, SL4b2, SL5 et V0-2c.
+> Etat present : V0-2b2b SL1 a SL4b1b2a fusionnes (PR #4 a PR #14 ; derniere : PR #14,
+> merge 601f5e3, bancs instables corriges). Sur la branche `v0-2b2b-sl4b1b2b` : SL4b1b2b1
+> (publication neutre, `magasin.py`) fait, portes vertes, 2 passes adverses consommees,
+> commite (9cd86dd), PR #15 ouverte, NON FUSIONNE. Reste : SL4b1b2b2 (enchainement `accepter_sortie`, A FAIRE),
+> puis claude-security sur SL4b1b ; SL4b2, SL5, V0-2c. VM a main@cfe4069 (moteur 2.1.322,
+> mesure VM n°1 faite).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -68,7 +70,6 @@
         - `traiter` sans `principal` leve `TypeError` hors du `try` (appel Python
           seulement, `main` protege) ; `_journaliser_erreur` avale toute exception
           (au mieux), couvert par les bancs tant qu'ils restent.
-        - flaky `test_f1` : corrige sur la branche v0-2b2b-sl4b1b2b (da21a7d, PR #14), non fusionne ; voir « Autres ».
         - **a faire savoir a la personne** : apres la premiere ligne v2, un retour
           arriere du code arrete tout (`journal_indisponible`) et impose un journal
           neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
@@ -93,12 +94,12 @@
         - **Restes ouverts de SL4b1b2a** (lot fusionne : PR #13, cfe4069 ; preuve de crochet
           pure livree, `verifier_preuve_crochet`, `exiger_preuve_crochet`, `chemin_document`,
           `journal.Repere`/`reperer`/`relire_depuis`, codes `PREUVE_*`, `docs/EXPLOITATION.md` §2.6) :
-          - **Rien n'appelle encore `verifier_preuve_crochet`** : SL4b1b2b l'enchaine.
+          - **Rien n'appelle encore `verifier_preuve_crochet`** : SL4b1b2b2 l'enchaine.
           - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
             autre document de la meme session non refuse ; `offset`/`limit` non toleres
-            (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b (voir « A la personne /
+            (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b2 (voir « A la personne /
             a trancher dans 2b »)**.
-          - **Pour SL4b1b2b** : ne jamais journaliser la trace (le `__traceback__` de la cause
+          - **Pour SL4b1b2b2** : ne jamais journaliser la trace (le `__traceback__` de la cause
             retient la fenetre). **Pour SL4b2** : classer les causes multiples de `PREUVE_JOURNAL`.
           - Residuels acceptes : permis != execution (D17 d) ; permis + refus correctif non
             ecrit = permis compte ; `PermissionRequest` refuse au meme id (non mesure) ;
@@ -106,9 +107,35 @@
             multi-fils ; equite du verrou non mesuree sur la VM (fsync NAS) ; EMFILE sur
             F_DUPFD non teste ; borne de 2 s non testable via `verifier_preuve_crochet`
             (pas d'horloge injectee).
-          - claude-security : toujours prevu a la fin de SL4b1b2b, sur l'ensemble SL4b1b ;
-        - **SL4b1b2b : `lire_enveloppe` -> validation -> `ranger_sortie` -> publication,
-          puis claude-security sur l'ensemble SL4b1b — A FAIRE** (2a fusionne ; mesure VM n°1 faite le 2026-11-11 : 3/3 preuve OK) ;
+          - claude-security : toujours prevu a la fin de SL4b1b2b2, sur l'ensemble SL4b1b ;
+        - **SL4b1b2b** — decoupe par la personne le 2026-11-11 en b1 (publication neutre)
+          puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
+          - **SL4b1b2b1 Publication neutre — fait sur la branche `v0-2b2b-sl4b1b2b`,
+            commite (9cd86dd), pousse, PR #15 ouverte, NON FUSIONNE** (archiver a la fusion).
+            `magasin.publier_sortie`, `sortie_presente`, `PublicationRefusee`,
+            `CodePublication` (SORTIES, PRESENTE, ECRITURE) ; portes vertes, 2 passes
+            adverses consommees (budget clos). Fichiers : `src/sophia/magasin.py`,
+            `tests/test_magasin.py` (bancs `test_pub_`). `depot.py`, `lecteur_claude_code.py`,
+            `docs/EXPLOITATION.md` non touches.
+          - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — A FAIRE**
+            (apres b1 fusionne). Contrat de l'expert condense au registre
+            `/home/aschnt/projets/registres/sophia-sl4b1b2.md`, section « Expert-domaine
+            SL4b1b2b » : nom/type -> `lire_enveloppe` -> rc non nul = refus `MOTEUR_CODE` ->
+            `verifier_preuve_crochet` (avant validation) -> `sortie_presente` -> relecture
+            des octets du document par fd de la boite -> `ranger_sortie` -> `publier_sortie`.
+            Inclut la mise a jour de la docstring du module `lecteur_claude_code.py`
+            (l.11-12) et de `docs/EXPLOITATION.md` §2.6. Puis **claude-security sur
+            l'ensemble SL4b1b**.
+          - **Residuels de b1 rattaches a b2** : `sortie_presente` False != publiable (0500,
+            ENOSPC) -> orphelins du magasin a chaque reprise ; cadres de la trace de
+            `PublicationRefusee` (locale `sortie`) -> `accepter_sortie` doit `clear_frames`
+            ou ne jamais formater la trace.
+          - **Residuels de b1 rattaches a SL4b2** : lister `sorties` sous le verrou rl (nom
+            visible non durable entre le lien et le fsync du repertoire) ; fenetre
+            d'interruption entre `os.link` et le `try` ; cles non-str imbriquees non
+            verifiees ; `/proc` forge (equivalent root, meme defaut dans `depot._publier` ;
+            durcissement possible : comparer `st_dev`/`st_ino`) ; **hors lot** : `ValueError`
+            (NUL) dans `ouvrir_repertoire` pour le magasin et le depot ;
         - **A la personne / a trancher dans 2b** : gros document texte : la preuve passe sur un
           `Read` exact permis mais echoue (`echec_outil`), le contenu etant lu par `Read`
           offset/limit ; si le modele saute la tentative exacte, refus `preuve_lecture` (non
@@ -126,8 +153,10 @@
           StructuredOutput permis ; `PostToolUse` ecarte ; sortie refusee sinon (un
           settings projet invalide fait perdre crochets et `deny` propres au projet sans
           erreur : mesure S3, confirmee apres le geste D20) ;
-        - `lire_enveloppe` + validation ; attraper `EnveloppeRejetee` et `SortieRejetee`
-          **nommement** (ni l'une ni l'autre n'est une `ValueError`) ; **ne jamais
+        - `lire_enveloppe` + validation (b2) ; attraper `EnveloppeRejetee` et `SortieRejetee`
+          **nommement** (`SortieRejetee` EST une `ValueError`, `sortie_lecteur.py` ;
+          `EnveloppeRejetee` est une `Exception`, `sortie_claude_code.py` : les attraper
+          avant tout `except ValueError`) ; **ne jamais
           journaliser l'enveloppe** (`permission_denials` porte la sortie en clair) et
           **interdire un journal qui capture les variables locales** ;
         - `ranger_sortie` + **publication** : la forme de `depot.py` (`O_TMPFILE` puis
@@ -228,7 +257,9 @@
       => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
       capacite « lecture de sorties typees » n'est pas cadree, ce n'est pas a
       l'implementeur de l'inventer.
-    - **Decisions de la personne** : D1 (`run_in_background` = `false` seul), D3
+    - **Decisions de la personne** : **2026-11-11 (SL4b1b2b)** : sortie publiee =
+      `<sha256>.json` (nom[:64]) en JSON canonique, mode 0400, jamais d'ecrasement ; rc non
+      nul avec enveloppe de succes = refus `MOTEUR_CODE`. D1 (`run_in_background` = `false` seul), D3
       (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
       **prises le 2026-11-09**, portees par SL1. **D5** (emplacement du Lecteur :
       execution separee, profil propre) **prise le 2026-11-09**, portee par SL2a/SL4a1.
@@ -517,15 +548,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Banc instable** (mis a jour le 2026-11-11) : **corrige sur la branche v0-2b2b-sl4b1b2b (da21a7d, PR #14), non fusionne** ; a archiver a la fusion. Correctif : les deux lignes sont comparees hors `t` et `prec`, `t` verifie a part par sa grammaire ; mord (mutation temporaire). Etat avant correctif : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`,
-  parametres `[dontAsk]` et `[auto]`, assertion en fin de fonction (vers la ligne 2810).
-  Cause constatee : il compare une ligne de journal dont le champ `t` (horodatage a la
-  seconde) differe d'une seconde (15:33:45 vs 15:33:44) quand le passage chevauche un
-  changement de seconde. Anterieur a SL4a2 (fichier non touche par le lot) ; vu deux fois
-  pendant la session SL4a2, sous charge ; deja rouge 1 fois sur 3 sur `[auto]` (testeur SL2b).
-  Declencheur du correctif : CI rouge de la PR #14 (run 43055524760).
-  Second banc de la meme famille : `tests/test_lecteur_claude_code.py::test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe`, rouge une fois au pre-commit le 2026-11-11 puis vert sans changement. Cause : defaut du banc (reconstruisait apres le `-p` les `Entree` attendues, `t` a la seconde) ; production hors de cause. **Corrige sur la branche (8d65e9f, PR #14), non fusionne** : garde les entrees ecrites et compare `relues == tuple(ecrites)` ; mord (mutant de `relire_depuis`). A archiver a la fusion avec test_f1.
 - **Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Non commence.
+
+- **Dette : `tests.unites` du manifeste trop large** : `{"src/sophia/": "tests/"}` rattache
+  tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
+  (~2 min 20). A affiner, par la personne (manifeste).
 
 ## Bloque
 
