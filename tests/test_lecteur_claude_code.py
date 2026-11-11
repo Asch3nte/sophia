@@ -2943,8 +2943,10 @@ def test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe(monde):
     avant = os.stat(fichier)
     # Les lignes que les crochets ecriront pendant le -p : chainees a la queue
     # actuelle, preparees puis retirees (sur place, meme inode), ajoutees par le
-    # faux moteur.
-    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    # faux moteur. Gardees telles qu'ecrites : `t` est a la seconde, des lignes
+    # reconstruites apres le -p n'auraient pas forcement le meme (banc instable).
+    ecrites = _lignes_de_preuve(monde, nom)
+    _ecrire_journal(monde, ecrites)
     octets = fichier.read_bytes()[avant.st_size :]
     os.truncate(fichier, avant.st_size)
     (monde.racine / "ajout.bin").write_bytes(octets)
@@ -2963,7 +2965,7 @@ def test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe(monde):
         maximum=lc.FENETRE_MAX,
         lire_attributs=_ajout_seul,
     )
-    assert relues == tuple(_lignes_de_preuve(monde, nom))
+    assert relues == tuple(ecrites)
     assert _verifier(monde, prep, resultat.repere, nom) is None
 
 
