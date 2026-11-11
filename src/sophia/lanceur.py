@@ -18,6 +18,7 @@ import re
 import selectors
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -838,22 +839,42 @@ def verifier_version_moteur(texte: str) -> tuple[int, int, int]:
     return version
 
 
-def _lire_borne(descripteur: int, maximum: int, echeance: float) -> bytes | None:
-    """Ce que `descripteur` donne jusqu'a sa fin, `None` au-dela de `maximum` octets
-    ou passe `echeance` (`time.monotonic`)."""
+class _Echeance(Exception):
+    """L'echeance de `_lire_jusqu_a_la_fin` est passee avant la fin du flux."""
+
+
+class _Depassement(Exception):
+    """Le flux de `_lire_jusqu_a_la_fin` a donne plus que son maximum."""
+
+
+def _lire_jusqu_a_la_fin(descripteur: int, maximum: int, echeance: float) -> bytes:
+    """Ce que `descripteur` donne jusqu'a sa fin, au plus `maximum` octets.
+
+    `_Echeance` passe `echeance` (`time.monotonic`), `_Depassement` au-dela de
+    `maximum` : jamais plus de `maximum + 1` octets demandes. Seul usage :
+    `lire_version_moteur`, par `_lire_borne`, qui ne distingue pas les deux."""
     lu = bytearray()
     with selectors.DefaultSelector() as selecteur:
         selecteur.register(descripteur, selectors.EVENT_READ)
         while True:
             reste = echeance - time.monotonic()
             if reste <= 0 or not selecteur.select(reste):
-                return None
+                raise _Echeance
             morceau = os.read(descripteur, maximum + 1 - len(lu))
             if not morceau:
                 return bytes(lu)
             lu += morceau
             if len(lu) > maximum:
-                return None
+                raise _Depassement
+
+
+def _lire_borne(descripteur: int, maximum: int, echeance: float) -> bytes | None:
+    """`_lire_jusqu_a_la_fin`, `None` au-dela de `maximum` octets ou passe
+    `echeance`, sans dire lequel."""
+    try:
+        return _lire_jusqu_a_la_fin(descripteur, maximum, echeance)
+    except _Echeance, _Depassement:
+        return None
 
 
 def lire_version_moteur(
@@ -866,7 +887,13 @@ def lire_version_moteur(
     ne rend pas 0, ecrit plus de `SORTIE_VERSION_MAX` octets, autre chose que de
     l'ASCII, ou ne finit pas en `DELAI_VERSION_S` : il est alors tue. Ce que
     `--version` ecrit dans le config dir n'est pas connu (non mesure).
+
+    `LancementRefuse` aussi, sans lancer, si l'appelant ignore SIGCHLD : le noyau
+    recolterait le moteur seul et `wait` rendrait 0 quel que soit son code (mesure
+    le 2026-11-10, Python 3.14.7 : `exit 1` rendu 0 sous SIG_IGN).
     """
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        raise LancementRefuse("SIGCHLD ignore : code du moteur perdu")
     echeance = time.monotonic() + DELAI_VERSION_S
     try:
         processus = subprocess.Popen(
@@ -1246,9 +1273,12 @@ def _verifier_chemins(
     )
 
 
+class VerrouRemplace(LancementRefuse):
+    """Le fichier de verrou d'un repertoire d'execution n'est plus celui qu'on tient."""
+
+
 def _revalider_sous_verrou(
-    verrou: int,
-    verrou_lecteur: int,
+    verrous: Iterable[tuple[int, Path]],
     chemins: _Chemins,
     *,
     depot: Path,
@@ -1258,7 +1288,11 @@ def _revalider_sous_verrou(
     """Refait les verifications : ce qui a change depuis la premiere passe est refuse.
 
     `chemins` sont les chemins deja resolus : ils doivent le rester, et chaque
-    fichier verrouille doit etre celui que son repertoire d'execution designe. Reduit
+    fichier verrouille doit etre celui que son repertoire d'execution designe :
+    `verrous` porte les paires (descripteur, repertoire d'execution), les deux
+    sessions au lancement de Sophia ; un verrou qui n'est plus le fichier designe
+    leve `VerrouRemplace` (`_exiger_verrou_designe`, que le lancement du Lecteur
+    appelle a part, sans paire ici, pour classer aussi un verrou supprime). Reduit
     la course sans la fermer : un echange apres ce controle reste possible, seuls des
     chemins ancres par `dir_fd` le fermeraient. Un `.sophia-verrou` vide peut rester
     la ou un echange d'avant la prise de verrou a envoye `prendre_verrou`.
@@ -1278,13 +1312,17 @@ def _revalider_sous_verrou(
         raise LancementRefuse(
             f"chemins changes pendant le lancement : {chemins.execution}"
         )
-    for descripteur, repertoire in (
-        (verrou, chemins.execution),
-        (verrou_lecteur, chemins.lecteur),
-    ):
-        fichier = repertoire / FICHIER_VERROU
-        if not os.path.samestat(os.fstat(descripteur), os.lstat(fichier)):
-            raise LancementRefuse(f"verrou remplace : {fichier}")
+    for descripteur, repertoire in verrous:
+        _exiger_verrou_designe(descripteur, repertoire)
+
+
+def _exiger_verrou_designe(descripteur: int, repertoire: Path) -> None:
+    """`VerrouRemplace` si le fichier verrouille par `descripteur` n'est plus celui que
+    `repertoire` designe ; `OSError` (dont `FileNotFoundError` s'il n'y est plus) si
+    son etat ne se lit pas."""
+    fichier = repertoire / FICHIER_VERROU
+    if not os.path.samestat(os.fstat(descripteur), os.lstat(fichier)):
+        raise VerrouRemplace(f"verrou remplace : {fichier}")
 
 
 def preparer_lancement(
@@ -1359,8 +1397,7 @@ def preparer_lancement(
         verrou_lecteur = prendre_verrou(chemins.lecteur)
         try:
             _revalider_sous_verrou(
-                verrou,
-                verrou_lecteur,
+                ((verrou, chemins.execution), (verrou_lecteur, chemins.lecteur)),
                 chemins,
                 depot=depot,
                 home=home,

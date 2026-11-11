@@ -50,6 +50,7 @@
     {"chemins": ["src/sophia/validation.py"], "signaux": ["temps", "invariant"], "niveau": 2, "raison": "validation humaine : refus sans reponse ou a echeance (avis expert V0-2a §6, valide le 2026-11-08)"},
     {"chemins": ["src/sophia/magasin.py"], "signaux": ["etat-externe", "entree-tierce"], "niveau": 2, "raison": "magasin des textes du Lecteur : ecrit sur disque des textes tiers, sans ecrasement, references tirees par notre code (registre V0-2b2, contrat C3, 2026-11-09)"},
     {"chemins": ["src/sophia/journal.py"], "signaux": ["etat-externe", "concurrence", "invariant"], "niveau": 2, "raison": "journal en ajout seul et chaine, ecrivains simultanes (avis expert V0-2a §6, valide le 2026-11-08)"},
-    {"chemins": ["src/sophia/sortie_claude_code.py"], "signaux": ["entree-tierce", "invariant"], "niveau": 2, "raison": "adaptateur du contrat de sortie : enveloppe stdout du moteur et schema derive (registre V0-2b2b SL3, valide le 2026-11-09)"}
+    {"chemins": ["src/sophia/sortie_claude_code.py"], "signaux": ["entree-tierce", "invariant"], "niveau": 2, "raison": "adaptateur du contrat de sortie : enveloppe stdout du moteur et schema derive (registre V0-2b2b SL3, valide le 2026-11-09)"},
+    {"chemins": ["src/sophia/lecteur_claude_code.py"], "signaux": ["etat-externe", "entree-tierce", "concurrence", "temps", "ressource"], "niveau": 2, "raison": "lancement -p du Lecteur sous verrou : reglages geres et document relus, groupe arrete a echeance, stdout borne (registre V0-2b2b SL4b1b1, decision Q1 du 2026-11-10)"}
   ]
 }
