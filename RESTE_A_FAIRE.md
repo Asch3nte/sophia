@@ -524,6 +524,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   changement de seconde. Anterieur a SL4a2 (fichier non touche par le lot) ; vu deux fois
   pendant la session SL4a2, sous charge ; deja rouge 1 fois sur 3 sur `[auto]` (testeur SL2b).
   Declencheur du correctif : CI rouge de la PR #14 (run 43055524760).
+  Second banc de la meme famille : `tests/test_lecteur_claude_code.py::test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe`, rouge une fois au pre-commit le 2026-11-11 puis vert sans changement. Cause : defaut du banc (reconstruisait apres le `-p` les `Entree` attendues, `t` a la seconde) ; production hors de cause. **Corrige sur la branche (8d65e9f, PR #14), non fusionne** : garde les entrees ecrites et compare `relues == tuple(ecrites)` ; mord (mutant de `relire_depuis`). A archiver a la fusion avec test_f1.
+- **Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Non commence.
 
 ## Bloque
 
