@@ -193,3 +193,7 @@
 - ~~Banc instable `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire` (`[dontAsk]`, `[auto]`) : comparait une ligne de journal dont `t` (seconde) differait au changement de seconde. Corrige : lignes comparees hors `t` et `prec`, `t` verifie a part par sa grammaire ; mord (mutation temporaire)~~ ✅ **fait** (2026-11-11) — da21a7d, PR #14, merge 601f5e3 sur main
 - ~~Second banc de la meme famille `tests/test_lecteur_claude_code.py::test_sl4b1b2a_le_repere_est_pris_avant_le_p_et_la_preuve_passe` : defaut du banc (reconstruisait les `Entree` attendues apres le `-p`). Corrige : garde les entrees ecrites et compare `relues == tuple(ecrites)` ; mord (mutant de `relire_depuis`)~~ ✅ **fait** (2026-11-11) — 8d65e9f, PR #14, merge 601f5e3 sur main
 - ~~flaky `test_f1` (ligne de renvoi dans SL2b, « corrige sur la branche, non fusionne »)~~ ✅ **fait** (2026-11-11) — meme correctif, PR #14
+
+### V0-2 / SL4b1b2b — archive le 2026-11-12
+
+- ~~**SL4b1b2b1 Publication neutre** — `magasin.publier_sortie`, `sortie_presente`, `PublicationRefusee`, `CodePublication` (SORTIES, PRESENTE, ECRITURE) ; portes vertes, 2 passes adverses consommees. Fichiers : `src/sophia/magasin.py`, `tests/test_magasin.py` (bancs `test_pub_`).~~ ✅ **fait** (2026-11-12) — commite 9cd86dd, PR #15 fusionnee (merge 3bbfb79 sur main).
