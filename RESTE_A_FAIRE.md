@@ -68,7 +68,7 @@
         - `traiter` sans `principal` leve `TypeError` hors du `try` (appel Python
           seulement, `main` protege) ; `_journaliser_erreur` avale toute exception
           (au mieux), couvert par les bancs tant qu'ils restent.
-        - flaky `test_f1` : voir « Autres ».
+        - flaky `test_f1` : corrige sur la branche v0-2b2b-sl4b1b2b (da21a7d, PR #14), non fusionne ; voir « Autres ».
         - **a faire savoir a la personne** : apres la premiere ligne v2, un retour
           arriere du code arrete tout (`journal_indisponible`) et impose un journal
           neuf ; consigne dans `docs/EXPLOITATION.md` §2.4.
@@ -517,13 +517,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Banc instable** (mis a jour le 2026-11-10) : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`,
+- **Banc instable** (mis a jour le 2026-11-11) : **corrige sur la branche v0-2b2b-sl4b1b2b (da21a7d, PR #14), non fusionne** ; a archiver a la fusion. Correctif : les deux lignes sont comparees hors `t` et `prec`, `t` verifie a part par sa grammaire ; mord (mutation temporaire). Etat avant correctif : `tests/test_crochet_claude_code.py::test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`,
   parametres `[dontAsk]` et `[auto]`, assertion en fin de fonction (vers la ligne 2810).
   Cause constatee : il compare une ligne de journal dont le champ `t` (horodatage a la
   seconde) differe d'une seconde (15:33:45 vs 15:33:44) quand le passage chevauche un
   changement de seconde. Anterieur a SL4a2 (fichier non touche par le lot) ; vu deux fois
   pendant la session SL4a2, sous charge ; deja rouge 1 fois sur 3 sur `[auto]` (testeur SL2b).
-  A corriger par le testeur : temps fige ou comparaison hors `t`.
+  Declencheur du correctif : CI rouge de la PR #14 (run 43055524760).
 
 ## Bloque
 
