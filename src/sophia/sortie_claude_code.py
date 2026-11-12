@@ -8,8 +8,9 @@ sortie y passe comme toute autre. `sortie_lecteur` n'importe pas ce module : le
 contrat ne connait pas le moteur.
 
 Le message et le code d'une `EnveloppeRejetee` ne viennent que de `CodeEnveloppe` :
-ni `result`, ni valeur de `subtype`, ni fragment de l'entree. Elle n'enchaine aucune
-exception ; ses cadres de `__traceback__` gardent `brut` et le decode en variables
+ni `result`, ni valeur de `subtype`, ni fragment de l'entree. Seul son attribut
+`session` (`TOURS_EPUISES`, `SORTIE_ABSENTE`) en porte un, le `session_id` borne par
+`journal.SESSION`, hors du message. Elle n'enchaine aucune exception ; ses cadres de `__traceback__` gardent `brut` et le decode en variables
 locales (lu dans le code), comme ceux d'une `SortieRejetee`.
 """
 
@@ -47,8 +48,18 @@ class CodeEnveloppe(StrEnum):
     JSON = "json"
     # Pas un objet, ou un champ lu de type inattendu.
     FORME = "forme"
-    # `subtype` autre que `success`, ou `is_error` vrai : le moteur annonce un echec.
+    # Le moteur annonce un echec autre que des tours epuises : `subtype` autre que
+    # `success` ou `is_error` vrai, hors `TOURS_EPUISES` (dont un echec
+    # d'authentification : `success`, `is_error` vrai, `terminal_reason`
+    # `api_error`, mesure B3 du 2026-11-12, `sophia-mesures-vm.md`) ; ou succes
+    # sans `structured_output` dont `terminal_reason` n'est pas `completed`.
     SOUS_TYPE = "sous_type"
+    # `subtype` `error_max_turns`, `is_error` vrai et `terminal_reason` `max_turns`,
+    # les trois ensemble (mesure t1/t2b, `sophia-mesures-vm.md`).
+    TOURS_EPUISES = "tours_epuises"
+    # Succes annonce, `terminal_reason` `completed`, sans `structured_output`. Le
+    # succes avec sortie porte `completed` (m1b) ; les succes sans sortie mesures
+    # (m1a, m1c, m2b) n'ont pas leur `terminal_reason` releve.
     SORTIE_ABSENTE = "sortie_absente"
     # NaN ou Infinity ou qu'ils soient ; flottant dans `structured_output`.
     NOMBRE_INTERDIT = "nombre_interdit"
@@ -59,11 +70,19 @@ CODES_ENVELOPPE = frozenset(code.value for code in CodeEnveloppe)
 
 
 class EnveloppeRejetee(Exception):
-    """Enveloppe refusee. `code` est dans `CODES_ENVELOPPE`, rien d'autre n'est porte."""
+    """Enveloppe refusee. `code` est dans `CODES_ENVELOPPE`.
 
-    def __init__(self, code: CodeEnveloppe) -> None:
+    `session` est le `session_id` de l'enveloppe pour `TOURS_EPUISES` et
+    `SORTIE_ABSENTE` seulement, s'il tient dans la grammaire du journal
+    (`journal.SESSION`) ; sinon, et pour tout autre code, `None`. Il sert a relire
+    la preuve de crochet de la session (`lecteur_claude_code._accepter`) ; il
+    n'entre ni dans `args`, ni dans `str`, ni dans `repr`, qui ne portent que le
+    message de `code`."""
+
+    def __init__(self, code: CodeEnveloppe, session: str | None = None) -> None:
         super().__init__(f"enveloppe rejetee : {code}")
         self.code = code
+        self.session = session
 
 
 # --- Schema JSON -------------------------------------------------------------------
@@ -220,6 +239,15 @@ def _decoder(brut: object, maximum: int) -> object:
     return donnees
 
 
+def _session(donnees: dict[str, object]) -> str | None:
+    """Le `session_id` de `donnees` s'il est une `str` de la grammaire du journal
+    (`journal.SESSION`), sinon `None`."""
+    session = donnees.get("session_id")
+    if type(session) is not str or SESSION.fullmatch(session) is None:
+        return None
+    return session
+
+
 def lire_enveloppe(brut: bytes, maximum: int = ENVELOPPE_MAX) -> tuple[str, str]:
     """Rend `(session_id, sortie_brute)` de l'objet resultat de `-p`, ou leve
     `EnveloppeRejetee`. Pure : ne lit aucun fichier.
@@ -230,6 +258,15 @@ def lire_enveloppe(brut: bytes, maximum: int = ENVELOPPE_MAX) -> tuple[str, str]
     valeur n'est pas mesuree. Les autres cles sont ignorees ; `result` n'est jamais lu.
     `sortie_brute` est `structured_output` reserialise en `str`, sans echappement
     ASCII : un texte accentue echappe en `\\uXXXX` depasserait `TAILLE_MAX` a tort.
+
+    Echec annonce (`subtype` autre que `"success"` ou `is_error` vrai) :
+    `TOURS_EPUISES` si `subtype` vaut `"error_max_turns"`, `is_error` `true` et
+    `terminal_reason` `"max_turns"`, sinon `SOUS_TYPE`. Succes sans
+    `structured_output` : `SORTIE_ABSENTE` si `terminal_reason` vaut `"completed"`,
+    sinon `SOUS_TYPE`. Comparaisons exactes ; `terminal_reason` n'est lu que dans
+    ces deux cas : un succes avec `structured_output` est accepte quel que soit
+    `terminal_reason`. `TOURS_EPUISES` et `SORTIE_ABSENTE` portent en `session` le
+    `session_id` s'il tient dans `journal.SESSION`, sinon `None` (`_session`).
     """
     donnees = _decoder(brut, maximum)
     if type(donnees) is not dict:
@@ -239,15 +276,23 @@ def lire_enveloppe(brut: bytes, maximum: int = ENVELOPPE_MAX) -> tuple[str, str]
     if type(sous_type) is not str or type(erreur) is not bool:
         raise EnveloppeRejetee(CodeEnveloppe.FORME)
     if sous_type != "success" or erreur is not False:
+        if (
+            sous_type == "error_max_turns"
+            and erreur is True
+            and donnees.get("terminal_reason") == "max_turns"
+        ):
+            raise EnveloppeRejetee(CodeEnveloppe.TOURS_EPUISES, _session(donnees))
         raise EnveloppeRejetee(CodeEnveloppe.SOUS_TYPE)
     sortie = donnees.get("structured_output")
     if sortie is None:
-        raise EnveloppeRejetee(CodeEnveloppe.SORTIE_ABSENTE)
+        if donnees.get("terminal_reason") == "completed":
+            raise EnveloppeRejetee(CodeEnveloppe.SORTIE_ABSENTE, _session(donnees))
+        raise EnveloppeRejetee(CodeEnveloppe.SOUS_TYPE)
     if type(sortie) is not dict:
         raise EnveloppeRejetee(CodeEnveloppe.FORME)
     if any(valeur is _FLOTTANT for valeur, _ in _valeurs(sortie)):
         raise EnveloppeRejetee(CodeEnveloppe.NOMBRE_INTERDIT)
-    session = donnees.get("session_id")
-    if type(session) is not str or SESSION.fullmatch(session) is None:
+    session = _session(donnees)
+    if session is None:
         raise EnveloppeRejetee(CodeEnveloppe.SESSION)
     return session, json.dumps(sortie, ensure_ascii=False, separators=(",", ":"))

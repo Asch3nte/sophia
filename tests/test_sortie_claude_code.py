@@ -462,8 +462,8 @@ def rejeter(brut, codes=None, *, maximum=ENVELOPPE_MAX, temoins=(TEMOIN,)):
 
 def test_codes_enveloppe_est_l_ensemble_ferme_de_l_interface():
     assert set(CODES_ENVELOPPE) == {
-        "taille", "encodage", "json", "forme", "sous_type", "sortie_absente",
-        "nombre_interdit", "session",
+        "taille", "encodage", "json", "forme", "sous_type", "tours_epuises",
+        "sortie_absente", "nombre_interdit", "session",
     }  # fmt: skip
     assert issubclass(EnveloppeRejetee, Exception)
     assert ENVELOPPE_MAX == 1 << 20
@@ -498,13 +498,22 @@ def test_une_enveloppe_sans_resultat_est_acceptee():
 
 def test_un_resultat_sans_sortie_structuree_est_rejete():
     rejeter(
-        b(enveloppe(structured_output=ABSENT, result=json.dumps(AUTRE))),
+        b(
+            enveloppe(
+                structured_output=ABSENT,
+                result=json.dumps(AUTRE),
+                terminal_reason="completed",
+            )
+        ),
         "sortie_absente",
     )
 
 
 def test_une_sortie_structuree_nulle_est_rejetee():
-    rejeter(b(enveloppe(structured_output=None)), "sortie_absente")
+    rejeter(
+        b(enveloppe(structured_output=None, terminal_reason="completed")),
+        "sortie_absente",
+    )
 
 
 @pytest.mark.parametrize("valeur", [[], "texte " + TEMOIN, 1, True, [AUTRE]])
@@ -996,3 +1005,85 @@ def test_except_sortie_rejetee_n_attrape_pas_enveloppe_rejetee():
             lire_enveloppe(b"pas du json")
         except SortieRejetee, ValueError:  # pragma: no cover
             pytest.fail("une EnveloppeRejetee a ete prise pour une ValueError")
+
+
+# --- SL4b2b (L) : tours epuises, echecs annonces, succes sans sortie ------------------
+
+TOURS = {"subtype": "error_max_turns", "is_error": True, "terminal_reason": "max_turns"}
+
+
+def test_sl4b2b_les_trois_marques_ensemble_sont_des_tours_epuises():
+    rejeter(b(enveloppe(**TOURS)), "tours_epuises")
+
+
+def test_sl4b2b_b3_succes_en_erreur_d_api_est_un_sous_type():
+    # Mesure B3 : subtype success, is_error true, terminal_reason api_error.
+    rejeter(b(enveloppe(is_error=True, terminal_reason="api_error")), "sous_type")
+
+
+@pytest.mark.parametrize(
+    ("modif", "code"),
+    [
+        ({**TOURS, "is_error": False}, "sous_type"),
+        ({**TOURS, "terminal_reason": ABSENT}, "sous_type"),
+        ({**TOURS, "terminal_reason": "api_error"}, "sous_type"),
+        ({**TOURS, "terminal_reason": 1}, "sous_type"),
+        ({**TOURS, "terminal_reason": None}, "sous_type"),
+        ({**TOURS, "terminal_reason": ["max_turns"]}, "sous_type"),
+        ({**TOURS, "terminal_reason": "Max_turns"}, "sous_type"),
+        ({**TOURS, "terminal_reason": "max_turns "}, "sous_type"),
+        ({**TOURS, "subtype": "error_max_turns "}, "sous_type"),
+        ({**TOURS, "subtype": "Error_max_turns"}, "sous_type"),
+        ({**TOURS, "subtype": "success"}, "sous_type"),
+        ({**TOURS, "subtype": "error_during_execution"}, "sous_type"),
+        ({**TOURS, "is_error": 1}, "forme"),
+    ],
+    ids=lambda m: str(sorted(m.items(), key=str)) if isinstance(m, dict) else m,
+)
+def test_sl4b2b_hors_des_trois_marques_exactes_ni_tours_epuises(modif, code):
+    rejeter(b(enveloppe(**modif)), code)
+
+
+@pytest.mark.parametrize(
+    "subtype", ["", "Success", "error_max_turns ", "error_during_execution"]
+)
+@pytest.mark.parametrize("raison", [ABSENT, "completed", "max_turns"])
+def test_sl4b2b_un_sous_type_autre_que_success_exact_est_un_sous_type(subtype, raison):
+    rejeter(b(enveloppe(subtype=subtype, terminal_reason=raison)), "sous_type")
+
+
+@pytest.mark.parametrize(
+    "raison", [ABSENT, "api_error", None, 1, ["completed"], "Completed", "completed "]
+)
+@pytest.mark.parametrize("sortie", [ABSENT, None], ids=["absente", "nulle"])
+def test_sl4b2b_un_succes_sans_sortie_hors_completed_est_un_sous_type(raison, sortie):
+    rejeter(b(enveloppe(structured_output=sortie, terminal_reason=raison)), "sous_type")
+
+
+@pytest.mark.parametrize("sortie", [ABSENT, None], ids=["absente", "nulle"])
+def test_sl4b2b_un_succes_sans_sortie_completed_est_sortie_absente(sortie):
+    rejeter(
+        b(enveloppe(structured_output=sortie, terminal_reason="completed")),
+        "sortie_absente",
+    )
+
+
+@pytest.mark.parametrize("raison", [ABSENT, "api_error", "completed", None, 1])
+def test_sl4b2b_un_succes_avec_sortie_est_accepte_quel_que_soit_terminal_reason(raison):
+    session, sortie = lire_enveloppe(b(enveloppe(terminal_reason=raison)))
+    assert session == SESSION_OK
+    assert json.loads(sortie) == AUTRE
+
+
+def test_sl4b2b_aucune_valeur_du_message_n_est_recopiee():
+    canari = "CANARI_k3Z9"
+    cas = [
+        enveloppe(**{**TOURS, "terminal_reason": canari}),
+        enveloppe(subtype=canari, terminal_reason=canari, result=canari),
+        enveloppe(structured_output=ABSENT, terminal_reason=canari, result=canari),
+        enveloppe(is_error=True, terminal_reason=canari, result=canari),
+        enveloppe(**TOURS, result=canari),
+        enveloppe(structured_output=None, terminal_reason="completed", result=canari),
+    ]
+    for e in cas:
+        rejeter(b(e), temoins=(canari,))

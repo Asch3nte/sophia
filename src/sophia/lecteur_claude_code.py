@@ -11,7 +11,8 @@ fixes et rend les octets de stdout, ceux de stderr (bornes), le code de sortie e
 repere, sans les interpreter. `accepter_sortie` les interprete (SL4b1b2b2) : enveloppe
 (`lire_enveloppe`), code de sortie, preuve de crochet, sortie deja publiee, octets du
 document relus, puis `magasin.ranger_sortie` et `magasin.publier_sortie` ; il rend le
-nom publie. Le classement de stderr et des refus est de SL4b2.
+nom publie. `classer_refus` classe chaque `LectureRefusee` en `essais.Issue` ; stderr
+n'est pas classe.
 
 `verifier_preuve_crochet` relit le journal depuis ce repere et exige que les crochets
 du Lecteur aient permis, pour la session de l'enveloppe, le `Read` du document
@@ -60,6 +61,7 @@ from typing import Literal
 
 from sophia.depot import _etat_conforme, document_conforme
 from sophia.document import NOM_DOCUMENT, TAILLE_MAX_DOCUMENT, nom_document
+from sophia.essais import Issue
 from sophia.journal import (
     ABSENT,
     APPELANT_PRINCIPAL,
@@ -106,7 +108,7 @@ from sophia.magasin import (
     ranger_sortie,
     sortie_presente,
 )
-from sophia.politique import ClasseAction, Verdict
+from sophia.politique import ClasseAction, Motif, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_managed,
@@ -181,25 +183,36 @@ class CodeLecture(StrEnum):
     # Le document ne se lit pas (fd epuises, EIO, EACCES sur un etat conforme...) :
     # une panne, pas une alteration.
     DOCUMENT_ILLISIBLE = "document_illisible"
-    # Alteration du document : ne compte pas comme un essai (SL4b2).
+    # Alteration du document (`classer_refus`).
     DOCUMENT_NOM = "document_nom"
     DOCUMENT_ABSENT = "document_absent"
     DOCUMENT_NON_CONFORME = "document_non_conforme"
-    # Classement systemique ou document reporte a SL4b2 (Q2).
     ECHEANCE = "echeance"
     STDOUT_DEPASSE = "stdout_depasse"
-    # Preuve de crochet (`exiger_preuve_crochet`), apres le `-p`. Classement reporte
-    # a SL4b2.
+    # Preuve de crochet (`exiger_preuve_crochet`), apres le `-p`, dans l'ordre de ses
+    # controles.
     PREUVE_ABSENTE = "preuve_absente"
+    # Un `PreToolUse` de la session d'un autre principal, ou d'un sous-agent.
+    PREUVE_PRINCIPAL = "preuve_principal"
+    # Un crochet de la session a refuse faute de journal (`journal_indisponible`), ou
+    # a refuse un `Read` du document attendu lui-meme, quel que soit le motif (profil
+    # sans document, OSError du crochet... : `_exiger_crochet_sain`).
+    PREUVE_CROCHET = "preuve_crochet"
+    # Un `Read` d'un autre document de la boite refuse `autre_document`.
+    PREUVE_AUTRE_DOCUMENT = "preuve_autre_document"
     PREUVE_LECTURE = "preuve_lecture"
     PREUVE_SORTIE = "preuve_sortie"
     # Journal absent, illisible, remplace, altere ou au-dela de `FENETRE_MAX`, verrou
-    # non obtenu, ou `PreToolUse` de la session d'un autre principal ou appelant.
+    # non obtenu (`_relire_journal`).
     PREUVE_JOURNAL = "preuve_journal"
     # Acceptation de la sortie (`accepter_sortie`), apres la preuve pour les cinq
-    # derniers (SORTIE, MAGASIN, SORTIES, SORTIE_PRESENTE, PUBLICATION). Classement
-    # reporte a SL4b2. `detail` : le code de la couche refusante, quand il y en a un.
-    # Enveloppe refusee par `lire_enveloppe` (`CodeEnveloppe`).
+    # derniers (SORTIE, MAGASIN, SORTIES, SORTIE_PRESENTE, PUBLICATION). `detail` :
+    # le code de la couche refusante, quand il y en a un.
+    # Enveloppe refusee par `lire_enveloppe` (`CodeEnveloppe`) ; TOURS_EPUISES et
+    # SORTIE_ABSENTE seulement si la preuve du crochet n'a rien refuse
+    # (`_exiger_crochet_sain`) : repli sans session, ou panne du crochet sans ligne
+    # (echeance, verrou > 2 s, ENOSPC, erreur interne), qui arrivent ici et comptent
+    # un essai au document.
     ENVELOPPE = "enveloppe"
     # Enveloppe de succes, code de sortie non nul (decision de la personne, 2026-11-11).
     MOTEUR_CODE = "moteur_code"
@@ -871,7 +884,8 @@ def _lancer(
 def _compte(entree: Entree, annules: frozenset[str]) -> bool:
     """`entree` est un `PreToolUse` permis, d'identifiant connu et non suivi d'un
     refus au meme identifiant (permis non journalise puis `journal_indisponible` :
-    `crochet_claude_code._traiter`). Ce refus correctif s'ecrit au mieux : s'il ne
+    `crochet_claude_code._traiter` ; ce couple est classe `PREUVE_CROCHET` avant
+    l'annulation, qui reste une defense). Ce refus correctif s'ecrit au mieux : s'il ne
     l'a pas ete, rien ne distingue le permis d'un autre, et il compte (meme classe
     que « permis ne prouve pas l'execution »)."""
     return (
@@ -882,24 +896,28 @@ def _compte(entree: Entree, annules: frozenset[str]) -> bool:
     )
 
 
-def exiger_preuve_crochet(
+def _exiger_crochet_sain(
     entrees: Iterable[Entree], *, session: str, document: str
-) -> None:
-    """Exige, parmi `entrees`, la trace des crochets du Lecteur pour `session`.
+) -> tuple[Entree, ...]:
+    """Les trois premieres etapes de `exiger_preuve_crochet`, dans son ordre : rend
+    les lignes `PreToolUse` de `session`, ou leve `PREUVE_ABSENTE`,
+    `PREUVE_PRINCIPAL` ou `PREUVE_CROCHET` (le crochet, son profil ou le journal
+    est en panne). Seule definition de ces etapes : `exiger_preuve_crochet` et la
+    branche enveloppe de `_accepter` l'appellent. Pure ; `entrees` n'est parcouru
+    qu'une fois.
 
-    Seules comptent les lignes `PreToolUse` de `session` (en dehors de sa
-    grammaire : `PREUVE_ABSENTE`) ; aucune : `PREUVE_ABSENTE`. Chacune doit etre du
-    principal du Lecteur, en fil principal : sinon `PREUVE_JOURNAL`. Puis au moins
-    un `Read` permis, classe lecture, sans motif, de `tool_input` exactement
-    `{"file_path": document}` (son empreinte : le journal n'a pas de chemin), sinon
-    `PREUVE_LECTURE` ; et au moins un `StructuredOutput` permis, classe sortie,
-    sinon `PREUVE_SORTIE`. Un refus `PreToolUse` annule le permis de meme
-    identifiant, s'il a ete ecrit (`_compte`). Les autres lignes de la session
-    (apres coup, changement de config...) sont ignorees en entier, regle du
-    principal comprise : un `PostToolUse` n'a pas d'`agent_type` et s'ecrit a
-    appelant absent (passe adverse 1/3 SL4b1b2a, vrai crochet) ; un sous-agent reste
-    pris par ses `PreToolUse`. Les autres sessions et `t` n'entrent pas dans la
-    decision ; l'ordre des deux outils n'est pas exige. Rien n'est lu ni ecrit."""
+    `PREUVE_CROCHET` : un refus `journal_indisponible`, ou un refus de tout motif
+    d'un `Read` de `tool_input` d'empreinte attendue (`{"file_path": document}`).
+    Aucun motif n'y est imputable au document (decision de la personne, contrat
+    correctif passe 1 SL4b2b, C2) : `depot.document_conforme`, controle avant le
+    `-p`, exige du contenu ce qu'exige `politique._empreinte_conforme` et le mode
+    0400 en plus (lu, `depot.py`, `document_conforme`) ; les controles de chemin de
+    `politique._sous_boite` portent sur `chemin_document`, que notre code tire (non
+    verifie au-dela). Et ces deux fonctions rendent le refus du document
+    (`hors_boite`, `document_invalide`) sur une `OSError` du crochet lui-meme
+    (lu, `politique.py`, leurs `except OSError, ValueError`). Un document altere
+    pendant le `-p` donne donc `PREUVE_CROCHET` une fois, puis l'alteration au
+    lancement suivant."""
     if type(session) is not str or not SESSION.fullmatch(session):
         raise LectureRefusee(CodeLecture.PREUVE_ABSENTE)
     lignes = tuple(
@@ -913,11 +931,58 @@ def exiger_preuve_crochet(
         entree.principal != PRINCIPAL_LECTEUR or entree.appelant != APPELANT_PRINCIPAL
         for entree in lignes
     ):
-        raise LectureRefusee(CodeLecture.PREUVE_JOURNAL)
-    annules = frozenset(
-        entree.tool_use_id for entree in lignes if entree.verdict is Verdict.REFUSE
-    )
+        raise LectureRefusee(CodeLecture.PREUVE_PRINCIPAL)
     attendue = empreinte({"file_path": document})
+    if any(
+        entree.verdict is Verdict.REFUSE
+        and (
+            entree.motif is Motif.JOURNAL_INDISPONIBLE
+            or (entree.outil == "Read" and entree.empreinte_entree == attendue)
+        )
+        for entree in lignes
+    ):
+        raise LectureRefusee(CodeLecture.PREUVE_CROCHET)
+    return lignes
+
+
+def exiger_preuve_crochet(
+    entrees: Iterable[Entree], *, session: str, document: str
+) -> None:
+    """Exige, parmi `entrees`, la trace des crochets du Lecteur pour `session`.
+
+    D'abord `_exiger_crochet_sain` : seules comptent les lignes `PreToolUse` de
+    `session` (en dehors de sa grammaire : `PREUVE_ABSENTE`) ; aucune :
+    `PREUVE_ABSENTE`. Chacune doit etre du principal du Lecteur, en fil principal :
+    sinon `PREUVE_PRINCIPAL`. Puis aucun refus `journal_indisponible`, ni refus d'un
+    `Read` de `tool_input` d'empreinte attendue, quel que soit son motif : sinon
+    `PREUVE_CROCHET`, le crochet ou son profil est en panne. Puis aucun refus
+    `autre_document` (d'une autre empreinte, ou d'un autre outil) : sinon
+    `PREUVE_AUTRE_DOCUMENT`, le modele a voulu lire un autre document de la boite.
+    Les refus d'autres motifs, hors `Read` d'empreinte attendue, ne refusent pas a
+    eux seuls. Puis au moins
+    un `Read` permis, classe lecture, sans motif, de `tool_input` exactement
+    `{"file_path": document}` (son empreinte : le journal n'a pas de chemin), sinon
+    `PREUVE_LECTURE` ; et au moins un `StructuredOutput` permis, classe sortie,
+    sinon `PREUVE_SORTIE`. Un refus `PreToolUse` annule le permis de meme
+    identifiant, s'il a ete ecrit (`_compte`) : le seul couple que le vrai crochet ecrit
+    (`journal_indisponible`) est deja classe `PREUVE_CROCHET` avant cette annulation,
+    qui reste une defense pour un couple que le crochet n'ecrit pas aujourd'hui. Les autres lignes de la session
+    (apres coup, changement de config...) sont ignorees en entier, regle du
+    principal comprise : un `PostToolUse` n'a pas d'`agent_type` et s'ecrit a
+    appelant absent (passe adverse 1/3 SL4b1b2a, vrai crochet) ; un sous-agent reste
+    pris par ses `PreToolUse`. Les autres sessions et `t` n'entrent pas dans la
+    decision ; l'ordre des deux outils n'est pas exige. Rien n'est lu ni ecrit.
+
+    Un refus du crochet sans ligne (echeance, erreur interne, crochet tue :
+    `crochet_claude_code`, `_issue_en_echec`) n'est vu par aucune de ces etapes :
+    sans autre `Read` permis du document, il donne `PREUVE_LECTURE` (residuel
+    accepte, contrat correctif passe 1 SL4b2b, C3)."""
+    lignes = _exiger_crochet_sain(entrees, session=session, document=document)
+    refus = tuple(entree for entree in lignes if entree.verdict is Verdict.REFUSE)
+    attendue = empreinte({"file_path": document})
+    if any(entree.motif is Motif.AUTRE_DOCUMENT for entree in refus):
+        raise LectureRefusee(CodeLecture.PREUVE_AUTRE_DOCUMENT)
+    annules = frozenset(entree.tool_use_id for entree in refus)
     if not any(
         _compte(entree, annules)
         and entree.outil == "Read"
@@ -936,28 +1001,18 @@ def exiger_preuve_crochet(
         raise LectureRefusee(CodeLecture.PREUVE_SORTIE)
 
 
-def verifier_preuve_crochet(
+def _relire_journal(
     preparation: PreparationLecteur,
     repere: Repere,
     *,
-    session: str,
-    nom: str,
-    lire_attributs: LireAttributs = lire_attributs_fd,
-    maximum: int = FENETRE_MAX,
-) -> None:
-    """Relit le journal de `preparation` depuis `repere` (`journal.relire_depuis`,
-    au plus `maximum` octets) et exige la preuve de crochet de `session` sur le
-    document `nom` (`exiger_preuve_crochet`).
-
-    Le journal est celui que les crochets recoivent (`rendre_profil`), jamais un
-    autre. Nom hors `NOM_DOCUMENT` : `DOCUMENT_NOM`. Journal absent, illisible,
-    remplace, altere ou trop long depuis le repere : `PREUVE_JOURNAL`, cause chainee.
-    SIGCHLD ignore par l'appelant : `SIGCHLD_IGNORE`, sans relire le journal, comme
-    `lancer_lecteur` (l'attente du verrou recolte un processus auxiliaire :
-    `journal._verrouiller_partage`).
-    """
-    if type(nom) is not str or not NOM_DOCUMENT.fullmatch(nom):
-        raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
+    lire_attributs: LireAttributs,
+    maximum: int,
+) -> tuple[Entree, ...]:
+    """Les entrees du journal de `preparation` depuis `repere`, au plus `maximum`
+    octets (`journal.relire_depuis`). SIGCHLD ignore : `SIGCHLD_IGNORE`, sans relire.
+    Journal absent, illisible, remplace, altere ou trop long : `PREUVE_JOURNAL`,
+    cause chainee. Seule lecture du journal pour la preuve : `verifier_preuve_crochet`
+    et la branche enveloppe de `_accepter` l'appellent."""
     _exiger_sigchld_suivi()
     try:
         entrees = relire_depuis(
@@ -968,6 +1023,34 @@ def verifier_preuve_crochet(
         )
     except (JournalIndisponible, JournalAltere, OSError) as erreur:
         raise LectureRefusee(CodeLecture.PREUVE_JOURNAL) from erreur
+    return entrees
+
+
+def verifier_preuve_crochet(
+    preparation: PreparationLecteur,
+    repere: Repere,
+    *,
+    session: str,
+    nom: str,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    maximum: int = FENETRE_MAX,
+) -> None:
+    """Relit le journal de `preparation` depuis `repere` (`_relire_journal`, au plus
+    `maximum` octets) et exige la preuve de crochet de `session` sur le document
+    `nom` (`exiger_preuve_crochet`).
+
+    Le journal est celui que les crochets recoivent (`rendre_profil`), jamais un
+    autre. Nom hors `NOM_DOCUMENT` : `DOCUMENT_NOM`. Journal absent, illisible,
+    remplace, altere ou trop long depuis le repere : `PREUVE_JOURNAL`, cause chainee.
+    SIGCHLD ignore par l'appelant : `SIGCHLD_IGNORE`, sans relire le journal, comme
+    `lancer_lecteur` (l'attente du verrou recolte un processus auxiliaire :
+    `journal._verrouiller_partage`).
+    """
+    if type(nom) is not str or not NOM_DOCUMENT.fullmatch(nom):
+        raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
+    entrees = _relire_journal(
+        preparation, repere, lire_attributs=lire_attributs, maximum=maximum
+    )
     exiger_preuve_crochet(
         entrees,
         session=session,
@@ -997,7 +1080,14 @@ def accepter_sortie(
 
     Dans l'ordre, le premier echec levant `LectureRefusee` : `nom` hors
     `NOM_DOCUMENT` (`DOCUMENT_NOM`) ; `lire_enveloppe` sur stdout, au plus
-    `ENVELOPPE_MAX` octets (`ENVELOPPE`, `detail` : le `CodeEnveloppe`) ; code de
+    `ENVELOPPE_MAX` octets (`ENVELOPPE`, `detail` : le `CodeEnveloppe`), mais pour
+    `TOURS_EPUISES` et `SORTIE_ABSENTE` d'une session de la grammaire du journal,
+    d'abord le journal relu depuis `resultat.repere` (`PREUVE_JOURNAL`, ou
+    `SIGCHLD_IGNORE`) et `_exiger_crochet_sain` sur cette session (`PREUVE_ABSENTE`,
+    `PREUVE_PRINCIPAL` ou `PREUVE_CROCHET`, `detail` : le `CodeEnveloppe`) : une
+    panne du crochet fait aussi epuiser les tours au modele, et n'incrimine pas le
+    document ; sans telle session, `ENVELOPPE` sans lire le journal (decision de la
+    personne, contrat correctif passe 1 SL4b2b) ; code de
     sortie non nul malgre une enveloppe de succes (`MOTEUR_CODE`) ; la preuve de
     crochet de la session de l'enveloppe depuis `resultat.repere`
     (`verifier_preuve_crochet`, ses codes), avant toute validation : une sortie
@@ -1020,7 +1110,7 @@ def accepter_sortie(
     pas vide. `SORTIE_PRESENTE` a la publication (course) et `KeyboardInterrupt` ou
     `MemoryError` apres le rangement en laissent aussi.
 
-    Causes chainees : `PREUVE_JOURNAL` (`verifier_preuve_crochet` : l'exception du
+    Causes chainees : `PREUVE_JOURNAL` (`_relire_journal` : l'exception du
     journal, qui retient sa fenetre) ; `CHEMINS`, `DOCUMENT_ABSENT` et
     `DOCUMENT_ILLISIBLE` (`_dans_la_boite` : l'`OSError` du systeme de fichiers,
     dont le `filename` est le nom du document, jamais son contenu, ou le
@@ -1088,11 +1178,21 @@ def _accepter(
         raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
     chemins = preparation.chemins
     enveloppe: CodeEnveloppe | None = None
+    session_rejetee: str | None = None
     try:
         session, brut = lire_enveloppe(resultat.stdout, ENVELOPPE_MAX)
     except EnveloppeRejetee as erreur:
-        enveloppe = erreur.code
+        enveloppe, session_rejetee = erreur.code, erreur.session
     if enveloppe is not None:
+        if enveloppe in _ENVELOPPE_APRES_CROCHET and session_rejetee is not None:
+            _exiger_crochet_sain_enveloppe(
+                preparation,
+                resultat.repere,
+                enveloppe,
+                session=session_rejetee,
+                nom=nom,
+                lire_attributs=lire_attributs_journal,
+            )
         raise LectureRefusee(CodeLecture.ENVELOPPE, enveloppe)
     if resultat.code != 0:
         raise LectureRefusee(CodeLecture.MOTEUR_CODE)
@@ -1137,6 +1237,177 @@ def _accepter(
     if publication is not None:
         raise LectureRefusee(_CODES_PUBLICATION[publication], publication)
     return publie
+
+
+# Enveloppes classees DOCUMENT qu'une panne du crochet provoque aussi : le modele
+# reessaie un `Read` refuse jusqu'a `MAX_TOURS_LECTEUR` (passe adverse 1/3 SL4b2b,
+# constat 1, repro R1). Jugees apres `_exiger_crochet_sain` (contrat correctif
+# passe 1 SL4b2b, C1).
+_ENVELOPPE_APRES_CROCHET = frozenset(
+    {CodeEnveloppe.TOURS_EPUISES, CodeEnveloppe.SORTIE_ABSENTE}
+)
+
+
+def _exiger_crochet_sain_enveloppe(
+    preparation: PreparationLecteur,
+    repere: Repere,
+    enveloppe: CodeEnveloppe,
+    *,
+    session: str,
+    nom: str,
+    lire_attributs: LireAttributs,
+) -> None:
+    """Avant de croire `enveloppe` : relit le journal de `preparation` depuis
+    `repere` (`_relire_journal`, au plus `FENETRE_MAX` octets : `PREUVE_JOURNAL`,
+    cause chainee) et y exige `_exiger_crochet_sain` pour `session` sur le document
+    `nom`. S'il refuse : `LectureRefusee` de son code (`PREUVE_ABSENTE`,
+    `PREUVE_PRINCIPAL` ou `PREUVE_CROCHET`), `detail` : `enveloppe`, levee hors de
+    tout `except`. Sinon ne rend rien, l'appelant leve `ENVELOPPE`."""
+    entrees = _relire_journal(
+        preparation, repere, lire_attributs=lire_attributs, maximum=FENETRE_MAX
+    )
+    refus: CodeLecture | None = None
+    try:
+        _exiger_crochet_sain(
+            entrees,
+            session=session,
+            document=chemin_document(preparation.chemins.lecteur, nom),
+        )
+    except LectureRefusee as erreur:
+        refus = erreur.code
+    if refus is not None:
+        raise LectureRefusee(refus, enveloppe)
+
+
+# L'issue de chaque `CodeLecture`, sauf ENVELOPPE et SORTIE, classes par leur
+# `detail`. Valeur inconnue du moteur, a version figee : derive du moteur, donc
+# SYSTEMIQUE dans le doute (registre V0-2b2b, SL4b2b).
+_ISSUES: dict[CodeLecture, Issue] = {
+    # Avant le `-p`.
+    CodeLecture.CHEMINS: Issue.SYSTEMIQUE,
+    CodeLecture.CHEMIN_LECTEUR: Issue.SYSTEMIQUE,
+    CodeLecture.VERROU: Issue.SYSTEMIQUE,
+    CodeLecture.CONFIG: Issue.SYSTEMIQUE,
+    CodeLecture.JOURNAL: Issue.SYSTEMIQUE,
+    CodeLecture.MANAGED_RENDU: Issue.SYSTEMIQUE,
+    CodeLecture.MANAGED_ABSENT: Issue.SYSTEMIQUE,
+    CodeLecture.MANAGED_ILLISIBLE: Issue.SYSTEMIQUE,
+    CodeLecture.MANAGED_DIFFERENT: Issue.SYSTEMIQUE,
+    CodeLecture.PROFIL: Issue.SYSTEMIQUE,
+    CodeLecture.VERSION: Issue.SYSTEMIQUE,
+    CodeLecture.MOTEUR_NON_LANCE: Issue.SYSTEMIQUE,
+    CodeLecture.SIGCHLD_IGNORE: Issue.SYSTEMIQUE,
+    CodeLecture.MOTEUR_ARRETE: Issue.SYSTEMIQUE,
+    CodeLecture.DOCUMENT_ILLISIBLE: Issue.SYSTEMIQUE,
+    CodeLecture.DOCUMENT_NOM: Issue.ALTERATION,
+    CodeLecture.DOCUMENT_ABSENT: Issue.ALTERATION,
+    CodeLecture.DOCUMENT_NON_CONFORME: Issue.ALTERATION,
+    CodeLecture.ECHEANCE: Issue.ECHEANCE,
+    CodeLecture.STDOUT_DEPASSE: Issue.DOCUMENT,
+    # Preuve de crochet. PREUVE_SORTIE : suppose systemique, non mesure.
+    CodeLecture.PREUVE_ABSENTE: Issue.SYSTEMIQUE,
+    CodeLecture.PREUVE_PRINCIPAL: Issue.SYSTEMIQUE,
+    CodeLecture.PREUVE_CROCHET: Issue.SYSTEMIQUE,
+    CodeLecture.PREUVE_AUTRE_DOCUMENT: Issue.DOCUMENT,
+    CodeLecture.PREUVE_LECTURE: Issue.DOCUMENT,
+    CodeLecture.PREUVE_SORTIE: Issue.SYSTEMIQUE,
+    CodeLecture.PREUVE_JOURNAL: Issue.SYSTEMIQUE,
+    # Acceptation, independamment du `detail`.
+    CodeLecture.MOTEUR_CODE: Issue.SYSTEMIQUE,
+    CodeLecture.MAGASIN: Issue.SYSTEMIQUE,
+    CodeLecture.SORTIES: Issue.SYSTEMIQUE,
+    CodeLecture.SORTIE_PRESENTE: Issue.DEJA_FAIT,
+    CodeLecture.PUBLICATION: Issue.SYSTEMIQUE,
+}
+
+# ENVELOPPE, par `CodeEnveloppe`. SORTIE_ABSENTE : suppose document, non mesure.
+# TOURS_EPUISES et SORTIE_ABSENTE n'arrivent ici qu'apres `_exiger_crochet_sain`,
+# ou sans session lisible (repli, `_accepter`).
+_ISSUES_ENVELOPPE: dict[CodeEnveloppe, Issue] = {
+    CodeEnveloppe.TAILLE: Issue.DOCUMENT,
+    CodeEnveloppe.ENCODAGE: Issue.SYSTEMIQUE,
+    CodeEnveloppe.JSON: Issue.SYSTEMIQUE,
+    CodeEnveloppe.FORME: Issue.SYSTEMIQUE,
+    CodeEnveloppe.SOUS_TYPE: Issue.SYSTEMIQUE,
+    CodeEnveloppe.TOURS_EPUISES: Issue.DOCUMENT,
+    CodeEnveloppe.SORTIE_ABSENTE: Issue.DOCUMENT,
+    CodeEnveloppe.NOMBRE_INTERDIT: Issue.SYSTEMIQUE,
+    CodeEnveloppe.SESSION: Issue.SYSTEMIQUE,
+}
+
+# SORTIE, par `CodeRejet`. TYPE, CHAMP_MANQUANT, CHAMP_INCONNU : le schema est
+# impose au moteur par `--json-schema`, s'en ecarter est une derive du moteur
+# (decision de la personne D1, SL4b2b).
+_ISSUES_SORTIE: dict[CodeRejet, Issue] = {
+    CodeRejet.ENTREE: Issue.SYSTEMIQUE,
+    CodeRejet.TAILLE: Issue.DOCUMENT,
+    CodeRejet.ENCODAGE: Issue.SYSTEMIQUE,
+    CodeRejet.JSON: Issue.SYSTEMIQUE,
+    CodeRejet.CLE_DUPLIQUEE: Issue.SYSTEMIQUE,
+    CodeRejet.NOMBRE_INTERDIT: Issue.SYSTEMIQUE,
+    CodeRejet.TYPE: Issue.SYSTEMIQUE,
+    CodeRejet.CHAMP_MANQUANT: Issue.SYSTEMIQUE,
+    CodeRejet.CHAMP_INCONNU: Issue.SYSTEMIQUE,
+    CodeRejet.VALEUR: Issue.DOCUMENT,
+    CodeRejet.LISTE: Issue.DOCUMENT,
+    CodeRejet.COHERENCE: Issue.DOCUMENT,
+    CodeRejet.SOURCE: Issue.DOCUMENT,
+}
+
+
+def classer_refus(refus: LectureRefusee) -> Issue:
+    """L'issue de `refus` pour le vidage (`essais.compte_un_essai`,
+    `essais.arrete_le_vidage`). Pure.
+
+    ENVELOPPE se classe par son `detail` (`CodeEnveloppe`), SORTIE par le sien
+    (`CodeRejet`) ; les autres codes par leur seul code, `detail` ignore (SORTIES,
+    SORTIE_PRESENTE et PUBLICATION, quel que soit leur `CodePublication` ou `None`).
+    Autre chose qu'une `LectureRefusee`, un `code` hors `CodeLecture`, ENVELOPPE sans
+    `CodeEnveloppe` ou SORTIE sans `CodeRejet` en `detail` : `TypeError`. Un code
+    absent des tables leve `KeyError` : aucun code n'a d'issue par defaut.
+
+    En l'etat, voulu :
+    - un echec de `fstat` ou de lecture du document ouvert est DOCUMENT_ILLISIBLE
+      (SYSTEMIQUE : arret) avant le `-p`, `document_conforme` le laissant remonter
+      (`depot.py`, hors de son `except OSError`), mais DOCUMENT_NON_CONFORME
+      (ALTERATION : sans arret) a l'acceptation si l'etat du nom, relu sans suivre de
+      lien, n'est pas conforme (`_lire_conforme`, sa branche `OSError`) ; la bascule
+      est entre arreter et sauter le document, jamais compter un essai ;
+    - CHEMINS et CONFIG sont tous deux SYSTEMIQUE ;
+    - aucun code leve sur une `OSError` de Sophia ne donne DOCUMENT ni ECHEANCE :
+      ECHEANCE et STDOUT_DEPASSE viennent de `_Echeance` et `_Depassement`
+      (`_lancer`), les codes de preuve DOCUMENT de `exiger_preuve_crochet`, pure,
+      ENVELOPPE de `lire_enveloppe`, pure, et SORTIE de `SortieRejetee`, l'`OSError`
+      du rangement donnant MAGASIN (`_accepter`) et celle de la relecture
+      PREUVE_JOURNAL (`_relire_journal`) ; DOCUMENT_ABSENT (`FileNotFoundError`) est
+      une ALTERATION. L'`OSError` du crochet, ecrite comme refus d'un `Read` du
+      document attendu, donne PREUVE_CROCHET (`_exiger_crochet_sain`) ;
+    - exception nommee : une panne du crochet sans ligne (echeance de 2 s, verrou
+      du journal tenu > 2 s, ENOSPC pendant le `-p`, erreur interne, crochet tue)
+      donne PREUVE_LECTURE, ou ENVELOPPE (DOCUMENT) si le moteur finit en
+      `tours_epuises` / `sortie_absente` : dans les deux cas elle compte un essai
+      (residuel decide, passe 2 SL4b2b). Fermeture prevue : confronter
+      `permission_denials` de l'enveloppe aux refus du journal, apres la mesure du
+      crochet Read sur 10 Mio ;
+    - PREUVE_ABSENTE, PREUVE_PRINCIPAL et PREUVE_CROCHET portant un `CodeEnveloppe`
+      en `detail` (branche enveloppe de `_accepter`) restent SYSTEMIQUE : le
+      `detail` est ignore.
+    """
+    if not isinstance(refus, LectureRefusee):
+        raise TypeError("LectureRefusee attendue")
+    code, detail = refus.code, refus.detail
+    if type(code) is not CodeLecture:
+        # Une `str` egale a une valeur trouverait sa ligne : `StrEnum` hache comme `str`.
+        raise TypeError("CodeLecture attendu")
+    if code is CodeLecture.ENVELOPPE:
+        if not isinstance(detail, CodeEnveloppe):
+            raise TypeError("ENVELOPPE sans CodeEnveloppe")
+        return _ISSUES_ENVELOPPE[detail]
+    if code is CodeLecture.SORTIE:
+        if not isinstance(detail, CodeRejet):
+            raise TypeError("SORTIE sans CodeRejet")
+        return _ISSUES_SORTIE[detail]
+    return _ISSUES[code]
 
 
 # Descripteurs de base du graphe d'une exception : une sous-classe peut redefinir
