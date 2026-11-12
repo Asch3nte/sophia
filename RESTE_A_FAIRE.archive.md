@@ -197,3 +197,26 @@
 ### V0-2 / SL4b1b2b — archive le 2026-11-12
 
 - ~~**SL4b1b2b1 Publication neutre** — `magasin.publier_sortie`, `sortie_presente`, `PublicationRefusee`, `CodePublication` (SORTIES, PRESENTE, ECRITURE) ; portes vertes, 2 passes adverses consommees. Fichiers : `src/sophia/magasin.py`, `tests/test_magasin.py` (bancs `test_pub_`).~~ ✅ **fait** (2026-11-12) — commite 9cd86dd, PR #15 fusionnee (merge 3bbfb79 sur main).
+
+### V0-2b2b / SL4b1b2b2 — archive le 2026-11-12
+
+- ~~SL4b1b2b2 Enchainement accepter_sortie dans lecteur_claude_code.py (entree telle qu elle etait, citee ci-dessous)~~ ✅ **fait** (2026-11-12) — PR #16 fusionnee, merge 61fab9b (commit 16e1dd6)
+
+  >           - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — fait sur la branche
+  >             `v0-2b2b-sl4b1b2b2`, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE** (archiver a la fusion).
+  >             Livre : `accepter_sortie` / `_accepter` (nom/type -> `lire_enveloppe` -> rc non nul = refus
+  >             `MOTEUR_CODE` -> `verifier_preuve_crochet` -> `sortie_presente` -> `_relire_document`/
+  >             `_lire_conforme` par fd de la boite (`_dans_la_boite`) -> `ranger_sortie` -> `publier_sortie`),
+  >             refus classes ENVELOPPE/MOTEUR_CODE/SORTIE/MAGASIN/SORTIES/SORTIE_PRESENTE/PUBLICATION ;
+  >             hygiene des traces par `_vider_cadres` / `_cadre_de_sophia` (cadres du paquet `sophia`
+  >             vides, verdict memorise par appel). Tests `-k sl4b1b2b2` 213 verts, lint et format verts
+  >             (dernier delta du testeur P3). Budget adverse 3/3 consomme ; decision de la personne du
+  >             2026-11-12 : corriger et clore SANS 4e passe adverse (porte sautee, annoncee). Le
+  >             docstring du module et `docs/EXPLOITATION.md` §2.6 sont modifies (commites dans 16e1dd6).
+  >             **L'appelant d'`accepter_sortie` reste a ecrire (SL4b2).** Puis claude-security sur SL4b1b
+  >             (NON lance dans ce lot : toujours a faire).
+
+- ~~claude-security sur l ensemble SL4b1b (en-tete, SL4b1b2a, SL4b1b2b2, liste du lot, section Autres)~~ ✅ **fait** (2026-11-12) — plage 8c9b5cc..3d067a5 (19 commits, 16 fichiers, 10 935 lignes), effort high, 4 chercheurs sur 4, 0 finding, statut verified ; rapport CLAUDE-SECURITY-20261112-134108/ (ignore par git) ; prisme memoire/unsafe ecarte (code Python). Textes retires :
+  >           - claude-security : toujours prevu a la fin de SL4b1b2b2, sur l'ensemble SL4b1b ;
+  >         - **claude-security sur l'ensemble SL4b1b**, a la fin de ce lot ;
+  > - **claude-security sur l'ensemble SL4b1b** : toujours A FAIRE (non lance dans SL4b1b2b2).
