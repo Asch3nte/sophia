@@ -27,6 +27,7 @@ Echeances : `delai_s` reduit a 1 s par parametre ; aucune attente de 60 s.
 
 import ast
 import contextlib
+import copy
 import dataclasses
 import enum
 import errno
@@ -42,15 +43,18 @@ import threading
 import time
 import traceback
 import types
+from collections.abc import Mapping
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from sophia import depot as depot_module
 from sophia import journal as journal_module
-from sophia import lanceur, rendu_claude_code
+from sophia import lanceur, rendu_claude_code, sortie_claude_code
 from sophia import lecteur_claude_code as lc
+from sophia import magasin as mg
 from sophia.agents import DefinitionInvalide
 from sophia.lanceur import (
     FS_APPEND_FL,
@@ -62,13 +66,19 @@ from sophia.lanceur import (
     ecrire_profil_lecteur,
     prendre_verrou,
 )
+from sophia.magasin import CodePublication
 from sophia.politique import ClasseAction, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_managed,
     rendre_settings_utilisateur,
 )
-from sophia.sortie_claude_code import ENVELOPPE_MAX, schema_json_lecteur
+from sophia.sortie_claude_code import (
+    ENVELOPPE_MAX,
+    CodeEnveloppe,
+    schema_json_lecteur,
+)
+from sophia.sortie_lecteur import CodeRejet
 
 Code = lc.CodeLecture
 VERSION_OK = ".".join(map(str, lanceur.VERSION_MOTEUR_ATTENDUE)) + " (Claude Code)"
@@ -3168,3 +3178,1799 @@ def test_sl4b1b2a_v6_sigchld_ignore_est_refuse_sans_relire(monde, monkeypatch, j
     # SIGCHLD restaure : la meme preuve passe (le refus tenait au seul SIGCHLD).
     if journal == "preuve-presente":
         assert _verifier(monde, prep, repere, nom) is None
+
+
+# ---------------------------------------------------------------------------------
+# SL4b1b2b2 : accepter_sortie (registre sophia-sl4b1b2, « Expert-domaine SL4b1b2b »,
+# « Decisions de la personne » du 2026-11-11, « Contrat b2 »). Ordre attendu : nom,
+# enveloppe, code de sortie, preuve, sortie deja publiee, relecture du document,
+# ranger_sortie, publier_sortie. Le temoin est dans le texte de la sortie, donc dans
+# stdout, dans la sortie brute et dans les octets du document.
+# ---------------------------------------------------------------------------------
+
+TEMOIN_B2 = "TEMOINb2-Kq83vz"
+TEMOIN_B2_O = TEMOIN_B2.encode()
+T_TEXTE_B2 = f"Facture {TEMOIN_B2} du fournisseur"
+T_LIBELLE_B2 = "LOYER QX7742"
+IBAN_B2 = "NL91ABNA0417164300"
+DOC_B2 = f"Releve du banc b2\n{T_TEXTE_B2}\n{T_LIBELLE_B2} {IBAN_B2}\n".encode()
+TAILLE_MAX_DOCUMENT_B2 = 10 * 2**20  # contrat (<= TAILLE_MAX_DOCUMENT), recopie
+
+
+def _sortie_b2(**modif):
+    sortie = {
+        "type_document": "ligne_bancaire",
+        "langue": "fr",
+        "categorie": None,
+        "emetteur_id": None,
+        "date_document": None,
+        "texte": T_TEXTE_B2,
+        "anomalies": [],
+        "ligne_bancaire": {
+            "date_operation": "2024-02-29",
+            "date_valeur": None,
+            "montant_centimes": -1250,
+            "devise": "EUR",
+            "iban_contrepartie": IBAN_B2,
+            "communication_structuree": None,
+            "libelle": T_LIBELLE_B2,
+        },
+        "invitation_agenda": None,
+    }
+    sortie.update(modif)
+    return sortie
+
+
+def _enveloppe_b2(sortie=None, *, session=SESSION_P, **champs) -> bytes:
+    enveloppe = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "session_id": session,
+        "result": f"resume {TEMOIN_B2}",
+        "structured_output": _sortie_b2() if sortie is None else sortie,
+    }
+    enveloppe.update(champs)
+    return json.dumps(enveloppe).encode()
+
+
+def _b2(monde, *, contenu=DOC_B2, preuve=True, magasin=True, sorties=True):
+    """Magasin et sorties prives (que preparer ne cree pas), document depose,
+    preparation, repere, puis les lignes de preuve de SESSION_P sur le document."""
+    if magasin:
+        monde.magasin.mkdir(mode=0o700)
+    if sorties:
+        monde.sorties.mkdir(mode=0o700)
+    nom = monde.deposer(contenu)
+    prep = monde.preparer()
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    if preuve:
+        _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    return nom, prep, repere
+
+
+def _resultat_b2(repere, stdout=None, code=0):
+    return lc.ResultatMoteur(
+        stdout=_enveloppe_b2() if stdout is None else stdout,
+        code=code,
+        stderr=b"",
+        stderr_tronque=False,
+        repere=repere,
+    )
+
+
+def _accepter_b2(prep, nom, resultat, **kw):
+    kw.setdefault("lire_attributs_journal", _ajout_seul)
+    return lc.accepter_sortie(prep, nom, resultat, **kw)
+
+
+def _refus_b2(prep, nom, resultat, code, detail=None, **kw):
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _accepter_b2(prep, nom, resultat, **kw)
+    assert refus.value.code is code
+    assert refus.value.detail is detail
+    assert refus.value.args == (code,)
+    assert str(refus.value) == str(code)
+    return refus.value
+
+
+def _liste(repertoire: Path):
+    return sorted(os.listdir(repertoire)) if repertoire.exists() else None
+
+
+def _etat_b2(monde):
+    """Ce qu'un refus ne doit pas toucher : magasin, sorties, journal."""
+    return (
+        _liste(monde.magasin),
+        _liste(monde.sorties),
+        _fichier_journal(monde).read_bytes(),
+    )
+
+
+def _publie_attendu(nom: str) -> str:
+    return nom[:64] + ".json"
+
+
+def _references_b2(sortie):
+    trouvees = []
+    for cle, valeur in sortie.items():
+        if isinstance(valeur, dict):
+            trouvees += _references_b2(valeur)
+        elif cle.startswith("ref_") and valeur is not None:
+            trouvees.append(valeur)
+    return trouvees
+
+
+def _exiger_publiee(monde, nom, publie):
+    """La sortie publiee : `<sha256>.json`, seule dans sorties, reguliere, 0400, un
+    lien, JSON canonique, sans aucun texte, chaque reference rangee au magasin."""
+    assert publie == _publie_attendu(nom)
+    assert os.listdir(monde.sorties) == [publie]
+    fichier = monde.sorties / publie
+    etat = os.lstat(fichier)
+    assert stat.S_ISREG(etat.st_mode)
+    assert stat.S_IMODE(etat.st_mode) == 0o400
+    assert etat.st_nlink == 1
+    octets = fichier.read_bytes()
+    objet = json.loads(octets)
+    canonique = json.dumps(
+        objet, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode()
+    assert octets == canonique
+    assert TEMOIN_B2_O not in octets
+    assert T_LIBELLE_B2.encode() not in octets and IBAN_B2.encode() not in octets
+    assert "texte" not in objet
+    assert mg.lire(monde.magasin, objet["ref_texte"]) == T_TEXTE_B2
+    bloc = objet["ligne_bancaire"]
+    assert mg.lire(monde.magasin, bloc["ref_libelle"]) == T_LIBELLE_B2
+    assert mg.lire(monde.magasin, bloc["ref_iban_contrepartie"]) == IBAN_B2
+    assert bloc["montant_centimes"] == -1250
+    assert set(os.listdir(monde.magasin)) == set(_references_b2(objet))
+    return objet
+
+
+# -- forme -------------------------------------------------------------------------
+
+
+def test_sl4b1b2b2_codes_et_signature_du_contrat():
+    attendus = {
+        "ENVELOPPE": "enveloppe",
+        "MOTEUR_CODE": "moteur_code",
+        "SORTIE": "sortie",
+        "MAGASIN": "magasin",
+        "SORTIES": "sorties",
+        "SORTIE_PRESENTE": "sortie_presente",
+        "PUBLICATION": "publication",
+    }
+    for membre, valeur in attendus.items():
+        assert Code[membre].value == valeur
+    parametres = inspect.signature(lc.accepter_sortie).parameters
+    assert list(parametres)[:3] == ["preparation", "nom", "resultat"]
+    assert parametres["comptes"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert (
+        parametres["lire_attributs_journal"].default is journal_module.lire_attributs_fd
+    )
+    # D9 : aucun emetteur ne se passe a l'acceptation.
+    assert "emetteurs" not in parametres
+    assert not issubclass(lc.LectureRefusee, ValueError)
+
+
+# -- succes de bout en bout --------------------------------------------------------
+
+
+def test_sl4b1b2b2_succes_range_publie_et_rend_le_nom(monde):
+    nom, prep, repere = _b2(monde)
+    journal = _fichier_journal(monde).read_bytes()
+    document = (monde.boite / nom).read_bytes()
+    publie = _accepter_b2(prep, nom, _resultat_b2(repere))
+    objet = _exiger_publiee(monde, nom, publie)
+    assert objet["type_document"] == "ligne_bancaire"
+    assert objet["ligne_bancaire"]["compte_contrepartie_id"] is None
+    # Rien de nouveau au journal, document laisse tel quel, verrou toujours tenu.
+    assert _fichier_journal(monde).read_bytes() == journal
+    assert (monde.boite / nom).read_bytes() == document
+    assert stat.S_IMODE(os.lstat(monde.boite / nom).st_mode) == 0o400
+    assert verrou_tenu(monde)
+
+
+def test_sl4b1b2b2_succes_apres_un_vrai_lancement_du_lecteur(monde):
+    """lancer_lecteur puis accepter_sortie : les crochets ecrivent la preuve pendant
+    le -p (faux moteur, motif du banc sl4b1b2a), stdout est l'enveloppe."""
+    monde.magasin.mkdir(mode=0o700)
+    monde.sorties.mkdir(mode=0o700)
+    nom = monde.deposer(DOC_B2)
+    prep = monde.preparer()
+    fichier = _fichier_journal(monde)
+    avant = os.stat(fichier)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    octets = fichier.read_bytes()[avant.st_size :]
+    os.truncate(fichier, avant.st_size)
+    (monde.racine / "ajout.bin").write_bytes(octets)
+    monde.regler(
+        stdout=_enveloppe_b2(),
+        ajouter={"octets": str(monde.racine / "ajout.bin"), "journal": str(fichier)},
+    )
+    resultat = monde.lancer(prep, nom)
+    assert resultat.code == 0
+    publie = _accepter_b2(prep, nom, resultat)
+    _exiger_publiee(monde, nom, publie)
+
+
+def test_sl4b1b2b2_les_comptes_sont_transmis_au_rebatissage(monde):
+    nom, prep, repere = _b2(monde)
+    publie = _accepter_b2(
+        prep, nom, _resultat_b2(repere), comptes={IBAN_B2: "compte_proprio"}
+    )
+    objet = json.loads((monde.sorties / publie).read_bytes())
+    assert objet["ligne_bancaire"]["compte_contrepartie_id"] == "compte_proprio"
+
+
+def test_sl4b1b2b2_un_emetteur_annonce_est_refuse_aucun_emetteur_connu(monde):
+    """D9 : le referentiel des emetteurs est vide a l'acceptation."""
+    nom, prep, repere = _b2(monde)
+    stdout = _enveloppe_b2(_sortie_b2(emetteur_id="banque_1"))
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _accepter_b2(prep, nom, _resultat_b2(repere, stdout))
+    assert refus.value.code is Code.SORTIE
+    assert isinstance(refus.value.detail, CodeRejet)
+    assert os.listdir(monde.magasin) == [] and os.listdir(monde.sorties) == []
+
+
+def test_sl4b1b2b2_une_seconde_acceptation_est_sortie_presente_sans_rien_ecrire(monde):
+    nom, prep, repere = _b2(monde)
+    resultat = _resultat_b2(repere)
+    publie = _accepter_b2(prep, nom, resultat)
+    contenu = (monde.sorties / publie).read_bytes()
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, resultat, Code.SORTIE_PRESENTE)
+    assert _etat_b2(monde) == etat
+    assert (monde.sorties / publie).read_bytes() == contenu
+
+
+# -- ordre -------------------------------------------------------------------------
+
+
+def _lecture_tracee():
+    lus = []
+
+    def lire(descripteur):
+        lus.append(descripteur)
+        return FS_APPEND_FL
+
+    return lus, lire
+
+
+def test_sl4b1b2b2_le_nom_passe_avant_l_enveloppe_et_le_journal(monde):
+    _, prep, repere = _b2(monde)
+    lus, lire = _lecture_tracee()
+    for nom in ("", HEX + ".exe", "../" + HEX + ".txt", None, 7):
+        _refus_b2(
+            prep,
+            nom,
+            _resultat_b2(repere, b"{", code=1),
+            Code.DOCUMENT_NOM,
+            lire_attributs_journal=lire,
+        )
+    assert lus == []
+
+
+@pytest.mark.parametrize("rc", [1, 2, 255, -9])
+@pytest.mark.parametrize(
+    ("stdout", "detail"),
+    [
+        (b"", CodeEnveloppe.JSON),
+        (b"{", CodeEnveloppe.JSON),
+        (b"\xff\xfe", CodeEnveloppe.ENCODAGE),
+        (
+            json.dumps({"subtype": "error_max_turns", "is_error": True}).encode(),
+            CodeEnveloppe.SOUS_TYPE,
+        ),
+    ],
+)
+def test_sl4b1b2b2_rc_non_nul_et_enveloppe_invalide_est_enveloppe(
+    monde, rc, stdout, detail
+):
+    nom, prep, repere = _b2(monde, preuve=False)
+    lus, lire = _lecture_tracee()
+    _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere, stdout, code=rc),
+        Code.ENVELOPPE,
+        detail,
+        lire_attributs_journal=lire,
+    )
+    assert lus == []
+
+
+@pytest.mark.parametrize("rc", [1, 2, 255, -9])
+@pytest.mark.parametrize("journal", ["sans-preuve", "inutilisable"])
+def test_sl4b1b2b2_rc_non_nul_et_enveloppe_valide_est_moteur_code_avant_la_preuve(
+    monde, rc, journal
+):
+    nom, prep, repere = _b2(monde, preuve=False)
+    lus, lire = _lecture_tracee()
+    if journal == "inutilisable":
+        _fichier_journal(monde).chmod(0o644)
+    etat = _etat_b2(monde)
+    _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere, code=rc),
+        Code.MOTEUR_CODE,
+        lire_attributs_journal=lire,
+    )
+    assert lus == []  # le journal n'a pas ete relu
+    assert _etat_b2(monde) == etat
+
+
+def test_sl4b1b2b2_rc_non_nul_avec_preuve_vraie_reste_moteur_code(monde):
+    nom, prep, repere = _b2(monde)
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere, code=1), Code.MOTEUR_CODE)
+    assert _etat_b2(monde) == etat
+
+
+def _alterer_document(monde, nom):
+    fichier = monde.boite / nom
+    fichier.chmod(0o600)
+    fichier.write_bytes(DOC_B2 + b"altere\n")
+    fichier.chmod(0o400)
+
+
+@pytest.mark.parametrize(
+    "autre",
+    [
+        "sortie-invalide",
+        "sortie-presente",
+        "sorties-absentes",
+        "document-altere",
+        "magasin-absent",
+    ],
+)
+@pytest.mark.parametrize("preuve", ["absente", "autre-document", "autre-session"])
+def test_sl4b1b2b2_une_preuve_fausse_passe_avant_toute_validation(monde, preuve, autre):
+    nom, prep, repere = _b2(
+        monde,
+        preuve=preuve != "absente",
+        sorties=autre != "sorties-absentes",
+        magasin=autre != "magasin-absent",
+    )
+    if preuve == "autre-document":
+        # Les lignes ecrites portent le document `nom` ; on accepte un autre nom.
+        nom_accepte = monde.deposer(DOC_B2 + b"autre\n")
+    else:
+        nom_accepte = nom
+    session = "abc-1" if preuve == "autre-session" else SESSION_P
+    stdout = _enveloppe_b2(session=session)
+    if autre == "sortie-invalide":
+        stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2), session=session)
+    elif autre == "sortie-presente":
+        (monde.sorties / _publie_attendu(nom_accepte)).write_bytes(b"{}")
+    elif autre == "document-altere":
+        _alterer_document(monde, nom_accepte)
+    etat = _etat_b2(monde)
+    attendu = Code.PREUVE_LECTURE if preuve == "autre-document" else Code.PREUVE_ABSENTE
+    _refus_b2(prep, nom_accepte, _resultat_b2(repere, stdout), attendu)
+    assert _etat_b2(monde) == etat
+
+
+@pytest.mark.parametrize(
+    "autre", ["sortie-invalide", "document-altere", "document-absent", "magasin-absent"]
+)
+def test_sl4b1b2b2_sortie_deja_presente_passe_avant_document_et_validation(
+    monde, autre
+):
+    nom, prep, repere = _b2(monde, magasin=autre != "magasin-absent")
+    stdout = None
+    if autre == "sortie-invalide":
+        stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2))
+    elif autre == "document-altere":
+        _alterer_document(monde, nom)
+    elif autre == "document-absent":
+        (monde.boite / nom).unlink()
+    deja = monde.sorties / _publie_attendu(nom)
+    deja.write_bytes(b'{"deja":1}')
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere, stdout), Code.SORTIE_PRESENTE)
+    assert _etat_b2(monde) == etat
+    assert deja.read_bytes() == b'{"deja":1}'
+
+
+@pytest.mark.parametrize("sorties", ["absentes", "groupe", "lien"])
+@pytest.mark.parametrize("autre", ["document-absent", "sortie-invalide"])
+def test_sl4b1b2b2_sorties_inutilisables_passent_avant_le_document(
+    monde, sorties, autre
+):
+    nom, prep, repere = _b2(monde, sorties=sorties == "groupe")
+    if sorties == "groupe":
+        monde.sorties.chmod(0o750)
+    elif sorties == "lien":
+        cible = monde.srv / "vraies-sorties"
+        cible.mkdir(mode=0o700)
+        monde.sorties.symlink_to(cible)
+    stdout = None
+    if autre == "document-absent":
+        (monde.boite / nom).unlink()
+    else:
+        stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2))
+    etat = _etat_b2(monde)
+    _refus_b2(
+        prep, nom, _resultat_b2(repere, stdout), Code.SORTIES, CodePublication.SORTIES
+    )
+    assert _etat_b2(monde) == etat
+    assert not (monde.srv / "vraies-sorties").exists() or not os.listdir(
+        monde.srv / "vraies-sorties"
+    )
+
+
+def test_sl4b1b2b2_document_altere_passe_avant_la_validation(monde):
+    nom, prep, repere = _b2(monde)
+    _alterer_document(monde, nom)
+    stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2))
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere, stdout), Code.DOCUMENT_NON_CONFORME)
+    assert _etat_b2(monde) == etat
+
+
+@pytest.mark.parametrize("panne", ["magasin-absent", "sorties-0500"])
+def test_sl4b1b2b2_la_validation_passe_avant_le_rangement_et_la_publication(
+    monde, panne
+):
+    nom, prep, repere = _b2(monde, magasin=panne != "magasin-absent")
+    if panne == "sorties-0500":
+        monde.chmod_temporaire(monde.sorties, 0o500)
+    stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2))
+    etat = _etat_b2(monde)
+    _refus_b2(
+        prep, nom, _resultat_b2(repere, stdout), Code.SORTIE, CodeRejet.CHAMP_INCONNU
+    )
+    assert _etat_b2(monde) == etat
+
+
+# -- codes et detail ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stdout", "detail"),
+    [
+        (b" " * (ENVELOPPE_MAX + 1), CodeEnveloppe.TAILLE),
+        (b"\xff", CodeEnveloppe.ENCODAGE),
+        (b'{"a":', CodeEnveloppe.JSON),
+        (b"[]", CodeEnveloppe.FORME),
+        (_enveloppe_b2(subtype="error_during_execution"), CodeEnveloppe.SOUS_TYPE),
+        (_enveloppe_b2(is_error=True), CodeEnveloppe.SOUS_TYPE),
+        (_enveloppe_b2(structured_output=None), CodeEnveloppe.SORTIE_ABSENTE),
+        (
+            _enveloppe_b2(_sortie_b2(montant_flottant=1.5)),
+            CodeEnveloppe.NOMBRE_INTERDIT,
+        ),
+        (_enveloppe_b2(session="SESSION-MAJ"), CodeEnveloppe.SESSION),
+    ],
+)
+def test_sl4b1b2b2_enveloppe_porte_son_code_d_enveloppe(monde, stdout, detail):
+    nom, prep, repere = _b2(monde)
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere, stdout), Code.ENVELOPPE, detail)
+    assert _etat_b2(monde) == etat
+
+
+@pytest.mark.parametrize(
+    ("sortie", "detail"),
+    [
+        (_sortie_b2(champ_du_banc="x"), CodeRejet.CHAMP_INCONNU),
+        (
+            {k: v for k, v in _sortie_b2().items() if k != "langue"},
+            CodeRejet.CHAMP_MANQUANT,
+        ),
+        (_sortie_b2(langue=5), CodeRejet.TYPE),
+        (_sortie_b2(texte=f"{TEMOIN_B2} absent du document"), CodeRejet.SOURCE),
+    ],
+)
+def test_sl4b1b2b2_sortie_porte_son_code_de_rejet_sans_rien_ranger(
+    monde, sortie, detail
+):
+    nom, prep, repere = _b2(monde)
+    etat = _etat_b2(monde)
+    _refus_b2(
+        prep, nom, _resultat_b2(repere, _enveloppe_b2(sortie)), Code.SORTIE, detail
+    )
+    assert _etat_b2(monde) == etat
+
+
+@pytest.mark.parametrize("magasin", ["absent", "groupe", "fichier"])
+def test_sl4b1b2b2_magasin_inutilisable_est_magasin_sans_rien_publier(monde, magasin):
+    nom, prep, repere = _b2(monde, magasin=False)
+    if magasin == "groupe":
+        monde.magasin.mkdir(mode=0o700)
+        monde.magasin.chmod(0o770)
+    elif magasin == "fichier":
+        monde.magasin.write_bytes(b"")
+    _refus_b2(prep, nom, _resultat_b2(repere), Code.MAGASIN)
+    assert os.listdir(monde.sorties) == []
+
+
+def test_sl4b1b2b2_sorties_non_inscriptibles_est_publication_ecriture(monde):
+    nom, prep, repere = _b2(monde)
+    monde.chmod_temporaire(monde.sorties, 0o500)
+    _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere),
+        Code.PUBLICATION,
+        CodePublication.ECRITURE,
+    )
+    assert os.listdir(monde.sorties) == []
+
+
+@pytest.mark.parametrize(
+    ("course", "code", "detail"),
+    [
+        ("presente", Code.SORTIE_PRESENTE, CodePublication.PRESENTE),
+        ("sorties-ouvertes", Code.SORTIES, CodePublication.SORTIES),
+    ],
+)
+def test_sl4b1b2b2_refus_de_la_publication_apres_le_rangement(
+    monde, monkeypatch, course, code, detail
+):
+    """Ce qui change entre le pre-controle et la publication : le refus de
+    publier_sortie, avec son CodePublication ; rien d'ecrase."""
+    nom, prep, repere = _b2(monde)
+    reel = lc.ranger_sortie
+    concurrente = monde.sorties / _publie_attendu(nom)
+
+    def ranger_puis_course(*a, **kw):
+        sortie = reel(*a, **kw)
+        if course == "presente":
+            concurrente.write_bytes(b'{"autre":1}')
+        else:
+            monde.chmod_temporaire(monde.sorties, 0o750)
+        return sortie
+
+    monkeypatch.setattr(lc, "ranger_sortie", ranger_puis_course)
+    _refus_b2(prep, nom, _resultat_b2(repere), code, detail)
+    if course == "presente":
+        assert concurrente.read_bytes() == b'{"autre":1}'
+        assert os.listdir(monde.sorties) == [concurrente.name]
+    else:
+        assert os.listdir(monde.sorties) == []
+
+
+@pytest.mark.parametrize(
+    "preuve",
+    [
+        "absente",
+        "lecture",
+        "sortie",
+        "journal-sans-ajout-seul",
+        "journal-autre-principal",
+    ],
+)
+def test_sl4b1b2b2_les_codes_de_preuve_remontent_sans_detail(monde, preuve):
+    nom, prep, repere = _b2(monde, preuve=False)
+    kw = {}
+    if preuve == "lecture":
+        _ecrire_journal(monde, _lignes_de_preuve(monde, nom)[1:])
+        code = Code.PREUVE_LECTURE
+    elif preuve == "sortie":
+        _ecrire_journal(monde, _lignes_de_preuve(monde, nom)[:1])
+        code = Code.PREUVE_SORTIE
+    elif preuve == "journal-sans-ajout-seul":
+        _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+        kw["lire_attributs_journal"] = lambda descripteur: 0
+        code = Code.PREUVE_JOURNAL
+    elif preuve == "journal-autre-principal":
+        _ecrire_journal(monde, _lignes_de_preuve(monde, nom, principal="sophia"))
+        code = Code.PREUVE_JOURNAL
+    else:
+        code = Code.PREUVE_ABSENTE
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere), code, **kw)
+    assert _etat_b2(monde) == etat
+
+
+def test_sl4b1b2b2_sigchld_ignore_est_refuse_avant_la_relecture(monde):
+    nom, prep, repere = _b2(monde)
+    lus, lire = _lecture_tracee()
+    with sigchld(signal.SIG_IGN):
+        _refus_b2(
+            prep,
+            nom,
+            _resultat_b2(repere),
+            Code.SIGCHLD_IGNORE,
+            lire_attributs_journal=lire,
+        )
+    assert lus == []
+
+
+def _taille_excessive(monde, nom):
+    fichier = monde.boite / nom
+    fichier.chmod(0o600)
+    with open(fichier, "r+b") as f:
+        f.truncate(TAILLE_MAX_DOCUMENT_B2 + 1)
+    fichier.chmod(0o400)
+
+
+def _lien_symbolique(monde, nom):
+    fichier = monde.boite / nom
+    vrai = monde.racine / "vrai-document"
+    os.rename(fichier, vrai)
+    fichier.symlink_to(vrai)
+
+
+def _deux_liens(monde, nom):
+    os.link(monde.boite / nom, monde.racine / "second-lien-du-document")
+
+
+def _mode(mode):
+    def alterer(monde, nom):
+        (monde.boite / nom).chmod(mode)
+
+    return alterer
+
+
+def _remplace_par_un_repertoire(monde, nom):
+    (monde.boite / nom).unlink()
+    (monde.boite / nom).mkdir(mode=0o700)
+
+
+def _remplace_par_un_fifo(monde, nom):
+    (monde.boite / nom).unlink()
+    os.mkfifo(monde.boite / nom, 0o400)
+
+
+@pytest.mark.parametrize(
+    ("alterer", "code"),
+    [
+        (_alterer_document, Code.DOCUMENT_NON_CONFORME),
+        (_lien_symbolique, Code.DOCUMENT_NON_CONFORME),
+        (_deux_liens, Code.DOCUMENT_NON_CONFORME),
+        (_mode(0o600), Code.DOCUMENT_NON_CONFORME),
+        (_mode(0o444), Code.DOCUMENT_NON_CONFORME),
+        (_mode(0o440), Code.DOCUMENT_NON_CONFORME),
+        (_taille_excessive, Code.DOCUMENT_NON_CONFORME),
+        (_remplace_par_un_repertoire, Code.DOCUMENT_NON_CONFORME),
+        (_remplace_par_un_fifo, Code.DOCUMENT_NON_CONFORME),
+        (lambda monde, nom: (monde.boite / nom).unlink(), Code.DOCUMENT_ABSENT),
+        (
+            lambda monde, nom: monde.chmod_temporaire(monde.boite, 0o600),
+            Code.DOCUMENT_ILLISIBLE,
+        ),
+        (lambda monde, nom: monde.chmod_temporaire(monde.boite, 0o750), Code.CHEMINS),
+    ],
+    ids=[
+        "empreinte-differente",
+        "lien",
+        "nlink-2",
+        "0600",
+        "0444",
+        "0440",
+        "taille",
+        "repertoire",
+        "fifo",
+        "absent",
+        "boite-non-traversable",
+        "boite-non-privee",
+    ],
+)
+def test_sl4b1b2b2_document_relu_dans_la_boite(monde, alterer, code):
+    nom, prep, repere = _b2(monde)
+    alterer(monde, nom)
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere), code)
+    assert _etat_b2(monde) == etat
+
+
+def test_sl4b1b2b2_extension_differente_est_non_conforme(monde):
+    """Meme empreinte, extension autre que celle des octets (signature PDF sous
+    `<sha>.txt`) : `nom_document(octets) != nom`, l'extension compte autant que
+    l'empreinte."""
+    contenu = b"%PDF-1.4\n" + DOC_B2
+    nom, prep, repere = _b2(monde, contenu=contenu, preuve=False)
+    assert nom.endswith(".pdf")
+    autre = nom[:64] + ".txt"
+    os.rename(monde.boite / nom, monde.boite / autre)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, autre))
+    etat = _etat_b2(monde)
+    _refus_b2(prep, autre, _resultat_b2(repere), Code.DOCUMENT_NON_CONFORME)
+    assert _etat_b2(monde) == etat
+
+
+def test_sl4b1b2b2_document_de_taille_maximale_n_est_pas_refuse_a_la_relecture(monde):
+    contenu = (DOC_B2 + b" " * TAILLE_MAX_DOCUMENT_B2)[:TAILLE_MAX_DOCUMENT_B2]
+    assert len(contenu) == TAILLE_MAX_DOCUMENT_B2
+    nom, prep, repere = _b2(monde, contenu=contenu)
+    try:
+        _accepter_b2(prep, nom, _resultat_b2(repere))
+    except lc.LectureRefusee as refus:
+        assert refus.code not in (
+            Code.DOCUMENT_NON_CONFORME,
+            Code.DOCUMENT_ILLISIBLE,
+            Code.DOCUMENT_ABSENT,
+        )
+
+
+def test_sl4b1b2b2_document_dont_la_lecture_echoue_est_illisible(monde, monkeypatch):
+    nom, prep, repere = _b2(monde)
+    document = os.lstat(monde.boite / nom)
+    reel_read, reel_fstat = os.read, os.fstat
+    leve = []
+
+    def read(fd, n):
+        etat = reel_fstat(fd)
+        if (etat.st_dev, etat.st_ino) == (document.st_dev, document.st_ino):
+            leve.append(fd)
+            raise OSError(errno.EIO, "erreur injectee par le banc")
+        return reel_read(fd, n)
+
+    monkeypatch.setattr(os, "read", read)
+    etat = _etat_b2(monde)
+    _refus_b2(prep, nom, _resultat_b2(repere), Code.DOCUMENT_ILLISIBLE)
+    assert leve
+    assert _etat_b2(monde) == etat
+
+
+def test_sl4b1b2b2_les_octets_ranges_sont_ceux_relus(monde, monkeypatch):
+    """Le document confronte a la sortie est celui relu dans la boite, octet pour
+    octet (pas un `document` absent ni d'une lecture anterieure)."""
+    nom, prep, repere = _b2(monde)
+    vus = []
+    reel = lc.ranger_sortie
+
+    def espion(*a, **kw):
+        vus.append(kw.get("document"))
+        assert kw.get("emetteurs") == frozenset()
+        return reel(*a, **kw)
+
+    monkeypatch.setattr(lc, "ranger_sortie", espion)
+    _accepter_b2(prep, nom, _resultat_b2(repere))
+    assert vus == [DOC_B2]
+
+
+def test_sl4b1b2b2_boite_absente_est_document_absent(monde):
+    nom, prep, repere = _b2(monde)
+    (monde.boite / nom).unlink()
+    monde.boite.rmdir()
+    _refus_b2(prep, nom, _resultat_b2(repere), Code.DOCUMENT_ABSENT)
+
+
+# -- non-regression du refactor _exiger_document -> _dans_la_boite (par lancer) ----
+
+
+def test_sl4b1b2b2_lancer_boite_absente_est_document_absent(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    monde.poser_profil_altere()
+    (monde.boite / nom).unlink()
+    monde.boite.rmdir()
+    exiger_refus(monde, prep, nom, Code.DOCUMENT_ABSENT)
+
+
+def test_sl4b1b2b2_lancer_boite_non_privee_est_chemins(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    monde.poser_profil_altere()
+    monde.chmod_temporaire(monde.boite, 0o750)
+    exiger_refus(monde, prep, nom, Code.CHEMINS)
+
+
+def test_sl4b1b2b2_lancer_document_trop_grand_est_non_conforme(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    monde.poser_profil_altere()
+    _taille_excessive(monde, nom)
+    exiger_refus(monde, prep, nom, Code.DOCUMENT_NON_CONFORME)
+
+
+# -- hygiene -----------------------------------------------------------------------
+
+
+def _scenario(nom_du_cas, monde, monkeypatch):
+    """Prepare un refus : (prep, nom, resultat, kw, code). Le temoin est partout ou
+    le contrat interdit qu'il fuie : stdout, sortie, octets du document."""
+    kw = {}
+    magasin = nom_du_cas != "magasin"
+    nom, prep, repere = _b2(monde, magasin=magasin)
+    stdout = None
+    code_rc = 0
+    if nom_du_cas == "enveloppe-json":
+        stdout = b'{"x":"' + TEMOIN_B2_O + b'"'
+    elif nom_du_cas == "enveloppe-sous-type":
+        stdout = _enveloppe_b2(subtype="error_max_turns")
+    elif nom_du_cas == "moteur-code":
+        code_rc = 1
+    elif nom_du_cas == "preuve-lecture":
+        nom = monde.deposer(DOC_B2 + b"autre\n")
+    elif nom_du_cas == "preuve-journal":
+        kw["lire_attributs_journal"] = lambda descripteur: 0
+    elif nom_du_cas == "sortie-presente":
+        (monde.sorties / _publie_attendu(nom)).write_bytes(b"{}")
+    elif nom_du_cas == "document-remplace":
+        _alterer_document(monde, nom)
+    elif nom_du_cas == "document-lien":
+        _lien_symbolique(monde, nom)
+    elif nom_du_cas == "document-illisible":
+        document = os.lstat(monde.boite / nom)
+        reel_read, reel_fstat = os.read, os.fstat
+
+        def read(fd, n):
+            etat = reel_fstat(fd)
+            if (etat.st_dev, etat.st_ino) == (document.st_dev, document.st_ino):
+                raise OSError(errno.EIO, "erreur injectee par le banc")
+            return reel_read(fd, n)
+
+        monkeypatch.setattr(os, "read", read)
+    elif nom_du_cas == "sortie-champ-inconnu":
+        stdout = _enveloppe_b2(_sortie_b2(champ_du_banc=TEMOIN_B2))
+    elif nom_du_cas == "sortie-source":
+        stdout = _enveloppe_b2(_sortie_b2(texte=f"{TEMOIN_B2} hors document"))
+    elif nom_du_cas == "publication":
+        monde.chmod_temporaire(monde.sorties, 0o500)
+    elif nom_du_cas == "sorties":
+        monde.chmod_temporaire(monde.sorties, 0o750)
+    codes = {
+        "enveloppe-json": Code.ENVELOPPE,
+        "enveloppe-sous-type": Code.ENVELOPPE,
+        "moteur-code": Code.MOTEUR_CODE,
+        "preuve-lecture": Code.PREUVE_LECTURE,
+        "preuve-journal": Code.PREUVE_JOURNAL,
+        "sortie-presente": Code.SORTIE_PRESENTE,
+        "document-remplace": Code.DOCUMENT_NON_CONFORME,
+        "document-lien": Code.DOCUMENT_NON_CONFORME,
+        "document-illisible": Code.DOCUMENT_ILLISIBLE,
+        "sortie-champ-inconnu": Code.SORTIE,
+        "sortie-source": Code.SORTIE,
+        "magasin": Code.MAGASIN,
+        "publication": Code.PUBLICATION,
+        "sorties": Code.SORTIES,
+    }
+    return prep, nom, _resultat_b2(repere, stdout, code_rc), kw, codes[nom_du_cas]
+
+
+CAS_D_HYGIENE = [
+    "enveloppe-json",
+    "enveloppe-sous-type",
+    "moteur-code",
+    "preuve-lecture",
+    "preuve-journal",
+    "sortie-presente",
+    "document-remplace",
+    "document-lien",
+    "document-illisible",
+    "sortie-champ-inconnu",
+    "sortie-source",
+    "magasin",
+    "publication",
+    "sorties",
+]
+# Les refus decides par accepter_sortie lui-meme : aucune cause, aucun contexte.
+CAS_SANS_CHAINE = {
+    "enveloppe-json",
+    "enveloppe-sous-type",
+    "moteur-code",
+    "sortie-presente",
+    "sortie-champ-inconnu",
+    "sortie-source",
+    "magasin",
+    "publication",
+    "sorties",
+}
+
+
+def _refus_du_cas(cas, monde, monkeypatch):
+    prep, nom, resultat, kw, code = _scenario(cas, monde, monkeypatch)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _accepter_b2(prep, nom, resultat, **kw)
+    assert refus.value.code is code
+    return refus.value
+
+
+@pytest.mark.parametrize("cas", CAS_D_HYGIENE)
+def test_sl4b1b2b2_hygiene_aucun_temoin_ni_dans_la_chaine_ni_dans_aucun_cadre(
+    monde, monkeypatch, cas
+):
+    """Contrat : ni args, ni str, ni __cause__/__context__ (graphe entier), ni les
+    f_locals d'aucun cadre de la trace (hors ceux du banc) ne portent le temoin."""
+    refus = _refus_du_cas(cas, monde, monkeypatch)
+    assert TEMOIN_B2 not in str(refus) + repr(refus) + repr(refus.args)
+    assert fuites_de_la_chaine(refus, TEMOIN_B2_O) == []
+
+
+@pytest.mark.parametrize("cas", CAS_D_HYGIENE)
+def test_sl4b1b2b2_hygiene_cadres_internes_vides_hors_facade(monde, monkeypatch, cas):
+    """Ce que _vider_cadres garantit, meme si le cadre de la facade retient ses
+    arguments (documente) : aucun cadre sous accepter_sortie ne garde le temoin."""
+    refus = _refus_du_cas(cas, monde, monkeypatch)
+    fuites = [
+        f
+        for f in fuites_de_la_chaine(refus, TEMOIN_B2_O)
+        if not f.startswith("accepter_sortie.")
+    ]
+    assert fuites == []
+
+
+@pytest.mark.parametrize("cas", sorted(CAS_SANS_CHAINE))
+def test_sl4b1b2b2_hygiene_refus_du_module_sans_cause_ni_contexte(
+    monde, monkeypatch, cas
+):
+    refus = _refus_du_cas(cas, monde, monkeypatch)
+    assert refus.__cause__ is None
+    assert refus.__context__ is None
+
+
+@pytest.mark.parametrize("cas", CAS_D_HYGIENE)
+def test_sl4b1b2b2_hygiene_rien_journalise_ni_ecrit_ni_descripteur_fui(
+    monde, monkeypatch, caplog, capfd, cas
+):
+    prep, nom, resultat, kw, code = _scenario(cas, monde, monkeypatch)
+    journal = _fichier_journal(monde).read_bytes()
+    caplog.set_level(logging.DEBUG)
+    avant = _fds()
+    with pytest.raises(lc.LectureRefusee) as refus:
+        _accepter_b2(prep, nom, resultat, **kw)
+    assert refus.value.code is code
+    assert _fds() == avant
+    assert caplog.records == []
+    sortie, erreur = capfd.readouterr()
+    assert TEMOIN_B2 not in sortie + erreur
+    assert _fichier_journal(monde).read_bytes() == journal
+    assert verrou_tenu(monde)
+
+
+def test_sl4b1b2b2_succes_sans_descripteur_fui_ni_journalisation(monde, caplog, capfd):
+    nom, prep, repere = _b2(monde)
+    caplog.set_level(logging.DEBUG)
+    avant = _fds()
+    _accepter_b2(prep, nom, _resultat_b2(repere))
+    assert _fds() == avant
+    assert caplog.records == []
+    sortie, erreur = capfd.readouterr()
+    assert TEMOIN_B2 not in sortie + erreur
+
+
+# -- ce qui traverse ---------------------------------------------------------------
+
+
+def test_sl4b1b2b2_une_valueerror_de_rebatir_remonte_telle_quelle(monde, monkeypatch):
+    nom, prep, repere = _b2(monde)
+
+    def rebatir(*a, **kw):
+        raise ValueError("defaut interne du banc")
+
+    monkeypatch.setattr(mg, "rebatir_pour_sophia", rebatir)
+    avant = _fds()
+    with pytest.raises(ValueError) as erreur:
+        _accepter_b2(prep, nom, _resultat_b2(repere))
+    assert type(erreur.value) is ValueError
+    assert _fds() == avant
+    assert os.listdir(monde.magasin) == [] and os.listdir(monde.sorties) == []
+    fuites = [
+        f
+        for f in fuites_de_la_chaine(erreur.value, TEMOIN_B2_O)
+        if not f.startswith("accepter_sortie.")
+    ]
+    assert fuites == []
+
+
+@pytest.mark.parametrize("exception", [KeyboardInterrupt, MemoryError])
+@pytest.mark.parametrize("ou", ["enveloppe", "rangement", "publication"])
+def test_sl4b1b2b2_keyboardinterrupt_et_memoryerror_traversent(
+    monde, monkeypatch, exception, ou
+):
+    nom, prep, repere = _b2(monde)
+
+    def lever(*a, **kw):
+        raise exception
+
+    if ou == "enveloppe":
+        monkeypatch.setattr(lc, "lire_enveloppe", lever)
+    elif ou == "rangement":
+        monkeypatch.setattr(mg, "ranger", lever)
+    else:
+        monkeypatch.setattr(lc, "publier_sortie", lever)
+    avant = _fds()
+    with pytest.raises(exception) as erreur:
+        _accepter_b2(prep, nom, _resultat_b2(repere))
+    assert type(erreur.value) is exception
+    assert _fds() == avant
+    assert os.listdir(monde.sorties) == []
+    fuites = [
+        f
+        for f in fuites_de_la_chaine(erreur.value, TEMOIN_B2_O)
+        if not f.startswith("accepter_sortie.")
+    ]
+    assert fuites == []
+
+
+# -- appelee dans un `except` de l'appelant ---------------------------------------
+
+
+class _RessourceDeLAppelant:
+    """Tenue par le seul cadre de `_aide_de_l_appelant` : finalisee des que ce cadre
+    est vide ou libere. `finalisees` porte le numero de chaque ressource finalisee :
+    le compte global bougerait aussi quand le ramasse-miettes recolte, pendant
+    l'appel, les ressources de bancs precedents (cycles exception-cadre)."""
+
+    finalisees: ClassVar[list] = []
+    numeros: ClassVar = iter(range(1 << 62))
+
+    def __init__(self):
+        self.numero = next(type(self).numeros)
+
+    def __del__(self):
+        type(self).finalisees.append(self.numero)
+
+
+def _aide_de_l_appelant(exception):
+    ressource = _RessourceDeLAppelant()
+    etat_de_l_appelant = {"cle": "valeur de l'appelant"}
+    # Les deux noms doivent rester des locaux vivants du cadre : on les lit ici.
+    _ = (ressource, etat_de_l_appelant)
+    raise exception
+
+
+def _instantane_des_cadres(x):
+    """(cadre, {nom: id de la valeur}, numero de la ressource) pour chaque cadre de
+    `_aide_de_l_appelant` de la seule trace de x (`x.__traceback__`) : ni cause, ni
+    contexte, ni les autres cadres ; ce qui est au-dela de x se garde par des bancs
+    dedies (`_vider_cadres`). Des identites et non les valeurs : l'instantane ne
+    doit pas tenir la ressource, sinon un cadre vide ne la finaliserait pas."""
+    instantane = []
+    tb = x.__traceback__
+    while tb is not None:
+        # pas le cadre du banc lui-meme, qui se remplit legitimement
+        if tb.tb_frame.f_code.co_name == "_aide_de_l_appelant":
+            locaux = tb.tb_frame.f_locals
+            ressource = locaux.get("ressource")
+            numero = getattr(ressource, "numero", None)
+            del ressource
+            identites = {nom: id(valeur) for nom, valeur in locaux.items()}
+            del locaux
+            instantane.append((tb.tb_frame, identites, numero))
+        tb = tb.tb_next
+    return instantane
+
+
+def _exiger_cadres_de_l_appelant_intacts(x, instantane, finalisees_avant):
+    apres = _instantane_des_cadres(x)
+    assert [f for f, _, _ in apres] == [f for f, _, _ in instantane]
+    for (cadre, avant, _), (_, maintenant, _) in zip(instantane, apres):
+        assert maintenant == avant, cadre.f_code.co_name
+    assert len(apres) == 1
+    assert {"etat_de_l_appelant", "ressource"} <= apres[0][1].keys()
+    finalisees = _RessourceDeLAppelant.finalisees[finalisees_avant:]
+    assert instantane[0][2] not in finalisees
+
+
+def _chaine_contient(exception, cherchee):
+    vues, a_voir = set(), [exception]
+    while a_voir:
+        e = a_voir.pop()
+        if e is None or id(e) in vues:
+            continue
+        vues.add(id(e))
+        if e is cherchee:
+            return True
+        a_voir += [e.__cause__, e.__context__]
+    return False
+
+
+@pytest.mark.parametrize("cas", CAS_D_HYGIENE)
+def test_sl4b1b2b2_appelee_dans_un_except_les_cadres_de_l_appelant_sont_intacts(
+    monde, monkeypatch, cas
+):
+    """Contrat : refus dans un `except X` de l'appelant -> (1) f_locals des cadres de
+    X intacts, (2) objet tenu par ce seul cadre non finalise pendant l'appel, (3)
+    X reste dans la chaine (`__context__` direct pour les refus sans cause), (4)
+    les cadres internes du module restent vides et sans temoin."""
+    prep, nom, resultat, kw, code = _scenario(cas, monde, monkeypatch)
+    try:
+        _aide_de_l_appelant(RuntimeError("panne de l'appelant"))
+    except RuntimeError as x:
+        instantane = _instantane_des_cadres(x)
+        finalisees = len(_RessourceDeLAppelant.finalisees)
+        with pytest.raises(lc.LectureRefusee) as refus:
+            _accepter_b2(prep, nom, resultat, **kw)
+        assert refus.value.code is code
+        _exiger_cadres_de_l_appelant_intacts(x, instantane, finalisees)
+        if cas in CAS_SANS_CHAINE:
+            assert refus.value.__context__ is x
+            assert refus.value.__cause__ is None
+        else:
+            assert _chaine_contient(refus.value, x)
+        fuites = [
+            f
+            for f in fuites_de_la_chaine(refus.value, TEMOIN_B2_O)
+            if not f.startswith("accepter_sortie.")
+        ]
+        assert fuites == []
+        # les cadres internes : vides (hors facade et hors ceux de l'appelant)
+        tb = refus.value.__traceback__
+        while tb is not None:
+            nom_cadre = tb.tb_frame.f_code.co_name
+            if tb.tb_frame.f_code.co_filename == lc.__file__ and nom_cadre not in (
+                "accepter_sortie",
+            ):
+                assert dict(tb.tb_frame.f_locals) == {}, nom_cadre
+            tb = tb.tb_next
+
+
+@pytest.mark.parametrize("ou", ["keyboardinterrupt", "valueerror-de-rebatir"])
+def test_sl4b1b2b2_exception_qui_traverse_dans_un_except_laisse_l_appelant_intact(
+    monde, monkeypatch, ou
+):
+    nom, prep, repere = _b2(monde)
+    if ou == "keyboardinterrupt":
+        attendue = KeyboardInterrupt
+
+        def lever(*a, **kw):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(lc, "lire_enveloppe", lever)
+    else:
+        attendue = ValueError
+
+        def lever(*a, **kw):
+            raise ValueError("defaut interne du banc")
+
+        monkeypatch.setattr(mg, "rebatir_pour_sophia", lever)
+    try:
+        _aide_de_l_appelant(RuntimeError("panne de l'appelant"))
+    except RuntimeError as x:
+        instantane = _instantane_des_cadres(x)
+        finalisees = len(_RessourceDeLAppelant.finalisees)
+        with pytest.raises(attendue) as erreur:
+            _accepter_b2(prep, nom, _resultat_b2(repere))
+        assert type(erreur.value) is attendue
+        _exiger_cadres_de_l_appelant_intacts(x, instantane, finalisees)
+        assert _chaine_contient(erreur.value, x)
+        fuites = [
+            f
+            for f in fuites_de_la_chaine(erreur.value, TEMOIN_B2_O)
+            if not f.startswith("accepter_sortie.")
+        ]
+        assert fuites == []
+
+
+# -- _vider_cadres (voie A) : tout le graphe, cadres du paquet seulement ----------
+# Contrat : apres une exception qui traverse accepter_sortie, (1) aucun cadre du
+# paquet sophia, ni de la bibliotheque standard appelee sous sophia, de tout le
+# graphe (cause, contexte, sous-exceptions, cycles) ne retient le temoin ; (2) les
+# cadres de l'appelant, de ses rappels et de la stdlib qu'ils appellent restent
+# intacts, et ce qu'ils tiennent seuls n'est pas finalise pendant l'appel.
+
+
+def _graphe(exception):
+    """Chaque noeud du graphe une fois : __cause__, __context__, sous-exceptions."""
+    vues, a_voir, noeuds = set(), [exception], []
+    while a_voir:
+        e = a_voir.pop()
+        if e is None or id(e) in vues:
+            continue
+        vues.add(id(e))
+        noeuds.append(e)
+        a_voir += [e.__cause__, e.__context__]
+        if isinstance(e, BaseExceptionGroup):
+            a_voir += list(e.exceptions)
+    return noeuds
+
+
+def _cadres_du_graphe(exception):
+    cadres = []
+    for e in _graphe(exception):
+        tb = e.__traceback__
+        while tb is not None:
+            cadres.append(tb.tb_frame)
+            tb = tb.tb_next
+    return cadres
+
+
+def _cadres_du_paquet(exception):
+    return [
+        c
+        for c in _cadres_du_graphe(exception)
+        if str(c.f_globals.get("__name__")).partition(".")[0] == "sophia"
+    ]
+
+
+def _fuites_du_graphe(exception):
+    """Cadres hors de ce fichier de bancs (le paquet, la stdlib) dont un local porte
+    le temoin, sur tout le graphe, sous-exceptions comprises. Le cadre de la facade
+    n'est pas excepte : il delie ses arguments avant de relever."""
+    return [
+        f"{cadre.f_globals.get('__name__')}:{cadre.f_code.co_name}.{nom}"
+        for cadre in _cadres_du_graphe(exception)
+        if cadre.f_code.co_filename != __file__
+        for nom, valeur in cadre.f_locals.items()
+        if _porte_la_fuite(valeur, marque=TEMOIN_B2_O)
+    ]
+
+
+class _ComptesQuiAppellent(Mapping):
+    """Un `comptes` de l'appelant : toute consultation execute `rappel`."""
+
+    def __init__(self, rappel):
+        self.rappel = rappel
+
+    def __getitem__(self, cle):
+        return self.rappel(cle)
+
+    def get(self, cle, defaut=None):
+        return self.rappel(cle)
+
+    def __contains__(self, cle):
+        return self.rappel(cle)
+
+    def __iter__(self):
+        return self.rappel()
+
+    def __len__(self):
+        return self.rappel()
+
+
+class _ComptesQuiAppellentDirectement(_ComptesQuiAppellent):
+    """Comme `_ComptesQuiAppellent`, mais les vues (`items`, `keys`, `values`)
+    executent elles aussi `rappel` : la premiere consultation par le paquet
+    (`_exiger_comptes` -> `comptes.items()`) l'execute sans passer par la vue de
+    `collections.abc`, dont le generateur termine a un `f_back` None. La chaine
+    `f_back` du rappel remonte alors, par un cadre de l'appelant, jusqu'au
+    paquet : seule cette variante prouve que le cadre du rappel n'est pas vide
+    parce qu'un de ses ancetres serait `sophia`."""
+
+    def items(self):
+        return self.rappel()
+
+    def keys(self):
+        return self.rappel()
+
+    def values(self):
+        return self.rappel()
+
+
+def _par_le_rappel(par, rappel):
+    if par == "journal":
+        return {"lire_attributs_journal": rappel}
+    if par == "comptes-direct":
+        return {"comptes": _ComptesQuiAppellentDirectement(rappel)}
+    return {"comptes": _ComptesQuiAppellent(rappel)}
+
+
+# Variante `comptes` des bancs a rappel : le rappel est atteint par la vue
+# `ItemsView.__iter__` de `collections.abc` (generateur stdlib termine, `f_back`
+# None) ; elle prouve que le cadre du rappel reste intact quand sa chaine `f_back`
+# est coupee, pas qu'un ancetre `sophia` ne suffit pas a le faire vider. La
+# variante `comptes-direct` le prouve (passe adverse 3/3, constat 6).
+_PAR_RAPPEL = ["journal", "comptes", "comptes-direct"]
+
+
+def _cadre_nomme(exception, nom):
+    trouves = [c for c in _cadres_du_graphe(exception) if c.f_code.co_name == nom]
+    assert len(trouves) == 1, nom
+    return trouves[0]
+
+
+@pytest.mark.parametrize("par", _PAR_RAPPEL)
+@pytest.mark.parametrize("quoi", ["raise-x", "raise-nu"])
+def test_sl4b1b2b2_vider_cadres_rappel_qui_releve_x_de_l_appelant(monde, par, quoi):
+    """P2-1 : un rappel releve l'exception x que l'appelant traite ; Python ajoute a
+    x.__traceback__ les cadres du module traverses : aucun ne retient le temoin, et
+    les cadres de l'appelant (celui de x, celui du rappel) restent intacts."""
+    nom, prep, repere = _b2(monde)
+    try:
+        _aide_de_l_appelant(RuntimeError("panne de l'appelant"))
+    except RuntimeError as x:
+        relevee = x
+
+        def rappel(*a):
+            if quoi == "raise-x":
+                raise relevee
+            raise  # noqa: PLE0704 -- releve x, que l'appelant traite : le cas garde
+
+        instantane = _instantane_des_cadres(x)
+        finalisees = len(_RessourceDeLAppelant.finalisees)
+        with pytest.raises(RuntimeError) as erreur:
+            _accepter_b2(prep, nom, _resultat_b2(repere), **_par_le_rappel(par, rappel))
+        assert erreur.value is x
+        assert _fuites_du_graphe(x) == []
+        _exiger_cadres_de_l_appelant_intacts(x, instantane, finalisees)
+        if quoi == "raise-x":  # un `raise` nu n'ajoute pas le cadre du rappel
+            assert "a" in _cadre_nomme(x, "rappel").f_locals
+
+
+def test_sl4b1b2b2_vider_cadres_x_releve_puis_absorbe_en_contexte_d_un_refus(monde):
+    """P2-1, refus documente : le rappel `comptes` releve l'OSError x que l'appelant
+    traite ; le module la range en MAGASIN, x revient en __context__ du refus avec
+    les cadres du module traverses : vides du temoin, l'appelant intact."""
+    nom, prep, repere = _b2(monde)
+    try:
+        _aide_de_l_appelant(OSError(errno.EIO, "panne de l'appelant"))
+    except OSError as x:
+        relevee = x
+
+        def rappel(*a):
+            raise relevee
+
+        instantane = _instantane_des_cadres(x)
+        finalisees = len(_RessourceDeLAppelant.finalisees)
+        with pytest.raises(lc.LectureRefusee) as refus:
+            _accepter_b2(
+                prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+            )
+        assert refus.value.code is Code.MAGASIN
+        assert refus.value.__context__ is x
+        assert _fuites_du_graphe(refus.value) == []
+        _exiger_cadres_de_l_appelant_intacts(x, instantane, finalisees)
+
+
+@pytest.mark.parametrize("par", _PAR_RAPPEL)
+@pytest.mark.parametrize("comment", ["from-ancienne", "raise-ancienne", "generateur"])
+def test_sl4b1b2b2_vider_cadres_exception_anterieure_de_l_appelant_intacte(
+    monde, par, comment
+):
+    """P2-2 : appel hors de tout except ; le rappel fait remonter une exception de
+    l'appelant anterieure a l'appel (`from`, relevee, ou __context__ pose par la
+    reprise d'un generateur suspendu dans un except) : ses cadres et celui du rappel
+    restent intacts, sa ressource n'est pas finalisee pendant l'appel."""
+    nom, prep, repere = _b2(monde)
+    generateur = None
+    if comment == "generateur":
+
+        def suspendu():
+            try:
+                _aide_de_l_appelant(LookupError("ancienne erreur de l'appelant"))
+            except LookupError as a:
+                yield a
+                raise RuntimeError("leve par le generateur de l'appelant")
+
+        generateur = suspendu()
+        ancienne = next(generateur)
+    else:
+        try:
+            _aide_de_l_appelant(LookupError("ancienne erreur de l'appelant"))
+        except LookupError as a:
+            ancienne = a  # gardee par l'appelant (reessai, disjoncteur)
+
+    def rappel(*a):
+        if comment == "from-ancienne":
+            raise RuntimeError("rappel") from ancienne
+        if comment == "raise-ancienne":
+            raise ancienne
+        next(generateur)
+
+    assert sys.exception() is None
+    instantane = _instantane_des_cadres(ancienne)
+    finalisees = len(_RessourceDeLAppelant.finalisees)
+    with pytest.raises(BaseException) as erreur:
+        _accepter_b2(prep, nom, _resultat_b2(repere), **_par_le_rappel(par, rappel))
+    assert _chaine_contient(erreur.value, ancienne)
+    _exiger_cadres_de_l_appelant_intacts(ancienne, instantane, finalisees)
+    assert "a" in _cadre_nomme(erreur.value, "rappel").f_locals
+    assert _fuites_du_graphe(erreur.value) == []
+
+
+def test_sl4b1b2b2_vider_cadres_au_dela_de_x_le_cadre_de_x0_est_intact(monde):
+    """x est leve dans `except X0` de l'appelant, l'appel se fait dans `except x` :
+    X0, au __context__ de x, garde ses cadres et sa ressource."""
+    nom, prep, repere = _b2(monde)
+    try:
+        _aide_de_l_appelant(LookupError("X0 de l'appelant"))
+    except LookupError as x0:
+        try:
+            raise RuntimeError("x, leve en traitant X0")
+        except RuntimeError as x:
+            assert x.__context__ is x0
+            instantane = _instantane_des_cadres(x0)
+            finalisees = len(_RessourceDeLAppelant.finalisees)
+            with pytest.raises(lc.LectureRefusee) as refus:
+                _accepter_b2(prep, nom, _resultat_b2(repere, code=1))
+            assert refus.value.code is Code.MOTEUR_CODE
+            assert refus.value.__context__ is x
+            _exiger_cadres_de_l_appelant_intacts(x0, instantane, finalisees)
+
+
+_ENVELOPPE_TEMOIN_INVALIDE = b'{"x":"' + TEMOIN_B2_O + b'"'
+
+
+def _rejet_du_paquet_avec_temoin():
+    """Une exception dont la trace porte des cadres du paquet qui tiennent le temoin
+    (lire_enveloppe, _decoder : brut, texte), levee et rattrapee par un rappel."""
+    try:
+        sortie_claude_code.lire_enveloppe(_ENVELOPPE_TEMOIN_INVALIDE)
+    except sortie_claude_code.EnveloppeRejetee as interne:
+        retenue = interne
+    assert _fuites_du_graphe(retenue) != []  # sinon le banc ne prouve rien
+    return retenue
+
+
+def test_sl4b1b2b2_vider_cadres_parcourt_les_sous_exceptions_d_un_groupe(monde):
+    """Le rappel leve un ExceptionGroup (hors de tout except : sans contexte) dont la
+    sous-exception porte des cadres du paquet : ils sont vides."""
+    nom, prep, repere = _b2(monde)
+
+    def rappel(*a):
+        groupe = ExceptionGroup("groupe du rappel", [_rejet_du_paquet_avec_temoin()])
+        raise groupe
+
+    with pytest.raises(ExceptionGroup) as erreur:
+        _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    groupe = erreur.value
+    assert groupe.__context__ is None and groupe.__cause__ is None
+    assert _fuites_du_graphe(groupe) == []
+    du_paquet = _cadres_du_paquet(groupe.exceptions[0])
+    assert {c.f_code.co_name for c in du_paquet} >= {"lire_enveloppe", "_decoder"}
+    for cadre in du_paquet:
+        assert dict(cadre.f_locals) == {}, cadre.f_code.co_name
+
+
+def test_sl4b1b2b2_vider_cadres_cycle_de_contexte_sans_boucle(monde):
+    """Un cycle de __context__ (pose par le rappel) se parcourt une fois et sans
+    boucle ; les cadres du paquet du noeud du cycle sont vides."""
+    nom, prep, repere = _b2(monde)
+    retenues = []
+
+    def rappel(*a):
+        retenue = _rejet_du_paquet_avec_temoin()
+        tete = RuntimeError("tete du cycle")
+        tete.__context__ = retenue
+        retenue.__context__ = tete
+        retenues.append(retenue)
+        raise tete
+
+    with pytest.raises(RuntimeError) as erreur:
+        _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    (retenue,) = retenues
+    assert erreur.value.__context__ is retenue
+    assert retenue.__context__ is erreur.value  # le cycle est bien la
+    assert _fuites_du_graphe(erreur.value) == []
+    du_paquet = _cadres_du_paquet(retenue)
+    assert {c.f_code.co_name for c in du_paquet} >= {"lire_enveloppe", "_decoder"}
+    for cadre in du_paquet:
+        if cadre.f_code.co_name != "accepter_sortie":  # s'execute : non videable
+            assert dict(cadre.f_locals) == {}, cadre.f_code.co_name
+
+
+@pytest.mark.parametrize("exception", [KeyboardInterrupt, MemoryError])
+def test_sl4b1b2b2_vider_cadres_stdlib_appelee_sous_sophia_est_videe(
+    monde, monkeypatch, exception
+):
+    """Interruption pendant le decodage JSON de stdout (`sortie_claude_code._decoder`
+    -> json.loads -> decode -> raw_decode, qui tiennent le texte) : les cadres json
+    sont vides. L'interruption est levee par un crochet execute sous un `__name__`
+    `sophia.*` : un faux du module de bancs serait un cadre d'appelant, et la stdlib
+    au-dessus de lui ne serait plus `sous sophia`."""
+    nom, prep, repere = _b2(monde)
+    espace = {"__name__": "sophia.banc_interruption", "exception": exception}
+    exec("def crochet(paires):\n    raise exception\n", espace)  # noqa: S102
+    monkeypatch.setattr(sortie_claude_code, "_sans_doublon", espace["crochet"])
+    with pytest.raises(exception) as erreur:
+        _accepter_b2(prep, nom, _resultat_b2(repere))
+    stdlib = [
+        c
+        for c in _cadres_du_graphe(erreur.value)
+        if c.f_globals.get("__name__", "").partition(".")[0] == "json"
+    ]
+    assert {c.f_code.co_name for c in stdlib} >= {"loads", "decode", "raw_decode"}
+    for cadre in stdlib:
+        assert dict(cadre.f_locals) == {}, cadre.f_code.co_name
+    assert _fuites_du_graphe(erreur.value) == []
+
+
+def test_sl4b1b2b2_vider_cadres_laisse_la_stdlib_appelee_par_un_rappel(monde):
+    """La stdlib qu'appelle un rappel de l'appelant (json.loads dans `comptes`) est a
+    l'appelant : ses cadres ne sont pas vides, ni celui du rappel."""
+    nom, prep, repere = _b2(monde)
+    texte = '{"cle": "valeur du rappel"}'
+
+    def crochet(paires):
+        raise RuntimeError("crochet du rappel")
+
+    def rappel(*a):
+        json.loads(texte, object_pairs_hook=crochet)
+
+    with pytest.raises(RuntimeError) as erreur:
+        _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    stdlib = [
+        c
+        for c in _cadres_du_graphe(erreur.value)
+        if c.f_globals.get("__name__", "").partition(".")[0] == "json"
+    ]
+    assert {c.f_code.co_name for c in stdlib} >= {"loads", "decode", "raw_decode"}
+    for cadre in stdlib:
+        assert cadre.f_locals.get("s") == texte, cadre.f_code.co_name
+    assert "a" in _cadre_nomme(erreur.value, "rappel").f_locals
+    assert _fuites_du_graphe(erreur.value) == []
+
+
+# -- _vider_cadres (P3) : graphe qui leve, pile profonde, cause seule, __name__ ----
+# Contrat : (1) une exception de l'appelant dont le graphe se lit mal (propriete
+# qui leve, `__class__` menteur, globales dont `get` leve) sort telle quelle de
+# `accepter_sortie`, et les cadres du paquet de tout son graphe REEL sont vides ;
+# (2) si le choix des cadres leve, ce qui est deja choisi est vide, l'exception
+# d'origine sort, la facade a delie ses arguments ; (3) le vidage d'une trace
+# stdlib profonde sous sophia est lineaire ; (4) `__cause__` seule est parcourue ;
+# (5) un cadre a globales sans `__name__` texte est a l'appelant.
+
+_CAUSE_BRUTE = BaseException.__dict__["__cause__"].__get__
+_CONTEXTE_BRUT = BaseException.__dict__["__context__"].__get__
+_TRACE_BRUTE = BaseException.__dict__["__traceback__"].__get__
+_SOUS_EXCEPTIONS_BRUTES = BaseExceptionGroup.__dict__["exceptions"].__get__
+
+
+def _cadres_par_descripteurs(exception):
+    """Les cadres du graphe REEL (champs C), sans passer par les proprietes que
+    l'exception redefinit : le banc ne doit pas lever la ou le code ne le doit
+    pas."""
+    vues, a_voir, cadres = set(), [exception], []
+    while a_voir:
+        e = a_voir.pop()
+        if e is None or id(e) in vues:
+            continue
+        vues.add(id(e))
+        tb = _TRACE_BRUTE(e)
+        while tb is not None:
+            cadres.append(tb.tb_frame)
+            tb = tb.tb_next
+        a_voir += [_CAUSE_BRUTE(e), _CONTEXTE_BRUT(e)]
+        if issubclass(type(e), BaseExceptionGroup):
+            a_voir += list(_SOUS_EXCEPTIONS_BRUTES(e))
+    return cadres
+
+
+def _fuites_par_descripteurs(exception):
+    return [
+        f"{dict.get(c.f_globals, '__name__')}:{c.f_code.co_name}.{nom}"
+        for c in _cadres_par_descripteurs(exception)
+        if c.f_code.co_filename != __file__
+        for nom, valeur in c.f_locals.items()
+        if _porte_la_fuite(valeur, marque=TEMOIN_B2_O)
+    ]
+
+
+def _recue_de(appel):
+    """L'exception que leve `appel`, rendue HORS de tout except : une assertion
+    rouge du banc ne doit pas l'avoir en `__context__`, sinon pytest, qui lit la
+    chaine par attributs, leve sur la propriete piegee en formatant le rouge
+    (INTERNALERROR, session interrompue : constate sous mutant)."""
+    try:
+        appel()
+    except BaseException as e:  # noqa: BLE001 - l'identite est le contrat
+        recue = e
+    else:
+        pytest.fail("accepter_sortie n'a pas leve")
+    return recue
+
+
+class _GroupeDontLesExceptionsLevent(ExceptionGroup):
+    @property
+    def exceptions(self):
+        raise RuntimeError("propriete exceptions piegee")
+
+
+class _ContexteQuiLeve(Exception):
+    @property
+    def __context__(self):
+        raise RuntimeError("propriete __context__ piegee")
+
+
+class _ClasseMenteuse(Exception):
+    @property
+    def __class__(self):
+        return ExceptionGroup
+
+
+def _exception_piegee(quoi, retenue):
+    """L'exception de l'appelant, dont le graphe reel mene a `retenue` (cadres du
+    paquet qui tiennent le temoin) : sous-exception, contexte pose par le champ C,
+    ou cause. Un code qui lirait le graphe par la propriete piegee leverait avant
+    d'atteindre `retenue`."""
+    if quoi == "exceptions":
+        return _GroupeDontLesExceptionsLevent("groupe de l'appelant", [retenue])
+    if quoi == "__context__":
+        piegee = _ContexteQuiLeve("contexte piege de l'appelant")
+        BaseException.__dict__["__context__"].__set__(piegee, retenue)
+        return piegee
+    piegee = _ClasseMenteuse("classe menteuse de l'appelant")
+    piegee.__cause__ = retenue
+    return piegee
+
+
+@pytest.mark.parametrize("quoi", ["exceptions", "__context__", "__class__"])
+def test_sl4b1b2b2_vider_cadres_propriete_piegee_l_appelant_recoit_la_sienne(
+    monde, quoi
+):
+    """P3-1 : le rappel `comptes` leve, hors de tout except, une exception dont une
+    propriete du graphe leve ou ment : l'appelant recoit CETTE exception (identite,
+    type exact), et aucun cadre hors bancs du graphe reel, facade comprise, ne
+    retient le temoin."""
+    nom, prep, repere = _b2(monde)
+    retenue = _rejet_du_paquet_avec_temoin()
+    piegee = _exception_piegee(quoi, retenue)
+    classe = type(piegee)
+    del retenue
+
+    def rappel(*a):
+        raise piegee
+
+    recue = _recue_de(
+        lambda: _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    )
+    assert recue is piegee
+    assert type(recue) is classe
+    assert _fuites_par_descripteurs(recue) == []
+    noms = {c.f_code.co_name for c in _cadres_par_descripteurs(recue)}
+    assert {"_accepter", "lire_enveloppe", "_decoder"} <= noms
+
+
+class _GlobalesPiegees(dict):
+    def get(self, *a, **kw):
+        raise RuntimeError("get piege des globales du rappel")
+
+
+def _corps_du_rappel_a_globales_piegees(*a):
+    garde = "valeur du rappel"  # noqa: F841 - local vivant du cadre, lu par le banc
+    raise ERREUR_DU_RAPPEL  # noqa: F821 - resolue dans les globales piegees
+
+
+def test_sl4b1b2b2_vider_cadres_globales_dont_get_leve_l_appelant_recoit_la_sienne(
+    monde,
+):
+    """P3-1 : le rappel `comptes` est une fonction dont les globales sont une
+    sous-classe de `dict` dont `get` leve ; son exception porte en cause une
+    exception du paquet avec le temoin : l'appelant recoit la sienne, la cause est
+    videe, le cadre du rappel reste intact."""
+    nom, prep, repere = _b2(monde)
+    erreur = RuntimeError("panne du rappel a globales piegees")
+    erreur.__cause__ = _rejet_du_paquet_avec_temoin()
+    globales = _GlobalesPiegees(
+        __name__=__name__, __builtins__=__builtins__, ERREUR_DU_RAPPEL=erreur
+    )
+    rappel = types.FunctionType(_corps_du_rappel_a_globales_piegees.__code__, globales)
+    recue = _recue_de(
+        lambda: _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    )
+    assert recue is erreur
+    assert _fuites_par_descripteurs(recue) == []
+    (cadre,) = [
+        c
+        for c in _cadres_par_descripteurs(recue)
+        if c.f_code is _corps_du_rappel_a_globales_piegees.__code__
+    ]
+    assert cadre.f_locals.get("garde") == "valeur du rappel"
+
+
+class _PanneDuChoix(Exception):
+    """Ce que leve le choix des cadres (doublure de `MemoryError`)."""
+
+
+@pytest.mark.parametrize("panne", [_PanneDuChoix, MemoryError])
+def test_sl4b1b2b2_vider_cadres_choix_qui_leve_vide_le_deja_choisi(
+    monde, monkeypatch, panne
+):
+    """P3-1 : le choix des cadres leve au 3e cadre examine : les cadres deja juges du
+    paquet sont vides (sauf la facade, qui s'execute), l'exception d'origine sort
+    (identite), la facade a delie ses arguments."""
+    nom, prep, repere = _b2(monde)
+    juges = []
+    original = lc._cadre_de_sophia
+
+    def choisir(cadre, *args, **kwargs):
+        if len(juges) == 2:
+            raise panne("panne pendant le choix des cadres")
+        verdict = original(cadre, *args, **kwargs)
+        juges.append((cadre, verdict))
+        return verdict
+
+    monkeypatch.setattr(lc, "_cadre_de_sophia", choisir)
+    origine = RuntimeError("panne du rappel")
+
+    def rappel(*a):
+        raise origine
+
+    recue = _recue_de(
+        lambda: _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    )
+    monkeypatch.undo()
+    assert recue is origine
+    assert [c.f_code.co_name for c, v in juges] == ["accepter_sortie", "_accepter"]
+    assert all(v for _, v in juges)
+    facade, interne = (c for c, _ in juges)
+    assert dict(interne.f_locals) == {}
+    arguments = {"preparation", "nom", "resultat", "comptes", "lire_attributs_journal"}
+    assert not arguments & set(facade.f_locals)
+    assert not [
+        nom_local
+        for nom_local, valeur in facade.f_locals.items()
+        if _porte_la_fuite(valeur, marque=TEMOIN_B2_O)
+    ]
+
+
+def test_sl4b1b2b2_vider_cadres_pile_stdlib_profonde_sous_sophia_est_lineaire():
+    """P3-2 : une RecursionError de `copy.deepcopy` appele sous sophia porte ~8 000
+    cadres stdlib, tous attribues au paquet : `_vider_cadres` les vide tous, en
+    moins d'une seconde (quadratique avant P3 : 5,9 s mesures a 8 068 cadres)."""
+    espace = {"__name__": "sophia.banc_profond", "copy": copy}
+    exec("def copier(d):\n    tenu = d\n    copy.deepcopy(tenu)\n", espace)  # noqa: S102
+    profond = []
+    for _ in range(9000):
+        profond = [profond]
+    ancienne = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(inspect.stack(0)) + 8000)
+    try:
+        espace["copier"](profond)
+    except RecursionError as e:
+        erreur = e
+    else:
+        pytest.fail("pas de RecursionError")
+    finally:
+        sys.setrecursionlimit(ancienne)
+    cadres = _cadres_par_descripteurs(erreur)
+    stdlib = [c for c in cadres if c.f_globals.get("__name__") == "copy"]
+    assert len(stdlib) >= 7000
+    debut = time.perf_counter()
+    lc._vider_cadres(erreur)
+    duree = time.perf_counter() - debut
+    assert duree < 1.0, duree
+    assert [c for c in stdlib if c.f_locals] == []
+    (copier,) = [c for c in cadres if c.f_code.co_name == "copier"]
+    assert dict(copier.f_locals) == {}
+
+
+def test_sl4b1b2b2_vider_cadres_parcourt_la_cause_seule(monde):
+    """C4 : le rappel fait `raise ... from retenue` hors de tout except : `retenue`
+    n'est que `__cause__` (`__context__` None) ; ses cadres du paquet sont vides."""
+    nom, prep, repere = _b2(monde)
+    retenues = []
+
+    def rappel(*a):
+        retenue = _rejet_du_paquet_avec_temoin()
+        retenues.append(retenue)
+        raise RuntimeError("rappel") from retenue
+
+    with pytest.raises(RuntimeError) as erreur:
+        _accepter_b2(
+            prep, nom, _resultat_b2(repere), comptes=_ComptesQuiAppellent(rappel)
+        )
+    (retenue,) = retenues
+    assert erreur.value.__context__ is None
+    assert erreur.value.__cause__ is retenue
+    assert _fuites_du_graphe(erreur.value) == []
+    du_paquet = _cadres_du_paquet(retenue)
+    assert {c.f_code.co_name for c in du_paquet} >= {"lire_enveloppe", "_decoder"}
+    for cadre in du_paquet:
+        assert dict(cadre.f_locals) == {}, cadre.f_code.co_name
+
+
+@pytest.mark.parametrize("nom_module", ["absent", 42, None])
+def test_sl4b1b2b2_vider_cadres_globales_sans_nom_texte_sous_sophia_reste_intact(
+    nom_module,
+):
+    """C4 : un cadre dont les globales n'ont pas de `__name__` texte, appele par un
+    cadre `sophia.*`, est a l'appelant : intact ; le cadre du paquet est vide."""
+    anonyme = {"__builtins__": __builtins__}
+    if nom_module != "absent":
+        anonyme["__name__"] = nom_module
+    exec(  # noqa: S102
+        "def leve():\n    garde = 'valeur de l appelant'\n    raise ValueError(garde)\n",
+        anonyme,
+    )
+    paquet = {"__name__": "sophia.banc_nom", "leve": anonyme["leve"]}
+    exec("def appelle():\n    tenu = 'local du paquet'\n    leve()\n", paquet)  # noqa: S102
+    try:
+        paquet["appelle"]()
+    except ValueError as e:
+        erreur = e
+    lc._vider_cadres(erreur)
+    assert _cadre_nomme(erreur, "leve").f_locals.get("garde") == "valeur de l appelant"
+    assert dict(_cadre_nomme(erreur, "appelle").f_locals) == {}

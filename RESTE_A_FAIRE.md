@@ -1,13 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-11 (PR #14 fusionnee, main@601f5e3 ; SL4b1b2b decoupe)
+> Mis a jour le 2026-11-12 (main@3bbfb79 ; SL4b1b2b2 commite 16e1dd6, PR #16 ouverte, NON FUSIONNE)
 >
-> Etat present : V0-2b2b SL1 a SL4b1b2a fusionnes (PR #4 a PR #14 ; derniere : PR #14,
-> merge 601f5e3, bancs instables corriges). Sur la branche `v0-2b2b-sl4b1b2b` : SL4b1b2b1
-> (publication neutre, `magasin.py`) fait, portes vertes, 2 passes adverses consommees,
-> commite (9cd86dd), PR #15 ouverte, NON FUSIONNE. Reste : SL4b1b2b2 (enchainement `accepter_sortie`, A FAIRE),
-> puis claude-security sur SL4b1b ; SL4b2, SL5, V0-2c. VM a main@cfe4069 (moteur 2.1.322,
-> mesure VM n°1 faite).
+> Etat present : V0-2b2b SL1 a SL4b1b2b1 fusionnes (PR #4 a PR #15 ; derniere : PR #15,
+> merge 3bbfb79). Sur la branche `v0-2b2b-sl4b1b2b2` : SL4b1b2b2 (enchainement
+> `accepter_sortie`) fait, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE ; budget adverse 3/3
+> consomme, clos sans 4e passe sur decision de la personne (2026-11-12). Reste : appelant
+> d'`accepter_sortie` (SL4b2), claude-security sur SL4b1b (non lance), SL5, V0-2c ;
+> `re._cache` retient l'IBAN du document (lot a part). VM a main@cfe4069 (moteur 2.1.322).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -94,7 +94,7 @@
         - **Restes ouverts de SL4b1b2a** (lot fusionne : PR #13, cfe4069 ; preuve de crochet
           pure livree, `verifier_preuve_crochet`, `exiger_preuve_crochet`, `chemin_document`,
           `journal.Repere`/`reperer`/`relire_depuis`, codes `PREUVE_*`, `docs/EXPLOITATION.md` §2.6) :
-          - **Rien n'appelle encore `verifier_preuve_crochet`** : SL4b1b2b2 l'enchaine.
+          - `verifier_preuve_crochet` est appelee par `accepter_sortie` (SL4b1b2b2, non fusionne) ; l'appelant d'`accepter_sortie` reste a ecrire (SL4b2).
           - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
             autre document de la meme session non refuse ; `offset`/`limit` non toleres
             (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b2 (voir « A la personne /
@@ -110,26 +110,31 @@
           - claude-security : toujours prevu a la fin de SL4b1b2b2, sur l'ensemble SL4b1b ;
         - **SL4b1b2b** — decoupe par la personne le 2026-11-11 en b1 (publication neutre)
           puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
-          - **SL4b1b2b1 Publication neutre — fait sur la branche `v0-2b2b-sl4b1b2b`,
-            commite (9cd86dd), pousse, PR #15 ouverte, NON FUSIONNE** (archiver a la fusion).
-            `magasin.publier_sortie`, `sortie_presente`, `PublicationRefusee`,
-            `CodePublication` (SORTIES, PRESENTE, ECRITURE) ; portes vertes, 2 passes
-            adverses consommees (budget clos). Fichiers : `src/sophia/magasin.py`,
-            `tests/test_magasin.py` (bancs `test_pub_`). `depot.py`, `lecteur_claude_code.py`,
-            `docs/EXPLOITATION.md` non touches.
-          - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — A FAIRE**
-            (apres b1 fusionne). Contrat de l'expert condense au registre
-            `/home/aschnt/projets/registres/sophia-sl4b1b2.md`, section « Expert-domaine
-            SL4b1b2b » : nom/type -> `lire_enveloppe` -> rc non nul = refus `MOTEUR_CODE` ->
-            `verifier_preuve_crochet` (avant validation) -> `sortie_presente` -> relecture
-            des octets du document par fd de la boite -> `ranger_sortie` -> `publier_sortie`.
-            Inclut la mise a jour de la docstring du module `lecteur_claude_code.py`
-            (l.11-12) et de `docs/EXPLOITATION.md` §2.6. Puis **claude-security sur
-            l'ensemble SL4b1b**.
-          - **Residuels de b1 rattaches a b2** : `sortie_presente` False != publiable (0500,
-            ENOSPC) -> orphelins du magasin a chaque reprise ; cadres de la trace de
-            `PublicationRefusee` (locale `sortie`) -> `accepter_sortie` doit `clear_frames`
-            ou ne jamais formater la trace.
+          - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — fait sur la branche
+            `v0-2b2b-sl4b1b2b2`, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE** (archiver a la fusion).
+            Livre : `accepter_sortie` / `_accepter` (nom/type -> `lire_enveloppe` -> rc non nul = refus
+            `MOTEUR_CODE` -> `verifier_preuve_crochet` -> `sortie_presente` -> `_relire_document`/
+            `_lire_conforme` par fd de la boite (`_dans_la_boite`) -> `ranger_sortie` -> `publier_sortie`),
+            refus classes ENVELOPPE/MOTEUR_CODE/SORTIE/MAGASIN/SORTIES/SORTIE_PRESENTE/PUBLICATION ;
+            hygiene des traces par `_vider_cadres` / `_cadre_de_sophia` (cadres du paquet `sophia`
+            vides, verdict memorise par appel). Tests `-k sl4b1b2b2` 213 verts, lint et format verts
+            (dernier delta du testeur P3). Budget adverse 3/3 consomme ; decision de la personne du
+            2026-11-12 : corriger et clore SANS 4e passe adverse (porte sautee, annoncee). Le
+            docstring du module et `docs/EXPLOITATION.md` §2.6 sont modifies (commites dans 16e1dd6).
+            **L'appelant d'`accepter_sortie` reste a ecrire (SL4b2).** Puis claude-security sur SL4b1b
+            (NON lance dans ce lot : toujours a faire).
+          - **Residuels de SL4b1b2b2, rattaches a SL4b2 sauf mention** :
+            - orphelins du magasin sur refus apres rangement (sans borne si reessai) ; `non_retires` jete ;
+            - `comptes` mal forme classe `SORTIE` (**a la personne**) ;
+            - classement des `OSError` (`PREUVE_JOURNAL`, `SORTIES` sans errno) ;
+            - divergence `ILLISIBLE`/`NON_CONFORME` entre `lancer_lecteur` et `accepter_sortie` ;
+            - `RecursionError` pres de la limite classee en defaut de donnee ;
+            - hygiene : rappels de l'appelant non vides, `__context__` vers l'exception de l'appelant
+              non detache, generateurs stdlib non attribues, `__main__`, `KeyboardInterrupt` pendant le
+              vidage perdue ;
+            - **ecart accepte par l'orchestrateur** (critere « cadre stdlib sous sophia ») : **a faire
+              valider par la personne** ;
+            - import du prive `depot._etat_conforme` (C6).
           - **Residuels de b1 rattaches a SL4b2** : lister `sorties` sous le verrou rl (nom
             visible non durable entre le lien et le fsync du repertoire) ; fenetre
             d'interruption entre `os.link` et le `try` ; cles non-str imbriquees non
@@ -539,6 +544,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
+- **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
+  lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
+  document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
+  niveau du module. A traiter dans un lot a part.
+- **claude-security sur l'ensemble SL4b1b** : toujours A FAIRE (non lance dans SL4b1b2b2).
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
   manuels de correctif par T6 et par le testeur de V0-2b1). Les `zones_de_risque` sont

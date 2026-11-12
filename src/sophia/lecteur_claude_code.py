@@ -8,8 +8,10 @@ lectures qui fondent le lancement (chemins et verrou, reglages geres, settings d
 config dir, journal, document), reecrit le profil du Lecteur, relit la version du
 moteur, prend un repere du journal (`journal.reperer`), puis lance `-p` a arguments
 fixes et rend les octets de stdout, ceux de stderr (bornes), le code de sortie et le
-repere, sans les interpreter : `lire_enveloppe`, la validation et le classement de
-stderr sont des lots suivants.
+repere, sans les interpreter. `accepter_sortie` les interprete (SL4b1b2b2) : enveloppe
+(`lire_enveloppe`), code de sortie, preuve de crochet, sortie deja publiee, octets du
+document relus, puis `magasin.ranger_sortie` et `magasin.publier_sortie` ; il rend le
+nom publie. Le classement de stderr et des refus est de SL4b2.
 
 `verifier_preuve_crochet` relit le journal depuis ce repere et exige que les crochets
 du Lecteur aient permis, pour la session de l'enveloppe, le `Read` du document
@@ -45,6 +47,7 @@ import selectors
 import signal
 import stat
 import subprocess
+import sys
 import termios
 import time
 import traceback
@@ -52,9 +55,11 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from types import FrameType
+from typing import Literal
 
-from sophia.depot import document_conforme
-from sophia.document import NOM_DOCUMENT
+from sophia.depot import _etat_conforme, document_conforme
+from sophia.document import NOM_DOCUMENT, TAILLE_MAX_DOCUMENT, nom_document
 from sophia.journal import (
     ABSENT,
     APPELANT_PRINCIPAL,
@@ -92,6 +97,15 @@ from sophia.lanceur import (
     prendre_verrou,
     verifier_version_moteur,
 )
+from sophia.magasin import (
+    AUCUN_COMPTE,
+    CodePublication,
+    MagasinRefuse,
+    PublicationRefusee,
+    publier_sortie,
+    ranger_sortie,
+    sortie_presente,
+)
 from sophia.politique import ClasseAction, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
@@ -104,7 +118,14 @@ from sophia.repertoires import (
     exiger_repertoire_prive,
     ouvrir_repertoire,
 )
-from sophia.sortie_claude_code import ENVELOPPE_MAX, schema_json_lecteur
+from sophia.sortie_claude_code import (
+    ENVELOPPE_MAX,
+    CodeEnveloppe,
+    EnveloppeRejetee,
+    lire_enveloppe,
+    schema_json_lecteur,
+)
+from sophia.sortie_lecteur import CodeRejet, SortieRejetee
 
 # Le seul fichier de reglages geres que le lanceur compare au rendu.
 CHEMIN_MANAGED = Path("/etc/claude-code/managed-settings.json")
@@ -175,19 +196,48 @@ class CodeLecture(StrEnum):
     # Journal absent, illisible, remplace, altere ou au-dela de `FENETRE_MAX`, verrou
     # non obtenu, ou `PreToolUse` de la session d'un autre principal ou appelant.
     PREUVE_JOURNAL = "preuve_journal"
+    # Acceptation de la sortie (`accepter_sortie`), apres la preuve pour les cinq
+    # derniers (SORTIE, MAGASIN, SORTIES, SORTIE_PRESENTE, PUBLICATION). Classement
+    # reporte a SL4b2. `detail` : le code de la couche refusante, quand il y en a un.
+    # Enveloppe refusee par `lire_enveloppe` (`CodeEnveloppe`).
+    ENVELOPPE = "enveloppe"
+    # Enveloppe de succes, code de sortie non nul (decision de la personne, 2026-11-11).
+    MOTEUR_CODE = "moteur_code"
+    # Sortie refusee par la validation ou le rebatissage (`CodeRejet`).
+    SORTIE = "sortie"
+    # `MagasinRefuse` ou `OSError` du rangement des textes.
+    MAGASIN = "magasin"
+    # Les trois suivants (SORTIES, SORTIE_PRESENTE, PUBLICATION) portent un
+    # `CodePublication` en `detail`, sauf SORTIE_PRESENTE au pre-controle. `sorties`
+    # absent, lien ou non prive.
+    SORTIES = "sorties"
+    # La sortie du document est deja publiee : rien n'est ecrase. `detail` None au
+    # pre-controle (`sortie_presente` vrai), `CodePublication.PRESENTE` a la
+    # publication.
+    SORTIE_PRESENTE = "sortie_presente"
+    # Toute autre panne de la publication (`ECRITURE`).
+    PUBLICATION = "publication"
 
 
 class LectureRefusee(Exception):
     """Le Lecteur n'a pas ete lance, ou son lancement a ete arrete, ou ce qu'il a
-    rendu n'est pas accepte (preuve de crochet).
+    rendu n'est pas accepte (preuve de crochet, `accepter_sortie`).
 
-    Ne porte que `code` : `str()` le rend, `args` ne contient rien d'autre. La cause,
-    s'il y en a une, est chainee par `from`, jamais recopiee ; aucune ne vient de
-    stdout ni de stderr du moteur."""
+    Ne porte que `code` et `detail` : `str()` rend `code`, `args` ne contient rien
+    d'autre que lui. `detail`, pose par `accepter_sortie` seul, est le code ferme de
+    la couche qui refuse (`CodeEnveloppe`, `CodeRejet`, `CodePublication`), jamais
+    le chemin d'un `SortieRejetee` ni un texte. La cause, s'il y en a une, est
+    chainee par `from`, jamais recopiee ; aucune ne vient de stdout ni de stderr du
+    moteur."""
 
-    def __init__(self, code: CodeLecture) -> None:
+    def __init__(
+        self,
+        code: CodeLecture,
+        detail: CodeEnveloppe | CodeRejet | CodePublication | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
+        self.detail = detail
 
     def __str__(self) -> str:
         return str(self.code)
@@ -421,15 +471,20 @@ def _revalider(preparation: PreparationLecteur, settings: str) -> None:
         raise LectureRefusee(CodeLecture.CHEMINS) from erreur
 
 
-def _lire_sans_lien(fichier: Path, maximum: int) -> tuple[os.stat_result, bytes]:
-    """L'etat et les octets de `fichier`, regulier, d'au plus `maximum` octets, ouvert
-    sans suivre de lien au dernier composant (`O_NOFOLLOW` ; les ancetres, si).
+def _lire_sans_lien(
+    fichier: Path | str, maximum: int, *, dir_fd: int | None = None
+) -> tuple[os.stat_result, bytes]:
+    """L'etat et les octets de `fichier` (relatif a `dir_fd` s'il est donne),
+    regulier, d'au plus `maximum` octets, ouvert sans suivre de lien au dernier
+    composant (`O_NOFOLLOW` ; les ancetres, si).
 
     `OSError` si l'ouverture ou une lecture echoue, `ValueError` s'il n'est pas
     regulier ou depasse `maximum`. `O_NONBLOCK` : un FIFO ne bloque pas l'ouverture
     (meme raison que `lecture.lire_octets_regulier`)."""
     descripteur = os.open(
-        fichier, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fichier,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        dir_fd=dir_fd,
     )
     try:
         etat = os.fstat(descripteur)
@@ -511,10 +566,56 @@ def _exiger_dossier_managed(dossier: Path) -> None:
 
 
 def _exiger_document(lecteur: Path, nom: str) -> None:
-    """Exige `nom` dans la boite d'entree de `lecteur`, conforme au depot.
+    """Exige `nom` dans la boite d'entree de `lecteur`, conforme au depot
+    (`document_conforme`), sans le garder. Codes de `_dans_la_boite`."""
+    _dans_la_boite(lecteur, nom, document_conforme)
+
+
+def _relire_document(lecteur: Path, nom: str) -> bytes:
+    """Les octets du document `nom` de la boite d'entree de `lecteur`, conformes au
+    depot : ce que `document_conforme` exige, sur les octets rendus (codes de
+    `_dans_la_boite`).
+
+    Ouvert par descripteur dans la boite, sans suivre de lien, `O_NONBLOCK`
+    (`_lire_sans_lien`) ; regulier, un seul lien, 0400 (`depot._etat_conforme`), au
+    plus `TAILLE_MAX_DOCUMENT` octets, et `nom_document` des octets egal a `nom` :
+    l'empreinte et l'extension sont celles des octets lus, pas d'une lecture
+    anterieure. Lus en entier en memoire (10 Mio au plus)."""
+    return _dans_la_boite(lecteur, nom, _lire_conforme)
+
+
+def _lire_conforme(boite: int, nom: str) -> bytes | Literal[False]:
+    """Les octets de `nom` dans `boite`, ou `False` sur une alteration attestee.
+
+    Comme `document_conforme` a l'ouverture : une ouverture en echec est une
+    alteration si l'etat du nom, lu sans suivre de lien, n'est pas conforme ; sinon
+    elle remonte (`FileNotFoundError` pour un nom absent). Contrairement a lui, un
+    echec de `fstat` ou de lecture est juge de la meme facon (`False`, donc
+    NON_CONFORME pour `accepter_sortie`) la ou `document_conforme` le laisse
+    remonter (ILLISIBLE pour `lancer_lecteur`)."""
+    try:
+        etat, octets = _lire_sans_lien(nom, TAILLE_MAX_DOCUMENT, dir_fd=boite)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        if not _etat_conforme(os.stat(nom, dir_fd=boite, follow_symlinks=False)):
+            return False
+        raise
+    except ValueError:
+        # Non regulier ou au-dela de `TAILLE_MAX_DOCUMENT` (`_lire_sans_lien`).
+        return False
+    if not _etat_conforme(etat) or nom_document(octets) != nom:
+        return False
+    return octets
+
+
+def _dans_la_boite[T](
+    lecteur: Path, nom: str, examiner: Callable[[int, str], T | Literal[False]]
+) -> T:
+    """Ouvre la boite d'entree de `lecteur` et rend `examiner(boite, nom)`.
 
     La boite s'ouvre par descripteur, sans suivre de lien. Boite absente ou document
-    absent : `DOCUMENT_ABSENT` ; alteration attestee par `document_conforme` (lien,
+    absent : `DOCUMENT_ABSENT` ; alteration attestee (`examiner` rend `False` : lien,
     non regulier, autre mode, plusieurs liens, trop grand, empreinte fausse) :
     `DOCUMENT_NON_CONFORME` ; document qui ne se lit pas autrement :
     `DOCUMENT_ILLISIBLE`, une panne. Une boite qui ne s'ouvre pas pour une autre
@@ -537,13 +638,14 @@ def _exiger_document(lecteur: Path, nom: str) -> None:
             except (LancementRefuse, OSError) as erreur:
                 raise LectureRefusee(CodeLecture.CHEMINS) from erreur
             try:
-                conforme = document_conforme(boite, nom)
+                examine = examiner(boite, nom)
             except FileNotFoundError as erreur:
                 raise LectureRefusee(CodeLecture.DOCUMENT_ABSENT) from erreur
             except OSError as erreur:
                 raise LectureRefusee(CodeLecture.DOCUMENT_ILLISIBLE) from erreur
-            if not conforme:
+            if examine is False:
                 raise LectureRefusee(CodeLecture.DOCUMENT_NON_CONFORME)
+            return examine
         finally:
             os.close(boite)
     finally:
@@ -869,6 +971,269 @@ def verifier_preuve_crochet(
         session=session,
         document=chemin_document(preparation.chemins.lecteur, nom),
     )
+
+
+# Le code de `accepter_sortie` pour chaque refus de la publication.
+_CODES_PUBLICATION = {
+    CodePublication.SORTIES: CodeLecture.SORTIES,
+    CodePublication.PRESENTE: CodeLecture.SORTIE_PRESENTE,
+    CodePublication.ECRITURE: CodeLecture.PUBLICATION,
+}
+
+
+def accepter_sortie(
+    preparation: PreparationLecteur,
+    nom: str,
+    resultat: ResultatMoteur,
+    *,
+    comptes: Mapping[str, str] = AUCUN_COMPTE,
+    lire_attributs_journal: LireAttributs = lire_attributs_fd,
+) -> str:
+    """Accepte ce que `lancer_lecteur` a rendu pour le document `nom` : range ses
+    textes dans le magasin de `preparation`, publie la sortie rebatie dans ses
+    sorties, et rend le nom publie (`magasin.publier_sortie`).
+
+    Dans l'ordre, le premier echec levant `LectureRefusee` : `nom` hors
+    `NOM_DOCUMENT` (`DOCUMENT_NOM`) ; `lire_enveloppe` sur stdout, au plus
+    `ENVELOPPE_MAX` octets (`ENVELOPPE`, `detail` : le `CodeEnveloppe`) ; code de
+    sortie non nul malgre une enveloppe de succes (`MOTEUR_CODE`) ; la preuve de
+    crochet de la session de l'enveloppe depuis `resultat.repere`
+    (`verifier_preuve_crochet`, ses codes), avant toute validation : une sortie
+    rendue sans crochets n'incrimine pas le document ; la sortie deja publiee
+    (`magasin.sortie_presente` : `SORTIE_PRESENTE`, ou `SORTIES`) ; les octets du
+    document relus dans la boite d'entree (`_relire_document`, codes de
+    `_dans_la_boite`) ; `magasin.ranger_sortie`, sans aucun emetteur connu (D9) et
+    avec `comptes` (`SortieRejetee` : `SORTIE`, `detail` : son `CodeRejet` ;
+    `MagasinRefuse` ou `OSError` : `MAGASIN`) ; enfin `magasin.publier_sortie`
+    (`SORTIES`, `SORTIE_PRESENTE` ou `PUBLICATION`, `detail` : le
+    `CodePublication`). Le verrou de `preparation` n'est ni repris ni relache, les
+    chemins ne sont pas revalides ici (`lancer_lecteur` l'a fait).
+
+    Orphelins : `sortie_presente` faux n'assure pas que la publication reussira
+    (sorties 0500, disque plein, `EOPNOTSUPP`). Les textes sont alors deja ranges,
+    sous des references que nulle sortie publiee ne designe, et rien ne les retire :
+    chaque nouvel essai du meme document en range d'autres. Ecart documente, non
+    traite (le magasin n'a pas de retrait) : `PUBLICATION` et `SORTIES` apres le
+    rangement laissent des orphelins, comme un `MAGASIN` dont `non_retires` n'est
+    pas vide. `SORTIE_PRESENTE` a la publication (course) et `KeyboardInterrupt` ou
+    `MemoryError` apres le rangement en laissent aussi.
+
+    Causes chainees : `PREUVE_JOURNAL` (`verifier_preuve_crochet` : l'exception du
+    journal, qui retient sa fenetre) ; `CHEMINS`, `DOCUMENT_ABSENT` et
+    `DOCUMENT_ILLISIBLE` (`_dans_la_boite` : l'`OSError` du systeme de fichiers,
+    dont le `filename` est le nom du document, jamais son contenu, ou le
+    `LancementRefuse` des chemins). Ils sont leves `from erreur` dans leur `except` :
+    la cause est aussi leur `__context__`. Les autres refus n'ont pas de cause et
+    sont leves hors de tout `except` du module : leur `__context__` est `None`, ou
+    l'exception que l'appelant traitait a l'appel (dans un `except`, un `finally`
+    ou un `__exit__` en propagation : chainage de Python) ; pour un refus a cause,
+    celle-ci est un cran plus loin, au `__context__` de la cause. Elle n'est pas
+    detachee.
+
+    Sur toute exception, les cadres du paquet `sophia` de tout le graphe de
+    l'exception (causes, contextes, sous-exceptions d'un groupe, celles de
+    l'appelant comprises) sont vides, et avec eux les cadres de la bibliotheque
+    standard qu'ils appellent par une chaine de `f_back` (`_vider_cadres`,
+    `_cadre_de_sophia`) ; un generateur de la bibliotheque standard n'a pas de
+    `f_back` et reste non vide, comme tout cadre qui s'execute. Si la lecture du
+    graphe leve (`MemoryError`, exception ou globales de l'appelant piegees), seuls
+    les cadres deja choisis sont vides, et ce qui a leve est avale : l'exception
+    d'origine sort quand meme, et une `KeyboardInterrupt` arrivee pendant le
+    vidage est perdue. Le cadre de `accepter_sortie`, qui s'execute, delie ses
+    arguments avant de relever, dans tous les cas. Restent a l'appelant, non
+    vides : ses propres cadres, dont ceux de `lire_attributs_journal` ou de
+    `comptes` executes pendant l'appel, qui peuvent retenir ce que le module leur
+    passe ; et le contenu de son exception, chainee comme dit plus haut. Une
+    `ValueError` qui n'est pas un `SortieRejetee` (`rebatir_pour_sophia`) est un
+    defaut de notre code et remonte, comme `KeyboardInterrupt` et `MemoryError`.
+    Rien n'est journalise.
+    """
+    try:
+        return _accepter(
+            preparation,
+            nom,
+            resultat,
+            comptes=comptes,
+            lire_attributs_journal=lire_attributs_journal,
+        )
+    except BaseException as erreur:
+        try:
+            _vider_cadres(erreur)
+        except BaseException:  # noqa: BLE001, S110 - au mieux : l'origine sort.
+            # Ce que leve `_vider_cadres`, apres avoir vide ce qu'il avait choisi,
+            # y compris `KeyboardInterrupt`, est avale : l'exception d'origine
+            # reste celle que releve le `raise` nu (mesure le 2026-11-12, Python
+            # 3.14.7).
+            pass
+        finally:
+            # Le cadre courant ne se vide pas (il s'execute) : on delie ses
+            # arguments avant le `raise` nu, pour que la trace n'en retienne rien.
+            del preparation, nom, resultat, comptes, lire_attributs_journal
+        raise
+
+
+def _accepter(
+    preparation: PreparationLecteur,
+    nom: str,
+    resultat: ResultatMoteur,
+    *,
+    comptes: Mapping[str, str],
+    lire_attributs_journal: LireAttributs,
+) -> str:
+    """Le corps de `accepter_sortie`. Chaque refus est decide dans son `except` et
+    leve apres lui (motif `magasin._encoder`)."""
+    if type(nom) is not str or not NOM_DOCUMENT.fullmatch(nom):
+        raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
+    chemins = preparation.chemins
+    enveloppe: CodeEnveloppe | None = None
+    try:
+        session, brut = lire_enveloppe(resultat.stdout, ENVELOPPE_MAX)
+    except EnveloppeRejetee as erreur:
+        enveloppe = erreur.code
+    if enveloppe is not None:
+        raise LectureRefusee(CodeLecture.ENVELOPPE, enveloppe)
+    if resultat.code != 0:
+        raise LectureRefusee(CodeLecture.MOTEUR_CODE)
+    verifier_preuve_crochet(
+        preparation,
+        resultat.repere,
+        session=session,
+        nom=nom,
+        lire_attributs=lire_attributs_journal,
+    )
+    publication: CodePublication | None = None
+    try:
+        presente = sortie_presente(chemins.sorties, nom)
+    except PublicationRefusee as erreur:
+        publication = erreur.code
+    if publication is not None:
+        raise LectureRefusee(_CODES_PUBLICATION[publication], publication)
+    if presente:
+        raise LectureRefusee(CodeLecture.SORTIE_PRESENTE)
+    octets = _relire_document(chemins.lecteur, nom)
+    refus: CodeLecture | None = None
+    rejet: CodeRejet | None = None
+    try:
+        sortie = ranger_sortie(
+            brut,
+            magasin=chemins.magasin,
+            document=octets,
+            emetteurs=frozenset(),
+            comptes=comptes,
+        )
+    except SortieRejetee as erreur:
+        # Avant tout `except ValueError` : `SortieRejetee` en est une.
+        refus, rejet = CodeLecture.SORTIE, erreur.code
+    except MagasinRefuse, OSError:
+        refus = CodeLecture.MAGASIN
+    if refus is not None:
+        raise LectureRefusee(refus, rejet)
+    try:
+        publie = publier_sortie(chemins.sorties, nom, sortie)
+    except PublicationRefusee as erreur:
+        publication = erreur.code
+    if publication is not None:
+        raise LectureRefusee(_CODES_PUBLICATION[publication], publication)
+    return publie
+
+
+# Descripteurs de base du graphe d'une exception : une sous-classe peut redefinir
+# `__cause__`, `__context__`, `__traceback__`, `exceptions` ou `__class__` par une
+# propriete, pas ces descripteurs, qui lisent le champ C de l'objet (mesure le
+# 2026-11-12, Python 3.14.7 : propriete qui leve contournee).
+_CAUSE = BaseException.__dict__["__cause__"].__get__
+_CONTEXTE = BaseException.__dict__["__context__"].__get__
+_TRACE = BaseException.__dict__["__traceback__"].__get__
+_SOUS_EXCEPTIONS = BaseExceptionGroup.__dict__["exceptions"].__get__
+
+
+def _vider_cadres(erreur: BaseException) -> None:
+    """Vide, dans tout le graphe de `erreur` (`__cause__`, `__context__`,
+    sous-exceptions d'un `BaseExceptionGroup`, chaque noeud une fois), les cadres
+    de trace que `_cadre_de_sophia` attribue au paquet ; les autres sont laisses
+    tels quels : ceux de l'appelant, et ceux de la bibliotheque standard que
+    `_cadre_de_sophia` n'attribue pas (generateur, dont le `f_back` vaut `None`).
+    Le critere est le code du cadre, pas l'exception qui le porte : il ne depend
+    pas de savoir quelles exceptions precedent l'appel. Un cadre qui s'execute ou
+    suspendu (generateur) leve `RuntimeError` a `clear` et reste tel quel (mesure,
+    Python 3.14.7).
+
+    Le graphe se lit par les descripteurs de base (`_CAUSE`, `_CONTEXTE`, `_TRACE`,
+    `_SOUS_EXCEPTIONS`, `type` plutot que `__class__`) : les proprietes d'une
+    exception de l'appelant ne sont pas appelees. Les cadres sont tous choisis
+    avant d'en vider aucun : le choix remonte les `f_back`, qu'un cadre vide garde
+    (mesure, Python 3.14.7), sans en dependre. Si le choix leve (`MemoryError`,
+    globales piegees), ce qui est deja choisi est vide (`finally`), puis
+    l'exception sort : `accepter_sortie` l'avale."""
+    a_vider: list[FrameType] = []
+    try:
+        vues: set[int] = set()
+        verdicts: dict[FrameType, bool] = {}
+        restantes: list[BaseException | None] = [erreur]
+        while restantes:
+            courante = restantes.pop()
+            if courante is None or id(courante) in vues:
+                continue
+            vues.add(id(courante))
+            trace = _TRACE(courante)
+            while trace is not None:
+                if _cadre_de_sophia(trace.tb_frame, verdicts):
+                    a_vider.append(trace.tb_frame)
+                trace = trace.tb_next
+            restantes += (_CAUSE(courante), _CONTEXTE(courante))
+            if issubclass(type(courante), BaseExceptionGroup):
+                restantes += _SOUS_EXCEPTIONS(courante)
+    finally:
+        for cadre in a_vider:
+            try:
+                cadre.clear()
+            except RuntimeError:
+                pass
+
+
+def _cadre_de_sophia(
+    cadre: FrameType | None, verdicts: dict[FrameType, bool] | None = None
+) -> bool:
+    """Vrai si `cadre` execute du code du paquet `sophia` (`__name__` de ses
+    globales : `sophia` ou `sophia.*`), ou de la bibliotheque standard appelee,
+    par ses `f_back`, depuis un tel cadre : `json.decoder.raw_decode` tient en
+    local le texte que `json.loads` recoit d'un module `sophia.*` (mesure, Python
+    3.14.7), ce que fait `sortie_claude_code._decoder` avec stdout. Le premier cadre
+    remonte qui n'est ni l'un ni l'autre (appelant, rappel, `__main__`, globales
+    sans `__name__` texte) tranche : faux. Le `f_back` d'une fonction terminee
+    reste lisible ; celui d'un generateur, termine ou suspendu, vaut `None` (mesure
+    le 2026-11-12, Python 3.14.7) : un generateur de la bibliotheque standard
+    appele sous `sophia` n'est pas attribue, faux.
+
+    `verdicts` memorise, pour la duree d'un appel de `_vider_cadres`, le verdict de
+    chaque cadre remonte : tous les cadres d'une meme remontee ont le verdict du
+    cadre qui tranche, et une remontee s'arrete au premier cadre deja tranche. La
+    remontee de toute une trace est ainsi lineaire. Les cles sont les cadres eux-
+    memes (`FrameType` n'est pas sous-classable et hache par identite), qui restent
+    donc vivants tant que `verdicts` l'est. `__name__` se lit par `dict.get`, pas
+    par le `get` d'une sous-classe de `dict`."""
+    if verdicts is None:
+        verdicts = {}
+    remontes: list[FrameType] = []
+    verdict = False
+    while cadre is not None:
+        connu = verdicts.get(cadre)
+        if connu is not None:
+            verdict = connu
+            break
+        remontes.append(cadre)
+        module = dict.get(cadre.f_globals, "__name__")
+        if type(module) is not str:
+            break
+        if module == "sophia" or module.startswith("sophia."):
+            verdict = True
+            break
+        if module.partition(".")[0] not in sys.stdlib_module_names:
+            break
+        cadre = cadre.f_back
+    for remonte in remontes:
+        verdicts[remonte] = verdict
+    return verdict
 
 
 def _exiger_sigchld_suivi() -> None:
