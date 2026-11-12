@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, TextIO
 
-from sophia.agents import AGENT_PRINCIPAL
+from sophia.agents import AGENT_PRINCIPAL, PRINCIPAL_LECTEUR
 from sophia.journal import FICHIER as FICHIER_JOURNAL
 from sophia.journal import (
     FS_APPEND_FL,
@@ -80,8 +80,6 @@ CONTENU_EXECUTION_SOPHIA = frozenset(
     }
 )
 CONTENU_EXECUTION_LECTEUR = CONTENU_EXECUTION_SOPHIA | {BOITE_ENTREE}
-# Le fil principal du profil du Lecteur : l'autre nom de `agents.PRINCIPAUX`.
-PRINCIPAL_LECTEUR = "lecteur"
 # Large pour un etat de compte dedie, sans permettre d'epuiser la memoire.
 TAILLE_MAX_LUE = 16 * 2**20
 MOTEUR = "claude"
@@ -1384,11 +1382,14 @@ def preparer_lancement(
         execution=chemins.execution,
         journal=chemins.journal,
     )
+    # Sans document : toute lecture est refusee jusqu'a ce que `lancer_lecteur`
+    # reecrive le profil pour le document qu'il traite (registre SL4b2, decision A2).
     profil_lecteur = rendre_profil(
         principal=PRINCIPAL_LECTEUR,
         commande_crochet=crochet,
         execution=chemins.lecteur,
         journal=chemins.journal,
+        document=None,
     )
     environnement = construire_environnement(base, chemins.config)
     commande = construire_commande(environnement)

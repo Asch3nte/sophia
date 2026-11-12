@@ -46,11 +46,19 @@ LECTEUR = Appelant("lecteur", True)
 LECTEUR_SOUS_AGENT = Appelant("lecteur", False)
 
 
-def decider(appelant, operation, *, agents, boite, principal=AGENT_PRINCIPAL):
+def decider(
+    appelant, operation, *, agents, boite, principal=AGENT_PRINCIPAL, document=None
+):
     """`decider` dans la session sophia, sauf `principal` explicite. Les bancs du
-    principal attendu lui-meme (obligatoire, type, ensemble) appellent `decider_reel`."""
+    principal attendu lui-meme (obligatoire, type, ensemble) appellent `decider_reel`.
+    `document` : le document que la session traite (SL4b2a) ; `_lire` nomme `DOC`."""
     return decider_reel(
-        appelant, operation, agents=agents, boite=boite, principal=principal
+        appelant,
+        operation,
+        agents=agents,
+        boite=boite,
+        principal=principal,
+        document=document,
     )
 
 
@@ -75,14 +83,17 @@ def boite(tmp_path):
     return racine
 
 
-def _lire(appelant, chemin, boite, agents=AGENTS, principal="lecteur"):
-    """Un Read, par defaut dans la session du Lecteur."""
+def _lire(appelant, chemin, boite, agents=AGENTS, principal="lecteur", document=DOC):
+    """Un Read, par defaut dans la session du Lecteur qui traite `DOC`. Depuis SL4b2a,
+    la lecture n'est permise que sur le document nomme : les refus de ce fichier qui
+    ne nomment pas de motif gardent ainsi leur cause d'avant, pas `autre_document`."""
     return decider(
         appelant,
         LireDocument(Path(chemin)),
         agents=agents,
         boite=boite,
         principal=principal,
+        document=document,
     )
 
 
@@ -680,3 +691,130 @@ def test_un_sous_agent_qui_aurait_un_contrat_ne_rend_pas_sa_sortie_pour_autant(b
     )
     _refuse(d, Motif.DROIT_ABSENT)
     assert delegue.contrat_sortie is not None
+
+
+# --- SL4b2a : la session ne lit que le document qu'elle traite ---------------------
+#
+# Contrat (registre SL4b2) : `LireDocument` garde l'ordre droit, `_sous_boite`, nom,
+# empreinte. Le nom (`chemin.name == document`) est juge APRES `_sous_boite` ; `None`
+# (profil sans document) refuse toute lecture ; un autre document est `AUTRE_DOCUMENT`.
+
+
+@pytest.fixture
+def boite_a_deux_documents(boite):
+    autre_contenu = b"%PDF-1.7\nautre\n"
+    autre = hashlib.sha256(autre_contenu).hexdigest() + ".pdf"
+    (boite / autre).write_bytes(autre_contenu)
+    (boite / autre).chmod(0o400)
+    assert autre != DOC
+    return boite, autre
+
+
+def test_le_document_nomme_est_permis_et_l_autre_est_autre_document(
+    boite_a_deux_documents,
+):
+    boite, autre = boite_a_deux_documents
+    d = _lire(LECTEUR, boite / DOC, boite, document=DOC)
+    assert d == Decision(Verdict.PERMIS, ClasseAction.LECTURE, None)
+    d = _lire(LECTEUR, boite / autre, boite, document=DOC)
+    assert d == Decision(Verdict.REFUSE, ClasseAction.LECTURE, Motif.AUTRE_DOCUMENT)
+    # Symetrique : le contrat vise le nom, pas le premier document venu.
+    assert _lire(LECTEUR, boite / autre, boite, document=autre).verdict is (
+        Verdict.PERMIS
+    )
+    d = _lire(LECTEUR, boite / DOC, boite, document=autre)
+    assert d.motif is Motif.AUTRE_DOCUMENT
+
+
+def test_sans_document_toute_lecture_est_autre_document(boite_a_deux_documents):
+    boite, autre = boite_a_deux_documents
+    for nom in (DOC, autre):
+        d = _lire(LECTEUR, boite / nom, boite, document=None)
+        assert d == Decision(Verdict.REFUSE, ClasseAction.LECTURE, Motif.AUTRE_DOCUMENT)
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["", ".", "..", f"sous/{DOC}", f"/{DOC}", DOC.upper(), DOC + "\n", DOC[:-1]],
+    ids=repr,
+)
+def test_un_nom_qui_n_est_pas_exactement_le_nom_du_chemin_ne_permet_pas(
+    boite, document
+):
+    d = _lire(LECTEUR, boite / DOC, boite, document=document)
+    _refuse(d, Motif.AUTRE_DOCUMENT)
+
+
+def test_hors_boite_prime_sur_autre_document(tmp_path, boite):
+    # Le nom serait le bon, mais le chemin n'est pas direct dans la boite.
+    _refuse(_lire(LECTEUR, boite / "sous" / DOC, boite, document=DOC), Motif.HORS_BOITE)
+    _refuse(
+        _lire(LECTEUR, boite.parent / "boite_entree_bis" / DOC, boite, document=DOC),
+        Motif.HORS_BOITE,
+    )
+
+
+def test_un_lien_au_nom_du_document_nomme_ne_contourne_pas_la_boite(boite):
+    (boite / "lien.pdf").symlink_to(boite / DOC)
+    _refuse(
+        _lire(LECTEUR, boite / "lien.pdf", boite, document="lien.pdf"), Motif.HORS_BOITE
+    )
+    # Et le lien ne rend pas le document cible lisible sous un autre nom.
+    _refuse(
+        _lire(LECTEUR, boite / DOC, boite, document="lien.pdf"), Motif.AUTRE_DOCUMENT
+    )
+
+
+def test_l_ordre_est_sous_boite_puis_nom_puis_empreinte(boite_a_deux_documents):
+    boite, autre = boite_a_deux_documents
+    (boite / autre).chmod(0o600)
+    (boite / autre).write_bytes(b"contenu altere")  # nom ne correspond plus
+    (boite / autre).chmod(0o400)
+    _refuse(_lire(LECTEUR, boite / autre, boite, document=DOC), Motif.AUTRE_DOCUMENT)
+    _refuse(
+        _lire(LECTEUR, boite / autre, boite, document=autre), Motif.DOCUMENT_INVALIDE
+    )
+
+
+@pytest.mark.parametrize("document", [DOC, None, "autre.pdf"], ids=repr)
+def test_le_droit_prime_sur_le_nom_et_la_session_sophia_ne_lit_personne(
+    boite, document
+):
+    for agent in AGENTS:
+        appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
+        d = _lire(appelant, boite / DOC, boite, AGENTS, "sophia", document=document)
+        _refuse(d)
+        assert d.motif is not Motif.AUTRE_DOCUMENT, agent.nom
+    # Session sophia, appelant « lecteur » principal : inconnu, jamais le nom.
+    d = _lire(LECTEUR, boite / DOC, boite, AGENTS, "sophia", document=document)
+    _refuse(d, Motif.APPELANT_INCONNU)
+    d = _lire(
+        LECTEUR_SOUS_AGENT, boite / DOC, boite, AGENTS, "lecteur", document=document
+    )
+    _refuse(d, Motif.APPELANT_INCONNU)
+
+
+def test_seul_le_lecteur_principal_lit_et_seulement_le_document_nomme(boite):
+    permis = []
+    for principal in sorted(PRINCIPAUX):
+        for nom in [a.nom for a in AGENTS]:
+            for est_principal in (True, False):
+                for document in (DOC, None, "autre.pdf"):
+                    appelant = Appelant(nom, est_principal)
+                    d = _lire(appelant, boite / DOC, boite, AGENTS, principal, document)
+                    if d.verdict is Verdict.PERMIS:
+                        permis.append((principal, appelant, document))
+    assert permis == [("lecteur", LECTEUR, DOC)]
+
+
+@pytest.mark.parametrize("document", [5, b"x", Path("x"), ["x"], True, 1.5])
+def test_un_document_hors_str_ou_none_leve_type_error(boite, document):
+    with pytest.raises(TypeError):
+        _lire(LECTEUR, boite / DOC, boite, document=document)
+
+
+@pytest.mark.parametrize("document", ["", "\x00", "../x", "é" * 300, DOC * 50])
+def test_un_nom_de_document_etrange_ne_leve_rien(boite, document):
+    # Aucune exception hors TypeError : un refus, pas un crash.
+    d = _lire(LECTEUR, boite / DOC, boite, document=document)
+    _refuse(d, Motif.AUTRE_DOCUMENT)

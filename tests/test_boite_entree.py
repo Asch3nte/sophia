@@ -25,6 +25,7 @@ import pytest
 from sophia import politique
 from sophia.agents import AGENT_PRINCIPAL, Droit, charger_agents
 from sophia.crochet_claude_code import Issue, traiter
+from sophia.document import NOM_DOCUMENT
 from sophia.journal import FICHIER, FS_APPEND_FL, verifier_chaine
 from sophia.politique import Appelant, LireDocument, Motif, Verdict, decider
 
@@ -215,13 +216,33 @@ TEMOINS = {
 }
 
 
-def _decider(l, chemin, appelant=LECTEUR, agents=AGENTS, principal="lecteur"):
+# Depuis SL4b2a, la session ne lit que le document qu'elle traite : chaque banc le
+# nomme. Par defaut, celui que `chemin` designe ; si ce nom n'est pas conforme (cas de
+# refus de nom), un nom conforme quelconque, pour que le refus attendu reste celui de
+# la boite (`_sous_boite` precede la comparaison du nom).
+NOM_PAR_DEFAUT = H + ".pdf"
+
+
+def _document_de(chemin):
+    nom = Path(chemin).name
+    return nom if NOM_DOCUMENT.fullmatch(nom) else NOM_PAR_DEFAUT
+
+
+def _decider(
+    l,
+    chemin,
+    appelant=LECTEUR,
+    agents=AGENTS,
+    principal="lecteur",
+    document=...,
+):
     return decider(
         appelant,
         LireDocument(Path(chemin)),
         agents=agents,
         boite=l.boite,
         principal=principal,
+        document=_document_de(chemin) if document is ... else document,
     )
 
 
@@ -336,13 +357,16 @@ def _lire(chemin):
     }
 
 
-def _traiter(l, chemin, principal="lecteur"):
+def _traiter(l, chemin, principal="lecteur", document=...):
+    if document is ...:
+        document = _document_de(chemin) if principal == "lecteur" else None
     return traiter(
         "PreToolUse",
         json.dumps(_lire(chemin)).encode(),
         execution=l.execution,
         journal=l.journal,
         principal=principal,
+        document=document,
         agents=None,
         lire_attributs=_avec_append,
     )
@@ -464,6 +488,8 @@ def _lancer_echeance(l, tmp_path, chemin, echeance, sommeil):
         str(l.journal),
         "--principal",
         "lecteur",
+        "--document",
+        _document_de(chemin),
     ]
     return subprocess.run(
         commande,
@@ -507,7 +533,9 @@ sys.exit(cc.main(sys.argv[2:], lire_attributs=lambda d: FS_APPEND_FL if ajout el
 """
 
 
-def _main(l, tmp_path, chemin, principal, attribut="ajout"):
+def _main(l, tmp_path, chemin, principal, attribut="ajout", document=...):
+    if document is ...:
+        document = _document_de(chemin) if principal == "lecteur" else None
     amorce = tmp_path / "amorce_main.py"
     amorce.write_text(AMORCE_MAIN)
     commande = [
@@ -522,6 +550,7 @@ def _main(l, tmp_path, chemin, principal, attribut="ajout"):
         str(l.journal),
         "--principal",
         principal,
+        *(() if document is None else ("--document", document)),
     ]
     return subprocess.run(
         commande,
@@ -607,3 +636,68 @@ def test_main_sans_ligne_au_journal_le_principal_lecteur_ne_lit_pas(lieux, tmp_p
     assert all(ligne["verdict"] != "permis" for ligne in _lignes(lieux))
     # Temoin : le meme appel, journal en ajout seul, est permis.
     assert _main(lieux, tmp_path, chemin, "lecteur").returncode == 0
+
+
+# --- SL4b2a : la session ne lit que le document qu'elle traite -----------------------
+#
+# L'ordre est fige par le contrat : droit, `_sous_boite`, PUIS le nom, PUIS l'empreinte.
+# Un autre document de la boite, meme au contenu altere, est donc `autre_document` :
+# il n'est pas ouvert, et son alteration n'est pas jugee.
+
+
+def _autre_document_altere(l):
+    attendu = _deposer(l.boite, b"attendu", "txt")
+    autre = _altere(l, None)  # contenu altere, nom conforme (empreinte fausse)
+    assert Path(autre).name != attendu.name
+    return attendu, Path(autre)
+
+
+def test_un_autre_document_altere_est_autre_document_et_non_document_invalide(lieux):
+    attendu, autre = _autre_document_altere(lieux)
+    d = _decider(lieux, autre, document=attendu.name)
+    assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.AUTRE_DOCUMENT), d
+    # Temoin : le meme document altere, une fois designe comme le traite, est invalide.
+    d = _decider(lieux, autre, document=autre.name)
+    assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.DOCUMENT_INVALIDE), d
+
+
+def test_le_crochet_refuse_un_autre_document_altere_en_autre_document(lieux):
+    attendu, autre = _autre_document_altere(lieux)
+    issue = _traiter(lieux, str(autre), document=attendu.name)
+    assert issue == Issue(2, "", "sophia: refus autre_document")
+    (ligne,) = _lignes(lieux)
+    assert (ligne["principal"], ligne["verdict"], ligne["motif"]) == (
+        "lecteur",
+        "refuse",
+        "autre_document",
+    )
+    _sans_trace(lieux, str(autre))
+
+
+def test_un_document_conforme_sans_document_nomme_est_refuse(lieux):
+    chemin = _deposer(lieux.boite)
+    d = _decider(lieux, chemin, document=None)
+    assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.AUTRE_DOCUMENT), d
+    issue = _traiter(lieux, str(chemin), document=None)
+    assert issue == Issue(2, "", "sophia: refus autre_document")
+
+
+def test_hors_boite_prime_sur_autre_document(lieux):
+    attendu = _deposer(lieux.boite)
+    dehors = _deposer(lieux.dehors, b"autre contenu", "txt")
+    d = _decider(lieux, dehors, document=attendu.name)
+    assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.HORS_BOITE), d
+
+
+def test_main_un_autre_document_conforme_est_refuse_au_principal_lecteur(
+    lieux, tmp_path
+):
+    attendu = _deposer(lieux.boite)
+    autre = _deposer(lieux.boite, b"autre contenu", "txt")
+    fini = _main(lieux, tmp_path, str(autre), "lecteur", document=attendu.name)
+    assert (fini.returncode, fini.stdout) == (2, b""), fini
+    assert fini.stderr == b"sophia: refus autre_document\n"
+    (ligne,) = _lignes(lieux)
+    assert ligne["motif"] == "autre_document"
+    # Temoin : le document nomme, lui, est permis dans la meme boite.
+    assert _main(lieux, tmp_path, str(attendu), "lecteur").returncode == 0

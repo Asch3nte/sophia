@@ -21,7 +21,9 @@ NOM_AGENT = re.compile(r"[a-z][a-z0-9-]{0,31}", re.ASCII)
 AGENT_PRINCIPAL = "sophia"
 # Les agents dont un profil peut faire son fil principal, et nul autre : le Lecteur
 # tourne dans un profil a lui (registre V0-2b2b, decision D5).
-PRINCIPAUX: frozenset[str] = frozenset({AGENT_PRINCIPAL, "lecteur"})
+# Le fil principal du profil du Lecteur : l'unique definition de son nom.
+PRINCIPAL_LECTEUR = "lecteur"
+PRINCIPAUX: frozenset[str] = frozenset({AGENT_PRINCIPAL, PRINCIPAL_LECTEUR})
 
 
 class Capacite(StrEnum):
@@ -221,7 +223,7 @@ def charger_agents() -> tuple[DefinitionAgent, ...]:
     """Lit les prompts et rend les definitions ; `DefinitionInvalide` sur un prompt."""
     return (
         DefinitionAgent(
-            nom="sophia",
+            nom=AGENT_PRINCIPAL,
             role="Assistante principale : recoit des donnees structurees et delegue.",
             capacites=frozenset({Capacite.DONNEES_PRIVEES, Capacite.ACTION_EXTERIEURE}),
             droits=frozenset({Droit.DELEGUER}),
@@ -229,7 +231,7 @@ def charger_agents() -> tuple[DefinitionAgent, ...]:
             prompt=_prompt_sophia(),
         ),
         DefinitionAgent(
-            nom="lecteur",
+            nom=PRINCIPAL_LECTEUR,
             role="Lit un document non fiable et rend uniquement des champs types.",
             capacites=frozenset({Capacite.CONTENU_NON_FIABLE}),
             droits=frozenset({Droit.LIRE_DOCUMENTS}),

@@ -69,8 +69,13 @@ def _session_de(entree):
 
 
 def traiter(evenement, entree, *, lire_attributs=avec_append, agents=REELLES, **kw):
-    """`traiter` sur un journal que le banc dit en ajout seul."""
+    """`traiter` sur un journal que le banc dit en ajout seul.
+
+    Depuis SL4b2a, le Lecteur ne lit que le document que son profil nomme : sauf
+    `document` explicite (`None` compris), sa session traite `DOC`, le document de la
+    boite des bancs. Sophia n'en nomme jamais."""
     kw.setdefault("principal", _session_de(entree))
+    kw.setdefault("document", DOC if kw["principal"] == "lecteur" else None)
     return traiter_reel(
         evenement, entree, lire_attributs=lire_attributs, agents=agents, **kw
     )
@@ -927,7 +932,7 @@ def test_exception_du_journal_refuse_le_permis(lieux, monkeypatch):
 DELAI_PROCESSUS = 20
 
 
-def _commande_reelle(lieux, evenement=PRE, principal="sophia"):
+def _commande_reelle(lieux, evenement=PRE, principal="sophia", document=None):
     """La commande du moteur : `python -I -m`, lecture reelle de l'attribut."""
     return [
         sys.executable,
@@ -941,10 +946,11 @@ def _commande_reelle(lieux, evenement=PRE, principal="sophia"):
         str(lieux["journal"]),
         "--principal",
         principal,
+        *(() if document is None else ("--document", document)),
     ]
 
 
-def _commande(lieux, evenement=PRE, principal="sophia"):
+def _commande(lieux, evenement=PRE, principal="sophia", document=None):
     """`main` en `-I` par l'amorce : le journal porte +a selon le registre du banc."""
     return [
         sys.executable,
@@ -958,6 +964,7 @@ def _commande(lieux, evenement=PRE, principal="sophia"):
         str(lieux["journal"]),
         "--principal",
         principal,
+        *(() if document is None else ("--document", document)),
     ]
 
 
@@ -3286,7 +3293,7 @@ def test_session_lecteur_un_autre_outil_est_une_operation_inconnue(lieux, outil)
 def test_main_session_lecteur_les_cas_croises(lieux, tmp_path):
     """Les memes cas par le chemin du moteur : `--principal lecteur`, definitions
     reelles chargees par le crochet."""
-    commande = _commande(lieux, principal="lecteur")
+    commande = _commande(lieux, principal="lecteur", document=DOC)
     cas = [
         (_lire(lieux["boite"] / DOC), None),
         (_avec_appelant(_lire(lieux["boite"] / DOC), agent_type="sophia"),
@@ -3622,3 +3629,303 @@ def test_borne_du_crochet_couvre_le_pdf_maximal_en_base64_et_son_enveloppe():
     assert cc.TAILLE_MAX_ENTREE_APRES_OUTIL >= (
         math.ceil(4 / 3 * document.TAILLE_MAX_PDF) + marge
     )
+
+
+# --- SL4b2a : le profil nomme le seul document que le Lecteur peut lire --------------
+#
+# Contrat (registre SL4b2) : l'argv du crochet vient du profil REELLEMENT rendu
+# (`rendre_profil`, jamais recopie a la main) ; `--document <nom>` n'existe que pour le
+# Lecteur, apres `--principal`. Une lecture d'un autre document de la boite est un refus
+# `autre_document`, un profil sans document refuse toute lecture (decision A2).
+
+from sophia.rendu_claude_code import rendre_profil
+
+COMMANDE_RENDUE = (sys.executable, "-I", "-m", "sophia.crochet_claude_code")
+AUTRE_CONTENU = b"%PDF-1.7\nun autre document\n"
+AUTRE = hashlib.sha256(AUTRE_CONTENU).hexdigest() + ".pdf"
+
+
+def _argv_du_profil(lieux, document, principal="lecteur", evenement=PRE):
+    """L'argv que le moteur passerait au crochet : `args[len(commande)-1:]` du hook
+    du settings.json que `rendre_profil` rend, pas une liste recopiee."""
+    profil = rendre_profil(
+        principal=principal,
+        commande_crochet=COMMANDE_RENDUE,
+        execution=lieux["execution"],
+        journal=lieux["journal"],
+        document=document,
+    )
+    reglages = json.loads(profil.fichiers_execution[".claude/settings.json"])
+    ((groupe),) = reglages["hooks"][evenement]
+    (crochet,) = groupe["hooks"]
+    assert crochet["command"] == COMMANDE_RENDUE[0]
+    n = len(COMMANDE_RENDUE) - 1
+    assert crochet["args"][:n] == list(COMMANDE_RENDUE[1:])
+    return crochet["args"][n:]
+
+
+def _lancer_argv(lieux, tmp_path, argv, donnees):
+    """Le crochet en `-I` par l'amorce (journal en ajout seul), sur cet argv."""
+    commande = [
+        sys.executable,
+        "-I",
+        str(lieux["amorce"]),
+        str(lieux["attributs"]),
+        *argv,
+    ]
+    return _main(lieux, tmp_path, _brut(donnees), commande)
+
+
+def _deposer_autre(lieux):
+    chemin = lieux["boite"] / AUTRE
+    chemin.write_bytes(AUTRE_CONTENU)
+    chemin.chmod(0o400)
+    return chemin
+
+
+def test_sl4b2a_le_profil_rendu_porte_le_document_apres_le_principal(lieux):
+    argv = _argv_du_profil(lieux, DOC)
+    assert argv[-4:] == ["--principal", "lecteur", "--document", DOC]
+    assert len(argv) == 9
+
+
+def test_sl4b2a_le_crochet_permet_le_document_nomme_par_le_profil(lieux, tmp_path):
+    argv = _argv_du_profil(lieux, DOC)
+    fini = _lancer_argv(lieux, tmp_path, argv, _lire(lieux["boite"] / DOC))
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["classe"], ligne["verdict"]) == (
+        "lecteur",
+        "lecture",
+        "permis",
+    )
+
+
+def test_sl4b2a_offset_et_limit_sur_le_meme_document_sont_permis(lieux, tmp_path):
+    argv = _argv_du_profil(lieux, DOC)
+    donnees = _lire(lieux["boite"] / DOC, offset=0, limit=1)
+    fini = _lancer_argv(lieux, tmp_path, argv, donnees)
+    assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+
+
+def test_sl4b2a_un_autre_document_conforme_de_la_boite_est_refuse(lieux, tmp_path):
+    autre = _deposer_autre(lieux)
+    argv = _argv_du_profil(lieux, DOC)
+    fini = _lancer_argv(lieux, tmp_path, argv, _lire(autre))
+    assert (fini.returncode, fini.stdout) == (2, b"")
+    assert fini.stderr == b"sophia: refus autre_document\n"
+    (ligne,) = _journal(lieux)
+    assert (ligne["principal"], ligne["verdict"], ligne["motif"]) == (
+        "lecteur",
+        "refuse",
+        "autre_document",
+    )
+    # Ni le nom ni le chemin du document refuse n'entrent au journal.
+    brut = (lieux["journal"] / FICHIER).read_bytes()
+    assert AUTRE.encode() not in brut and DOC.encode() not in brut
+    # Temoin : le meme profil permet toujours le document qu'il nomme.
+    fini = _lancer_argv(lieux, tmp_path, argv, _lire(lieux["boite"] / DOC))
+    assert fini.returncode == 0
+
+
+def test_sl4b2a_le_profil_de_l_autre_document_inverse_le_verdict(lieux, tmp_path):
+    autre = _deposer_autre(lieux)
+    argv = _argv_du_profil(lieux, AUTRE)
+    assert _lancer_argv(lieux, tmp_path, argv, _lire(autre)).returncode == 0
+    fini = _lancer_argv(lieux, tmp_path, argv, _lire(lieux["boite"] / DOC))
+    assert fini.stderr == b"sophia: refus autre_document\n"
+
+
+def test_sl4b2a_un_profil_sans_document_refuse_toute_lecture(lieux, tmp_path):
+    argv = _argv_du_profil(lieux, None)
+    assert "--document" not in argv and len(argv) == 7
+    fini = _lancer_argv(lieux, tmp_path, argv, _lire(lieux["boite"] / DOC))
+    assert (fini.returncode, fini.stdout) == (2, b"")
+    assert fini.stderr == b"sophia: refus autre_document\n"
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "autre_document"
+
+
+def test_sl4b2a_hors_boite_prime_sur_autre_document_au_crochet(lieux, tmp_path):
+    argv = _argv_du_profil(lieux, DOC)
+    donnees = _lire(lieux["config"] / ".credentials.json")
+    fini = _lancer_argv(lieux, tmp_path, argv, donnees)
+    assert fini.stderr == b"sophia: refus hors_boite\n"
+
+
+def _formes_refusees(lieux):
+    lecteur = _argv_du_profil(lieux, DOC)
+    sophia = _argv_du_profil(lieux, None, principal="sophia")
+    cas = {
+        "document_sur_sophia": [*sophia, "--document", DOC],
+        "document_repete": [*lecteur, "--document", DOC],
+        "huit_elements": lecteur[:-1],
+        "dix_elements": [*lecteur, "x"],
+        "document_avant_principal": [
+            *lecteur[:5],
+            "--document",
+            DOC,
+            "--principal",
+            "lecteur",
+        ],
+        "drapeau_voisin": [*lecteur[:-2], "--documents", DOC],
+        "drapeau_en_majuscules": [*lecteur[:-2], "--DOCUMENT", DOC],
+    }
+    for nom, valeur in {
+        "vide": "",
+        "point_point": "..",
+        "traversee": f"../{DOC}",
+        "absolu": f"/{DOC}",
+        "majuscules": DOC.upper(),
+        "extension_hors_liste": DOC[: -len("pdf")] + "gif",
+        "saut_de_ligne": DOC + "\n",
+        "hex_63": DOC[1:],
+        "sous_repertoire": f"sous/{DOC}",
+        "espace": f" {DOC}",
+    }.items():
+        cas[f"valeur_{nom}"] = [*lecteur[:-1], valeur]
+    return cas
+
+
+def test_sl4b2a_les_formes_d_argv_hors_contrat_sont_refusees_sans_ligne(
+    lieux, tmp_path
+):
+    cas = _formes_refusees(lieux)
+    assert len(cas) >= 15
+    for nom, argv in cas.items():
+        fini = _lancer_argv(lieux, tmp_path, argv, _lire(lieux["boite"] / DOC))
+        assert fini.returncode == 2, nom
+        assert fini.stdout == b"", nom
+        assert b"Traceback" not in fini.stderr, nom
+        # Aucun permis, et aucune ligne : ni principal, ni forme d'avant.
+        assert _octets_du_journal(lieux) == b"", nom
+
+
+def test_sl4b2a_un_nul_dans_le_nom_du_document_n_est_pas_une_forme_reconnue(lieux):
+    # Un NUL ne passe pas l'exec : `_arguments` est la seule porte pour le prouver.
+    argv = _argv_du_profil(lieux, DOC)
+    assert cc._arguments(argv) is not None
+    assert cc._arguments([*argv[:-1], DOC[:5] + "\x00" + DOC[5:]]) is None
+    assert cc._arguments([*argv[:-1], DOC + "\x00"]) is None
+
+
+def test_sl4b2a_arguments_rend_le_document_de_l_argv_du_profil(lieux):
+    lecteur = _argv_du_profil(lieux, DOC)
+    evenement, execution, journal, principal, document = cc._arguments(lecteur)
+    assert (evenement, principal, document) == (PRE, "lecteur", DOC)
+    assert (execution, journal) == (lieux["execution"], lieux["journal"])
+    sans = cc._arguments(_argv_du_profil(lieux, None))
+    assert sans[3:] == ("lecteur", None)
+    sophia = cc._arguments(_argv_du_profil(lieux, None, principal="sophia"))
+    assert sophia[3:] == ("sophia", None)
+
+
+def test_sl4b2a_traiter_refuse_un_document_mal_forme_ou_pour_sophia(lieux):
+    donnees = _lire(lieux["boite"] / DOC)
+    for principal, document in [
+        ("lecteur", ""),
+        ("lecteur", "../x"),
+        ("lecteur", DOC.upper()),
+        ("sophia", DOC),
+    ]:
+        issue = traiter(
+            PRE,
+            _brut(donnees),
+            execution=lieux["execution"],
+            journal=lieux["journal"],
+            principal=principal,
+            document=document,
+        )
+        assert issue.code == 2 and issue.stdout == "", (principal, document)
+        assert "permis" not in issue.stderr
+    assert all(ligne["verdict"] != "permis" for ligne in _journal(lieux))
+
+
+def test_sl4b2a_traiter_sophia_avec_un_document_conforme_est_une_erreur_interne_de_sophia(
+    lieux,
+):
+    # Le document est conforme (nom et contenu) : seul le principal le rend invalide.
+    issue = traiter(
+        PRE,
+        _brut(_lire(lieux["boite"] / DOC)),
+        execution=lieux["execution"],
+        journal=lieux["journal"],
+        principal="sophia",
+        document=DOC,
+    )
+    assert issue.code == 2 and issue.stdout == ""
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert ligne["verdict"] == "refuse"
+    assert ligne["principal"] == "sophia"
+
+
+def test_sl4b2a_le_document_ne_se_lit_ni_dans_l_environnement_ni_dans_un_fichier(
+    lieux, tmp_path
+):
+    # H4 : l'argv est le seul porteur. Un profil sans document refuse, quoi que
+    # l'environnement ou le repertoire d'execution disent.
+    (lieux["execution"] / "document").write_text(DOC)
+    (lieux["execution"] / ".claude" / "document").write_text(DOC)
+    argv = _argv_du_profil(lieux, None)
+    commande = [
+        sys.executable,
+        "-I",
+        str(lieux["amorce"]),
+        str(lieux["attributs"]),
+        *argv,
+    ]
+    fini = subprocess.run(
+        commande,
+        input=_brut(_lire(lieux["boite"] / DOC)),
+        capture_output=True,
+        timeout=DELAI_PROCESSUS,
+        cwd=lieux["execution"],
+        env={**_environnement(tmp_path), "SOPHIA_DOCUMENT": DOC, "DOCUMENT": DOC},
+        check=False,
+    )
+    assert fini.returncode == 2
+    assert fini.stderr == b"sophia: refus autre_document\n"
+
+
+def test_sl4b2a_un_refus_autre_document_est_relu_chaine_et_ne_defait_pas_la_preuve(
+    lieux, tmp_path
+):
+    """Journal (point 8). Le motif `autre_document`, ecrit par le vrai crochet, est
+    relu par `relire_depuis` (anciennes lignes comprises), la chaine tient, et la
+    preuve de crochet (D20) reste accordee malgre ce refus dans la session : figer
+    ce comportement, la consequence d'un refus (B1) etant reportee a SL4b2b."""
+    from sophia import lecteur_claude_code as lc
+    from sophia.journal import relire_depuis, reperer
+    from sophia.politique import Motif, Verdict
+
+    autre = _deposer_autre(lieux)
+    repere = reperer(lieux["journal"], lire_attributs=avec_append)
+    lire_doc = {**_lire(lieux["boite"] / DOC), "tool_use_id": "toolu_02DEF"}
+    lire_autre = {**_lire(autre), "tool_use_id": "toolu_03GHI"}
+    sortie = {**_sortie(), "tool_use_id": "toolu_04JKL"}
+    for donnees in (lire_doc, lire_autre, sortie):
+        issue = _appel(lieux, donnees, principal="lecteur")
+        if donnees is lire_autre:
+            assert issue == Issue(2, "", "sophia: refus autre_document")
+        else:
+            _permis(issue)
+
+    assert verifier_chaine(lieux["journal"] / FICHIER) == 3
+    entrees = relire_depuis(
+        lieux["journal"], repere, maximum=2**20, lire_attributs=avec_append
+    )
+    assert [(e.verdict, e.motif) for e in entrees] == [
+        (Verdict.PERMIS, None),
+        (Verdict.REFUSE, Motif.AUTRE_DOCUMENT),
+        (Verdict.PERMIS, None),
+    ]
+    document = str(lieux["boite"] / DOC)
+    # Les trois lignes sont de la meme session : le refus est dans la session prouvee.
+    (session,) = {e.session for e in entrees}
+    assert lc.exiger_preuve_crochet(entrees, session=session, document=document) is None
+    # Temoin : sans le Read permis du document, la preuve manque (le refus ne la fournit pas).
+    sans_lecture = [e for e in entrees if e.tool_use_id != "toolu_02DEF"]
+    with pytest.raises(lc.LectureRefusee) as erreur:
+        lc.exiger_preuve_crochet(sans_lecture, session=session, document=document)
+    assert erreur.value.code is lc.CodeLecture.PREUVE_LECTURE
