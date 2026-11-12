@@ -1,12 +1,12 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@3bbfb79 ; SL4b1b2b2 commite 16e1dd6, PR #16 ouverte, NON FUSIONNE)
+> Mis a jour le 2026-11-12 (main@61fab9b ; SL4b1b clos : livre et fusionne)
 >
-> Etat present : V0-2b2b SL1 a SL4b1b2b1 fusionnes (PR #4 a PR #15 ; derniere : PR #15,
-> merge 3bbfb79). Sur la branche `v0-2b2b-sl4b1b2b2` : SL4b1b2b2 (enchainement
-> `accepter_sortie`) fait, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE ; budget adverse 3/3
-> consomme, clos sans 4e passe sur decision de la personne (2026-11-12). Reste : appelant
-> d'`accepter_sortie` (SL4b2), claude-security sur SL4b1b (non lance), SL5, V0-2c ;
+> Etat present : V0-2b2b SL1 a SL4b1b2b2 fusionnes (PR #4 a PR #16 ; derniere : PR #16,
+> merge 61fab9b). SL4b1b (lancement `-p` du Lecteur) est entierement livre et fusionne
+> (b1, b2a, b2b1, b2b2) ; claude-security sur l'ensemble SL4b1b fait le 2026-11-12
+> (0 finding, `verified`). Prochain lot : SL4b2 (appelant d'`accepter_sortie`, declenchement
+> au depot, reprise, quarantaine). Restent aussi SL5, V0-2c ;
 > `re._cache` retient l'IBAN du document (lot a part). VM a main@cfe4069 (moteur 2.1.322).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -26,11 +26,11 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; restent SL4b1b2b, SL4b2, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; restent SL4b2, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
-    reserve a SL4b. Niveau predit du lot 2, budget 3 passes par sous-lot.
+    fait sur SL4b1b (2026-11-12), reserve a SL4b2. Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
       (`run_in_background` admis a `false` seul). Entre SL1 et SL4b aucun document
@@ -87,14 +87,14 @@
       SL4b1b2 (trop gros pour une relecture). Decide le 2026-11-10 : D7, D7bis, D16 a D20,
       voir « Decisions de la personne » ; mesures faites, registre de mesures
       `/home/aschnt/projets/registres/sophia-mesures-vm.md`, « Mesures avant SL4b » et
-      « Mesures complementaires SL4b et geste D20 ». claude-security **reporte de SL4b1a
-      a la fin de SL4b1b2** :
+      « Mesures complementaires SL4b et geste D20 ». claude-security fait le 2026-11-12 (0 finding) ;
+      SL4b1b livre en entier (b1, b2a, b2b1, b2b2) ; restent les residuels ci-dessous :
       - **SL4b1b2 Accepter la sortie** — decoupe **decide par la personne le 2026-11-11**
         (SL4b1b1 fusionne) :
         - **Restes ouverts de SL4b1b2a** (lot fusionne : PR #13, cfe4069 ; preuve de crochet
           pure livree, `verifier_preuve_crochet`, `exiger_preuve_crochet`, `chemin_document`,
           `journal.Repere`/`reperer`/`relire_depuis`, codes `PREUVE_*`, `docs/EXPLOITATION.md` §2.6) :
-          - `verifier_preuve_crochet` est appelee par `accepter_sortie` (SL4b1b2b2, non fusionne) ; l'appelant d'`accepter_sortie` reste a ecrire (SL4b2).
+          - `verifier_preuve_crochet` est appelee par `accepter_sortie` (SL4b1b2b2, fusionne : PR #16, 61fab9b) ; l'appelant d'`accepter_sortie` reste a ecrire (SL4b2).
           - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
             autre document de la meme session non refuse ; `offset`/`limit` non toleres
             (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b2 (voir « A la personne /
@@ -107,22 +107,8 @@
             multi-fils ; equite du verrou non mesuree sur la VM (fsync NAS) ; EMFILE sur
             F_DUPFD non teste ; borne de 2 s non testable via `verifier_preuve_crochet`
             (pas d'horloge injectee).
-          - claude-security : toujours prevu a la fin de SL4b1b2b2, sur l'ensemble SL4b1b ;
         - **SL4b1b2b** — decoupe par la personne le 2026-11-11 en b1 (publication neutre)
           puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
-          - **SL4b1b2b2 Enchainement `accepter_sortie` dans `lecteur_claude_code.py` — fait sur la branche
-            `v0-2b2b-sl4b1b2b2`, commite 16e1dd6, PR #16 ouverte, NON FUSIONNE** (archiver a la fusion).
-            Livre : `accepter_sortie` / `_accepter` (nom/type -> `lire_enveloppe` -> rc non nul = refus
-            `MOTEUR_CODE` -> `verifier_preuve_crochet` -> `sortie_presente` -> `_relire_document`/
-            `_lire_conforme` par fd de la boite (`_dans_la_boite`) -> `ranger_sortie` -> `publier_sortie`),
-            refus classes ENVELOPPE/MOTEUR_CODE/SORTIE/MAGASIN/SORTIES/SORTIE_PRESENTE/PUBLICATION ;
-            hygiene des traces par `_vider_cadres` / `_cadre_de_sophia` (cadres du paquet `sophia`
-            vides, verdict memorise par appel). Tests `-k sl4b1b2b2` 213 verts, lint et format verts
-            (dernier delta du testeur P3). Budget adverse 3/3 consomme ; decision de la personne du
-            2026-11-12 : corriger et clore SANS 4e passe adverse (porte sautee, annoncee). Le
-            docstring du module et `docs/EXPLOITATION.md` §2.6 sont modifies (commites dans 16e1dd6).
-            **L'appelant d'`accepter_sortie` reste a ecrire (SL4b2).** Puis claude-security sur SL4b1b
-            (NON lance dans ce lot : toujours a faire).
           - **Residuels de SL4b1b2b2, rattaches a SL4b2 sauf mention** :
             - orphelins du magasin sur refus apres rangement (sans borne si reessai) ; `non_retires` jete ;
             - `comptes` mal forme classe `SORTIE` (**a la personne**) ;
@@ -169,7 +155,6 @@
           **mesuree et fonctionne sur la VM** (2026-11-10) ; reprendre cette forme, pas de
           ctypes/`linkat` ; ouvrir le magasin par fd, pas par chemin ; b1 ne cree ni
           magasin ni sorties ;
-        - **claude-security sur l'ensemble SL4b1b**, a la fin de ce lot ;
         - **mesures VM** (liste du §8 de l'expert, aucune faite) : id complet
           `claude-haiku-5-5` (seul l'alias `haiku` est mesure) ; `file_path` du
           `PreToolUse` Read avec chemin absolu (recopie exacte du chemin du prompt par le
@@ -548,7 +533,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
   document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
   niveau du module. A traiter dans un lot a part.
-- **claude-security sur l'ensemble SL4b1b** : toujours A FAIRE (non lance dans SL4b1b2b2).
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
   manuels de correctif par T6 et par le testeur de V0-2b1). Les `zones_de_risque` sont
