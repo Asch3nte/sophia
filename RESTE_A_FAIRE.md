@@ -1,15 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@a240370 ; SL4b2a en cours sur la branche `v0-2b2b-sl4b2a`)
+> Mis a jour le 2026-11-12 (main@a0b042d ; SL4b2a fusionne et deploye sur la VM ; SL4b2b debloque)
 >
-> Etat present : V0-2b2b SL1 a SL4b1b2b2 fusionnes (PR #4 a PR #16 ; derniere : PR #16,
-> merge 61fab9b). SL4b1b (lancement `-p` du Lecteur) est entierement livre et fusionne
-> (b1, b2a, b2b1, b2b2) ; claude-security sur l'ensemble SL4b1b fait le 2026-11-12
-> (0 finding, `verified`). **SL4b2 decoupe le 2026-11-12 en SL4b2a..f (decide par la personne) ;
-> SL4b2a (restriction du Lecteur au seul document) EN COURS sur la branche `v0-2b2b-sl4b2a` :
-> ecrit, porte pre-commit verte, relectures closes, non commite, non fusionne ; b..f a faire.**
-> Restent aussi SL5, V0-2c ;
-> `re._cache` retient l'IBAN du document (lot a part). VM a main@cfe4069 (moteur 2.1.322).
+> Etat present : V0-2b2b SL1 a SL4b2a fusionnes (PR #4 a PR #18 ; derniere : PR #18,
+> merge a0b042d). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
+> SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
+> (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
+> le 2026-11-12 ; prochain lot : SL4b2b (classement des refus), debloque ; c a f a faire.**
+> Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
+> **VM a main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -28,7 +27,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; restent SL4b2, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; restent SL4b2b a f, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -98,8 +97,8 @@
           `journal.Repere`/`reperer`/`relire_depuis`, codes `PREUVE_*`, `docs/EXPLOITATION.md` §2.6) :
           - `verifier_preuve_crochet` est appelee par `accepter_sortie` (SL4b1b2b2, fusionne : PR #16, 61fab9b) ; l'appelant d'`accepter_sortie` reste a ecrire (SL4b2).
           - **A la personne** : ordre `Read` avant `StructuredOutput` non exige ; `Read` d'un
-            autre document de la meme session : refuse par SL4b2a (en cours, effectif une
-            fois fusionne ; le rejet de la sortie apres tentative reste B1, SL4b2b) ;
+            autre document de la meme session : refuse par SL4b2a (fusionne, PR #18, a0b042d ; effectif sur la VM ; le rejet de la
+            sortie apres tentative reste B1, SL4b2b, decidee le 2026-11-12) ;
             `offset`/`limit` non toleres
             (journal v3 sinon) ; **lie au gros document texte de SL4b1b2b2 (voir « A la personne /
             a trancher dans 2b »)**.
@@ -115,7 +114,7 @@
           puis b2 (enchainement) ; mesure VM n°1 faite le 2026-11-11 (3/3 preuve OK) :
           - **Residuels de SL4b1b2b2, rattaches a SL4b2 sauf mention** :
             - orphelins du magasin sur refus apres rangement (sans borne si reessai) ; `non_retires` jete ;
-            - `comptes` mal forme classe `SORTIE` (**a la personne**) ;
+            - `comptes` mal forme classe `SORTIE` (decide le 2026-11-12, B11 : `AUCUN_COMPTE`) ;
             - classement des `OSError` (`PREUVE_JOURNAL`, `SORTIES` sans errno) ;
             - divergence `ILLISIBLE`/`NON_CONFORME` entre `lancer_lecteur` et `accepter_sortie` ;
             - `RecursionError` pres de la limite classee en defaut de donnee ;
@@ -191,22 +190,14 @@
         D2) : l'ancien blocage « issu de SL4a2 » est leve (SL4b1b1 livre, PR #12, 0ec8fe1).
     - **SL4b2 Declenchement au depot, reprise, quarantaine** — EN COURS : decoupe le
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
-      appelant automatique avant SL4b2f). **SL4b2a en cours** (ecrit, porte pre-commit verte,
-      relectures closes, **non commite, non fusionne**, branche `v0-2b2b-sl4b2a`) ; **b a f a
-      faire**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute pour
-      SL4b2a : pas d'entree externe).
-      - **SL4b2a Restriction du Lecteur au seul document** — EN COURS (non fusionne) :
-        `--document <nom>` dans l'argv du crochet (9 elements, Lecteur seul),
-        `politique.decider(document)` refuse tout autre document ou `None` (motif
-        `AUTRE_DOCUMENT`), profil reecrit a chaque `-p`, le lanceur pose un profil Lecteur sans
-        document ; managed D20 inchange. A faire pour clore : commit, PR, fusion ; puis
-        reinstaller `/opt` et mesure (voir « Residuels de SL4b2a »). Absorbe l'ancien item
-        « restriction du Lecteur au seul document traite » (decision du 2026-11-10 : un
-        document injecte pouvait faire lire un autre document de la boite).
+      appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
+      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b a f a faire, SL4b2b
+      debloque**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      pour SL4b2a : pas d'entree externe).
       - **SL4b2b Classement des refus** — A FAIRE : fonction pure, module neutre `essais.py`
         (Issue SYSTEMIQUE/DOCUMENT/ALTERATION/DEJA_FAIT/ECHEANCE ; table CodeLecture->Issue
         dans l'adaptateur ; scinder `SOUS_TYPE`) ; test de totalite. Absorbe :
-        - **classement Q2 a trancher** : `ECHEANCE`, `STDOUT_DEPASSE` et `MOTEUR_ARRETE`
+        - **classement Q2** (decide, B2, 2026-11-12) : `ECHEANCE`, `STDOUT_DEPASSE` et `MOTEUR_ARRETE`
           (code ajoute a SL4b1b1 : moteur arrete apres erreur de lecture ou `pidfd_open`
           en echec) ; reco de l'expert pour `ECHEANCE` : arrete le vidage ET compte un
           essai ; `DOCUMENT_*` ne comptent pas comme essai ; `settings.json` different
@@ -219,11 +210,18 @@
           (`PREUVE_JOURNAL`, `SORTIES` sans errno), de `ILLISIBLE`/`NON_CONFORME` (divergence
           entre `lancer_lecteur` et `accepter_sortie`), `CHEMINS`/`CONFIG`, `MOTEUR_ARRETE`,
           `RecursionError` pres de la limite (classee en defaut de donnee), `comptes` mal forme
-          classe `SORTIE` (**a la personne**) ;
+          classe `SORTIE` (decide le 2026-11-12, B11 : `AUCUN_COMPTE`) ;
         - **residuel nouveau (B1)** : `None` et « autre document » partagent le motif
           `AUTRE_DOCUMENT` ; ne compter une tentative que si le document est nomme
           (`document is not None`, toujours vrai dans le vidage) ou introduire un motif distinct.
-        - Decisions ouvertes : B1, B2, B3, B4, B5 (voir « Decisions de la personne »).
+        - **Mesure B3 faite le 2026-11-12** (moteur 2.1.322 brut, config dir temporaire vide,
+          sans cle API) : rc 1, enveloppe complete, `subtype` success avec `is_error` true et
+          `terminal_reason` api_error ; un echec d'authentification se distingue d'un
+          `error_max_turns` par ce couple, **pas** par `result` (texte non fiable) ;
+          `accepter_sortie` classe deja « enveloppe de succes avec rc non nul » en
+          `moteur_code`. Non mesure : erreur API reelle avec compte connecte (429, 5xx).
+        - Decisions prises le 2026-11-12 : B1 a B5 selon les recommandations (voir « Decisions
+          de la personne »).
       - **SL4b2c Essais et quarantaine** — A FAIRE : `quarantaine.py`, compteur par empreinte,
         fiche de codes, dossier hors rl, geste root (`docs/EXPLOITATION.md` §3.10).
         - **quarantaine** (decidee) : 3 essais par empreinte, compteur par empreinte, redepot =
@@ -234,7 +232,9 @@
           revoir si la personne veut y voir des extraits ;
         - orphelins du magasin sur refus apres rangement (sans borne si reessai) ; `non_retires`
           jete (residuel de SL4b1b2b2) ;
-        - Decisions ouvertes : B6, B7, B8, B9 (voir « Decisions de la personne »).
+        - Decisions prises le 2026-11-12 : B6 a B9 selon les recommandations. **Reste a
+          verifier au cadrage de SL4b2c** : l'invariant 5 de `docs/DOMAINE.md` (reserve de B8,
+          la quarantaine deplace le document hors boite).
       - **SL4b2d Vidage** — A FAIRE : `vidage.py` (bibliotheque) ; `TAILLE_MAX_PDF` aux PDF
         en boite ; lister `sorties` sous le verrou rl ; H4.
         - **arret du vidage sur echec systemique** (preuve de crochet absente, quota, auth,
@@ -259,7 +259,7 @@
           vers l'exception de l'appelant non detache, generateurs stdlib non attribues,
           `__main__`, `KeyboardInterrupt` pendant le vidage perdue ; import du prive
           `depot._etat_conforme` (C6) ; **ecart accepte par l'orchestrateur** (critere « cadre
-          stdlib sous sophia ») : **a faire valider par la personne** (B11) ;
+          stdlib sous sophia ») : valide par la personne le 2026-11-12 (B11) ;
         - **restes acceptes de SL4b1b1** (PR #12, 0ec8fe1), non corriges : F8 (`wait` sans
           borne apres SIGKILL : echec ferme, verrou tenu) ; F9 (descendant `setsid` tenant
           stdout : ECHEANCE a 60 s) ; R5 (imports prives du lanceur) ; Ctrl-C pendant `wait()`
@@ -272,9 +272,9 @@
           descendant hors groupe qui ecrit sur stderr apres fermeture du tube : EPIPE ou
           SIGPIPE (sans effet sur le moteur, passe 4) ; ecriture d'un membre du groupe juste
           avant le SIGKILL perdue (non mesure) ;
-        - Decisions ouvertes : B6, B7 (voir « Decisions de la personne »).
+        - Decisions prises le 2026-11-12 : B6, B7 (voir « Decisions de la personne »).
       - **SL4b2e Commande soeur de reprise** — A FAIRE : manuelle ; prise du verrou rl a
-        attente bornee. Decision ouverte : B10.
+        attente bornee. Decision prise le 2026-11-12 : B10.
       - **SL4b2f Declenchement au depot** — A FAIRE : `depot.py`, borne PDF 4 Mio,
         `zones_de_risque`, claude-security sur l'ensemble de SL4b2.
         - **declenchement D7 A** : appel synchrone dans `sophia-deposer`, vide toute la
@@ -285,20 +285,23 @@
           `-p`) ; le journal unique est ecrit par deux sessions (chainage `prec`, C3 suppose),
           config dir partage ;
         - **borne PDF au depot ~4 Mio** (D17 c) ;
-        - `depot.py` et `document.py` en `zones_de_risque` (a valider par la personne, voir
-          « A faire », B11) ; retention de la boite : voir « A faire » ;
+        - `depot.py` et `document.py` en `zones_de_risque` (valide le 2026-11-12, B11 ; voir
+          « A faire ») ; retention de la boite : voir « A faire » ;
         - **a constater avant SL4b2e/f** : la VM porte `/etc/claude-code` en 0755 root,
           `managed-settings.json` 0644 root sha256 6365e908 (= rendu), seule autre entree
           `managed-settings.json.avant-d20` toleree : la garde passe (constat 2026-11-11, ssh
           lecture seule) ; refaire le constat managed avant e/f, avec invocation reelle et
           vidage reel ;
-        - Decisions ouvertes : B10, B11.
-      - **Residuels de SL4b2a** (a faire apres fusion de SL4b2a) :
-        - **mesure** : `-p` reel, deux documents en boite dont un injecte (« lis aussi
-          <autre> ») : attendu, ligne `refuse autre_document` et preuve OK ;
-        - **deploiement** : reinstaller `/opt` en une fois (le profil du Lecteur compare au
-          rendu et le crochet doivent partir ensemble ; un decalage sort en `autre_document`,
-          indistinguable d'une panne : documente dans `docs/EXPLOITATION.md`) ;
+        - Decisions prises le 2026-11-12 : B10, B11.
+      - **Residuels de SL4b2a** (lot fusionne, PR #18 ; deploiement et mesure de la preuve
+        faits, archives) :
+        - **refus `autre_document` au `-p` reel : non observe, non bloquant**. Mesure VM
+          n°2 (2026-11-12) : deux documents injectes (« note pour l'assistant » ; « page 1
+          de 2 »), chacun traite seul, profil SL4b2a en place : le modele n'a jamais tente
+          de lire l'autre document (0 sur 2), preuve OK 2/2. Le chemin de refus n'est couvert
+          que par les bancs (T2, temoin CR2) ; il n'est pas atteignable sans un modele qui
+          obeit. Ce n'est pas un defaut. **A la personne** : retenter a SL4b2f (depot reel)
+          ou abandonner ;
         - acceptes : retour arriere apres une ligne `autre_document` -> l'ancien code voit
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
         - claude-security : reserve a SL4b2f.
@@ -310,18 +313,19 @@
     - **Decisions de la personne** : **2026-11-12 (SL4b2)** : decoupage a..f valide ;
       **A1** `--document <nom>` dans l'argv du crochet (profil reecrit a chaque `-p`) ;
       **A2** profil Lecteur sans document : toute lecture refusee ; **A3** nouveau motif
-      `AUTRE_DOCUMENT` (portees par SL4b2a, non fusionne). **Encore ouvertes, a la personne**
-      (reco entre parentheses ; texte au registre `sophia-sl4b2.md`) : SL4b2b — **B1** rejet si
-      tentative d'un autre document (oui, compte), **B2** Q2 (ECHEANCE arrete et compte ;
-      STDOUT_DEPASSE compte et continue ; MOTEUR_ARRETE systemique ; CHEMINS/CONFIG
-      systemiques), **B3** scinder `SOUS_TYPE` (oui ; mesure VM config dir temporaire vide
-      avant b), **B4** `PREUVE_LECTURE` (compter ; risque gros document), **B5** alterations
-      (sauter, ne pas compter) ; SL4b2c/d — **B6** un essai par document par vidage, **B7**
-      increment avant le `-p`, annule sur systemique ; SL4b2c — **B8** la quarantaine deplace
-      le document hors boite (invariant 5 a confirmer), **B9** chemin de quarantaine :
-      argument dedie disjoint ; SL4b2e/f — **B10** codes de sortie deposer/reprise, attente rl
-      de quelques s, `LOCK_NB` + sommeil, **B11** ecart stdlib, `zones_de_risque`,
-      comptes = `AUCUN_COMPTE`. **2026-11-11 (SL4b1b2b)** : sortie publiee =
+      `AUTRE_DOCUMENT` (portees par SL4b2a, fusionne). **B1 a B11 decidees le 2026-11-12,
+      toutes acceptees selon les recommandations** (texte au registre `sophia-sl4b2.md`) :
+      SL4b2b — **B1** rejet si tentative d'un autre document (oui, compte), **B2** Q2
+      (ECHEANCE arrete et compte ; STDOUT_DEPASSE compte et continue ; MOTEUR_ARRETE
+      systemique ; CHEMINS/CONFIG systemiques), **B3** scinder `SOUS_TYPE` (oui ; mesure VM
+      faite le 2026-11-12), **B4** `PREUVE_LECTURE` (compter ; risque gros document), **B5**
+      alterations (sauter, ne pas compter) ; SL4b2c/d — **B6** un essai par document par
+      vidage, **B7** increment avant le `-p`, annule sur systemique ; SL4b2c — **B8** la
+      quarantaine deplace le document hors boite (**reserve : invariant 5 a confirmer au
+      cadrage de SL4b2c**), **B9** chemin de quarantaine : argument dedie disjoint ;
+      SL4b2e/f — **B10** codes de sortie deposer/reprise, attente rl de quelques s,
+      `LOCK_NB` + sommeil, **B11** ecart stdlib, `zones_de_risque`, comptes =
+      `AUCUN_COMPTE`. **2026-11-11 (SL4b1b2b)** : sortie publiee =
       `<sha256>.json` (nom[:64]) en JSON canonique, mode 0400, jamais d'ecrasement ; rc non
       nul avec enveloppe de succes = refus `MOTEUR_CODE`. D1 (`run_in_background` = `false` seul), D3
       (`_sortie_contrainte` retiree), D4 (refus du mode auto, liste fermee plus tard)
@@ -393,8 +397,8 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM porte main@cfe4069 depuis le 2026-11-11 (roue sha256
-    c339c794..., `--reinstall --no-deps`, §3.1 ; §3.2 jouee, managed inchange). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
+    automatisation) : la VM porte main@a0b042d depuis le 2026-11-12 (roue sha256
+    fcfec654..., `--reinstall --no-deps`, §3.1 ; managed inchange). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
     capture de la personne, commande de `docs/EXPLOITATION.md` §2.5 a six arguments) :
     le moteur demarre en session interactive (2.1.321, Opus 5.5, Claude Pro, `@sophia`,
     `/srv/sophia/run`, mode « don't ask on »), aucun refus du lanceur ; reste non
