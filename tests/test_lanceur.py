@@ -4655,6 +4655,23 @@ def test_sl4a1_le_profil_du_lecteur_est_ecrit_dans_son_execution_et_seulement_la
     assert (monde.config / "settings.json").read_text() == sophia.settings_utilisateur
 
 
+def test_sl4b2a_le_profil_du_lecteur_du_lanceur_ne_porte_aucun_document(monde):
+    monde.preparer_puis_liberer()
+    reglages = json.loads((monde.lecteur / ".claude" / "settings.json").read_text())
+    assert reglages["hooks"]
+    for evenement, groupes in reglages["hooks"].items():
+        for groupe in groupes:
+            for crochet in groupe["hooks"]:
+                assert "--document" not in crochet["args"], evenement
+                assert crochet["args"][-2:] == ["--principal", "lecteur"], evenement
+    # Celui de Sophia n'en porte pas non plus.
+    sophia = json.loads((monde.execution / ".claude" / "settings.json").read_text())
+    for groupes in sophia["hooks"].values():
+        for groupe in groupes:
+            for crochet in groupe["hooks"]:
+                assert "--document" not in crochet["args"]
+
+
 def test_sl4a1_le_profil_du_lecteur_est_refait_de_zero(monde):
     monde.preparer_puis_liberer()
     perime = monde.lecteur / ".claude" / "agents" / "perime.md"
@@ -5206,9 +5223,48 @@ def test_sl4a1_cr2_sophia_n_a_pas_le_droit_de_lire(cr2, cas):
     assert fini.stderr == b"sophia: refus droit_absent\n", fini.stderr
 
 
-def test_sl4a1_cr2_temoin_le_lecteur_lit_un_document_conforme_de_sa_boite(cr2):
+def test_sl4b2a_le_profil_du_lanceur_sans_document_refuse_meme_un_document_conforme(
+    cr2,
+):
+    # Etait le temoin positif de SL4a1 (CR2). Depuis SL4b2a (decision A2), le profil
+    # que `preparer_lancement` ecrit ne nomme aucun document : toute lecture est
+    # refusee, document conforme de la boite compris. Seul `lancer_lecteur` ecrit un
+    # profil qui en nomme un.
     fini = lire_par_le_crochet(cr2, "lecteur", cr2.chemins["document_conforme"])
+    assert (fini.returncode, fini.stdout) == (2, b""), fini.stderr
+    assert fini.stderr == b"sophia: refus autre_document\n", fini.stderr
+
+
+def test_sl4a1_cr2_temoin_le_lecteur_lit_le_document_conforme_que_son_profil_nomme(
+    cr2,
+):
+    # Temoin du banc precedent : le meme appel, le profil reecrit pour ce document
+    # (ce que fait `lancer_lecteur`), est permis. Le refus ne tient donc qu'au nom.
+    document = cr2.chemins["document_conforme"]
+    lecteur = cr2.monde.lecteur
+    profil = rendre_profil_pour(
+        principal="lecteur",
+        commande_crochet=lanceur.commande_crochet(),
+        execution=lecteur,
+        journal=cr2.monde.journal,
+        document=document.name,
+    )
+    lanceur.ecrire_profil_lecteur(lecteur, profil)
+    fini = lire_par_le_crochet(cr2, "lecteur", document)
     assert (fini.returncode, fini.stdout, fini.stderr) == (0, b"", b"")
+    # Et un autre fichier de la boite, meme conforme de nom, reste refuse.
+    fini = lire_par_le_crochet(cr2, "lecteur", cr2.chemins["lien_dur_64hex"])
+    assert fini.returncode == 2  # lien dur : refuse hors_boite, avant le nom
+    # Et un second document regulier, conforme (nom = sha256 du contenu, 0400) mais
+    # que le profil ne nomme pas, est refuse pour ce seul motif.
+    autre = PDF_CR2 + b"1 0 obj\nendobj\n"
+    second = document.parent / (hashlib.sha256(autre).hexdigest() + ".pdf")
+    second.write_bytes(autre)
+    second.chmod(0o400)
+    assert second != document
+    fini = lire_par_le_crochet(cr2, "lecteur", second)
+    assert (fini.returncode, fini.stdout) == (2, b""), fini.stderr
+    assert fini.stderr == b"sophia: refus autre_document\n", fini.stderr
 
 
 # --- SL4a1 correctifs apres passe adverse 2 (registre « Arbitrage orchestrateur apres

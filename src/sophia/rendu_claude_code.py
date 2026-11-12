@@ -14,6 +14,7 @@ from pathlib import Path
 from sophia.agents import (
     AGENT_PRINCIPAL,
     CAPACITES_PAR_DROIT,
+    PRINCIPAL_LECTEUR,
     PRINCIPAUX,
     Capacite,
     DefinitionAgent,
@@ -23,6 +24,7 @@ from sophia.agents import (
     verifier_definitions,
     verifier_noms,
 )
+from sophia.document import NOM_DOCUMENT
 
 _FIABLE: frozenset[Capacite] = frozenset()
 _LECTURE = frozenset({Capacite.CONTENU_NON_FIABLE})
@@ -256,7 +258,12 @@ _EVENEMENTS_CROCHET: Mapping[str, bool] = {
 
 
 def rendre_hooks(
-    commande: Sequence[str], *, execution: Path, journal: Path, principal: str
+    commande: Sequence[str],
+    *,
+    execution: Path,
+    journal: Path,
+    principal: str,
+    document: str | None = None,
 ) -> dict[str, object]:
     """Les hooks du crochet, un par evenement, tous sur tout outil (`matcher` « * »).
 
@@ -267,6 +274,12 @@ def rendre_hooks(
     sinon `DefinitionInvalide`. Chemins et principal passent par les arguments, pas
     par l'environnement que le moteur transmet : le crochet ne reconnait que ce fil
     principal (`crochet_claude_code._appelant`).
+
+    `document` : le seul document de la boite que la session peut lire, porte par
+    `--document <nom>` apres `--principal` sur chaque hook ; `None`, aucun, et le
+    crochet refuse toute lecture. Il n'est admis que pour le Lecteur et au nom
+    conforme (`NOM_DOCUMENT`), sinon `DefinitionInvalide`. Fige dans l'argv : le
+    crochet ne le relit nulle part ailleurs, un profil se reecrit par document.
     """
     commande = tuple(commande)
     if (
@@ -281,6 +294,13 @@ def rendre_hooks(
         raise DefinitionInvalide("commande du crochet ou chemins non absolus")
     if type(principal) is not str or principal not in PRINCIPAUX:
         raise DefinitionInvalide(f"principal hors ensemble : {principal!r}")
+    if document is not None and (
+        type(document) is not str
+        or not NOM_DOCUMENT.fullmatch(document)
+        or principal != PRINCIPAL_LECTEUR
+    ):
+        raise DefinitionInvalide("document hors forme, ou hors du Lecteur")
+    suite = () if document is None else ("--document", document)
     hooks: dict[str, object] = {}
     for evenement, ferme in _EVENEMENTS_CROCHET.items():
         crochet: dict[str, object] = {
@@ -295,6 +315,7 @@ def rendre_hooks(
                 str(journal),
                 "--principal",
                 principal,
+                *suite,
             ],
             "timeout": DELAI_CROCHET_S,
         }
@@ -338,8 +359,11 @@ def rendre_settings_projet(
     commande_crochet: Sequence[str],
     execution: Path,
     journal: Path,
+    document: str | None = None,
 ) -> str:
-    """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`."""
+    """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`.
+
+    `document` : voir `rendre_hooks`."""
     profil = agents_du_profil(principal, agents)
     return _json(
         {
@@ -351,6 +375,7 @@ def rendre_settings_projet(
                 execution=execution,
                 journal=journal,
                 principal=principal,
+                document=document,
             ),
             "permissions": {
                 "blockReadsOutsideWorkingDirectories": True,
@@ -406,9 +431,8 @@ def _refus_communs() -> tuple[str, ...]:
     Le Lecteur permet `StructuredOutput` : l'intersection l'exclut d'elle-meme. Le
     filtre explicite est une garde : si les deux profils le refusaient un jour, le
     managed le refuserait globalement et casserait le Lecteur."""
-    (lecteur,) = PRINCIPAUX - {AGENT_PRINCIPAL}
     refus_sophia = refus_du_profil(agents_du_profil(AGENT_PRINCIPAL, None))
-    refus_lecteur = refus_du_profil(agents_du_profil(lecteur, None))
+    refus_lecteur = refus_du_profil(agents_du_profil(PRINCIPAL_LECTEUR, None))
     return tuple(
         regle
         for regle in refus_sophia
@@ -423,13 +447,15 @@ def rendre_profil(
     commande_crochet: Sequence[str],
     execution: Path,
     journal: Path,
+    document: str | None = None,
 ) -> ProfilRendu:
     """Rend le profil de `principal`, deterministe ; refuse un ensemble invalide.
 
     Sans `agents`, les definitions reelles. Seuls `principal` et ce qu'il peut
     commander sont rendus, voir `agents_du_profil` : le profil sophia ne porte pas le
     Lecteur, celui du Lecteur ne porte que lui. Les hooks portent `principal` au
-    crochet. `commande_crochet`, `execution` et `journal` : voir `rendre_hooks`.
+    crochet, et `document`, le seul document que la session peut lire.
+    `commande_crochet`, `execution`, `journal` et `document` : voir `rendre_hooks`.
     """
     profil = agents_du_profil(principal, agents)
     fichiers = {
@@ -441,5 +467,6 @@ def rendre_profil(
         commande_crochet=commande_crochet,
         execution=execution,
         journal=journal,
+        document=document,
     )
     return ProfilRendu(fichiers, rendre_settings_utilisateur())

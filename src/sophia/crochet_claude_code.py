@@ -2,13 +2,18 @@
 
 Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks`,
 en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
-<rep> --principal <agent>`. `--principal` est le fil principal attendu du profil, dans
-`agents.PRINCIPAUX` : le seul que le crochet reconnaisse ; absent ou hors ensemble,
-tout evenement est refuse, avec au mieux une ligne d'erreur interne sans principal.
-Absent, cette ligne ne s'ecrit que pour la forme rendue avant `--principal`
-(`<evenement> --execution <rep> --journal <rep>`) : tout autre argv est refuse sans
-ligne. Sauf mention « lu » ou « mesure », ce qui est dit ici du protocole vient de
-l'avis expert du registre V0-2a §1 (documentation lue, rien execute) : non verifie
+<rep> --principal <agent>`, suivi pour le Lecteur de `--document <nom>`.
+`--principal` est le fil principal attendu du profil, dans `agents.PRINCIPAUX` : le
+seul que le crochet reconnaisse ; absent ou hors ensemble, tout evenement est
+refuse, avec au mieux une ligne d'erreur interne sans principal. Absent, cette ligne
+ne s'ecrit que pour la forme rendue avant `--principal` (`<evenement> --execution
+<rep> --journal <rep>`) : tout autre argv est refuse sans ligne. `--document` nomme
+le seul document de la boite que la session peut lire (`politique.decider`) ; il
+n'est reconnu qu'apres `--principal` du Lecteur et au nom conforme (`NOM_DOCUMENT`),
+sinon l'argv est refuse sans ligne. Sans lui, aucune lecture n'est permise. Il est
+fige dans l'argv au rendu du profil : le crochet ne le lit ni dans un fichier ni
+dans l'environnement. Sauf mention « lu » ou « mesure », ce qui est dit ici du
+protocole vient de l'avis expert du registre V0-2a §1 (documentation lue, rien execute) : non verifie
 ici, a confirmer par les mesures M7 a M11.
 
 Protocole retenu : code 2 bloque l'appel et montre stderr au modele ; code 0 sans
@@ -35,11 +40,13 @@ from typing import TextIO
 
 from sophia.agents import (
     NOM_AGENT,
+    PRINCIPAL_LECTEUR,
     PRINCIPAUX,
     DefinitionAgent,
     charger_agents,
     verifier_definitions,
 )
+from sophia.document import NOM_DOCUMENT
 from sophia.journal import (
     ABSENT,
     APPELANT_PRINCIPAL,
@@ -75,6 +82,9 @@ from sophia.politique import (
 from sophia.repertoires import BOITE_ENTREE
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict
 from sophia.validation import CanalAbsent, valider
+
+# Le seul principal dont l'argv porte `--document`.
+_LECTEUR = PRINCIPAL_LECTEUR
 
 AVANT_OUTIL = "PreToolUse"
 DEMANDE_PERMISSION = "PermissionRequest"
@@ -334,6 +344,7 @@ def _decider(
     *,
     execution: Path,
     principal: str,
+    document: str | None,
     agents: tuple[DefinitionAgent, ...],
 ) -> tuple[Appelant, Decision]:
     appelant = _appelant(donnees, principal)
@@ -350,6 +361,7 @@ def _decider(
         agents=agents,
         boite=execution / BOITE_ENTREE,
         principal=principal,
+        document=document,
     )
     if decision.verdict is Verdict.A_VALIDER:
         identifiant = donnees.get("tool_use_id")
@@ -370,6 +382,7 @@ def traiter(
     execution: Path,
     journal: Path,
     principal: str,
+    document: str | None = None,
     agents: Iterable[DefinitionAgent] | None = None,
     lire_attributs: LireAttributs = lire_attributs_fd,
 ) -> Issue:
@@ -397,15 +410,31 @@ def traiter(
     `execution` est le repertoire d'execution resolu. `principal` : le principal
     attendu, seul fil principal reconnu et nomme sur chaque ligne ; hors
     `PRINCIPAUX`, rien n'est lu de l'entree et c'est l'erreur interne, sans principal
-    au journal. StructuredOutput n'est permis qu'au fil principal qui a un contrat
-    de sortie (`politique.decider`) ; son entree n'entre au journal que par son
-    empreinte, comme toute autre.
+    au journal. `document` : le seul document que la session peut lire, `None` pour
+    aucun ; nomme hors `NOM_DOCUMENT`, ou pour un autre principal que le Lecteur,
+    c'est l'erreur interne, au principal nomme (`_journaliser_erreur`).
+    StructuredOutput n'est permis qu'au fil principal qui a un contrat de sortie
+    (`politique.decider`) ; son entree n'entre au journal que par son empreinte,
+    comme toute autre.
     """
     try:
         if type(principal) is not str or principal not in PRINCIPAUX:
             raise ValueError("principal attendu hors ensemble")
+        if document is not None and (
+            type(document) is not str
+            or not NOM_DOCUMENT.fullmatch(document)
+            or principal != _LECTEUR
+        ):
+            raise ValueError("document hors forme, ou hors du Lecteur")
         return _traiter(
-            evenement, entree, execution, journal, principal, agents, lire_attributs
+            evenement,
+            entree,
+            execution,
+            journal,
+            principal,
+            document,
+            agents,
+            lire_attributs,
         )
     except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
         _journaliser_erreur(journal, evenement, principal, lire_attributs)
@@ -440,6 +469,7 @@ def _traiter(
     execution: Path,
     journal: Path,
     principal: str,
+    document: str | None,
     agents: Iterable[DefinitionAgent] | None,
     lire_attributs: LireAttributs,
 ) -> Issue:
@@ -472,7 +502,11 @@ def _traiter(
         agents = charger_agents() if agents is None else tuple(agents)
         verifier_definitions(agents)
         appelant, decision = _decider(
-            donnees, execution=execution, principal=principal, agents=agents
+            donnees,
+            execution=execution,
+            principal=principal,
+            document=document,
+            agents=agents,
         )
         consigne = _consigne(decision)
     else:
@@ -513,19 +547,33 @@ def _alarme(numero: int, cadre: FrameType | None) -> None:
     raise _Echeance
 
 
-def _arguments(argv: Sequence[str]) -> tuple[str, Path, Path, str] | None:
-    """Evenement, execution, journal et principal, dans l'ordre rendu ; `None` sinon.
+def _arguments(
+    argv: Sequence[str],
+) -> tuple[str, Path, Path, str, str | None] | None:
+    """Evenement, execution, journal, principal et document, dans l'ordre rendu ;
+    `None` sinon.
 
-    La forme seule : l'appartenance du principal a `PRINCIPAUX` se juge dans `traiter`.
+    Sept elements, sans document ; ou neuf, `--document <nom>` apres le principal du
+    Lecteur, au nom conforme (`NOM_DOCUMENT`). Toute autre forme, `--document` sur un
+    autre principal, repete ou place ailleurs compris, est `None`. L'appartenance d'un
+    principal a sept elements a `PRINCIPAUX` se juge dans `traiter`.
     """
     if (
-        len(argv) != 7
+        len(argv) not in (7, 9)
         or argv[1] != "--execution"
         or argv[3] != "--journal"
         or argv[5] != "--principal"
     ):
         return None
-    return argv[0], Path(argv[2]), Path(argv[4]), argv[6]
+    if len(argv) == 7:
+        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None
+    if (
+        argv[6] != _LECTEUR
+        or argv[7] != "--document"
+        or not NOM_DOCUMENT.fullmatch(argv[8])
+    ):
+        return None
+    return argv[0], Path(argv[2]), Path(argv[4]), argv[6], argv[8]
 
 
 def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
@@ -589,7 +637,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             if journal_seul is not None:
                 _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
             return _issue_en_echec(argv[0] if argv else "")
-        evenement, execution, journal, principal = arguments
+        evenement, execution, journal, principal, document = arguments
         entree = sys.stdin.buffer.read(borne_entree(evenement) + 1)
         return traiter(
             evenement,
@@ -597,6 +645,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             execution=execution,
             journal=journal,
             principal=principal,
+            document=document,
             lire_attributs=lire_attributs,
         )
     finally:

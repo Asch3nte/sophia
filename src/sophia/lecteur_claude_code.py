@@ -369,10 +369,11 @@ def lancer_lecteur(
     contrat : nom, chemins et verrou, reglages geres (egaux au rendu, a root, sans
     ecriture du groupe ni des autres), settings du config dir (present, egal au
     rendu, jamais ecrit), journal (`exiger_journal_protege`), document (conforme au
-    depot). Puis le profil du Lecteur est reecrit, et la version du moteur relue sur
-    `preparation.commande[0]`, et enfin le repere du journal pris (`journal.reperer`,
-    attributs lus sur le descripteur par `lire_attributs_journal`) : son echec est
-    `JOURNAL`. Le premier echec leve `LectureRefusee`, sans lancer `-p` ; avant le
+    depot). Puis le profil du Lecteur est reecrit pour `nom` seul (`--document`
+    sur chaque crochet : toute lecture d'un autre document est refusee), et la
+    version du moteur relue sur `preparation.commande[0]`, et enfin le repere du
+    journal pris (`journal.reperer`, attributs lus sur le descripteur par
+    `lire_attributs_journal`) : son echec est `JOURNAL`. Le premier echec leve `LectureRefusee`, sans lancer `-p` ; avant le
     profil, rien n'est ecrit.
 
     Le `-p` a `delai_s` secondes et `sortie_max` octets de stdout : au-dela,
@@ -418,6 +419,7 @@ def lancer_lecteur(
             commande_crochet=commande_crochet(),
             execution=chemins.lecteur,
             journal=chemins.journal,
+            document=nom,
         )
         ecrire_profil_lecteur(chemins.lecteur, profil)
     except (LancementRefuse, OSError) as erreur:

@@ -237,7 +237,13 @@ if r.get("sonder_verrou"):
         sonde = "tenu"
     finally:
         os.close(_fd)
+PROFIL = {}
+for _rac, _ds, _fs in os.walk(".claude"):
+    for _f in _fs:
+        with open(os.path.join(_rac, _f)) as _h:
+            PROFIL[os.path.join(_rac, _f)] = _h.read()
 noter({"quoi": "p", "fichier": fichier, "argv": sys.argv, "env": environ(),
+       "profil": PROFIL,
        "cwd": os.getcwd(), "fds": AVANT, "stdin": stdin,
        "stdin_lien": os.readlink("/proc/self/fd/0"),
        "pid": os.getpid(), "pgid": os.getpgid(0), "sid": os.getsid(0),
@@ -461,13 +467,15 @@ class Monde:
         return lc.lancer_lecteur(prep, nom, **args)
 
     # -- profil -------------------------------------------------------------------
-    def profil_attendu(self) -> dict[str, str]:
+    def profil_attendu(self, document: str) -> dict[str, str]:
+        """Le profil du Lecteur pour le seul `document` qu'il traite (SL4b2a)."""
         return dict(
             rendre_profil(
                 principal=PRINCIPAL_LECTEUR,
                 commande_crochet=commande_crochet(),
                 execution=self.lecteur.resolve(),
                 journal=self.journal.resolve(),
+                document=document,
             ).fichiers_execution
         )
 
@@ -1119,7 +1127,7 @@ def test_la_version_injectee_recoit_commande_0_et_l_environnement(monde):
     assert moteur == prep.commande[0]
     assert environnement == dict(prep.environnement)
     # La version vient apres l'ecriture du profil : il est deja retabli.
-    assert profil is not None and profil[1] == monde.profil_attendu()
+    assert profil is not None and profil[1] == monde.profil_attendu(nom)
     assert monde.versions_lues() == []
     assert len(monde.lances()) == 1
 
@@ -2287,7 +2295,7 @@ def test_le_profil_du_lecteur_est_ecrit_au_lancement(monde):
     nom = monde.deposer()
     prep = monde.preparer()
     monde.lancer(prep, nom)
-    assert monde.profil_ecrit() == monde.profil_attendu()
+    assert monde.profil_ecrit() == monde.profil_attendu(nom)
 
 
 def test_un_profil_altere_est_reecrit(monde):
@@ -2297,7 +2305,7 @@ def test_un_profil_altere_est_reecrit(monde):
     (monde.lecteur / ".claude" / "agents" / "intrus.md").parent.mkdir(exist_ok=True)
     (monde.lecteur / ".claude" / "agents" / "intrus.md").write_text("intrus")
     monde.lancer(prep, nom)
-    assert monde.profil_ecrit() == monde.profil_attendu()
+    assert monde.profil_ecrit() == monde.profil_attendu(nom)
 
 
 def test_le_profil_est_reecrit_a_chaque_lancement_meme_intact(monde):
@@ -2307,8 +2315,57 @@ def test_le_profil_est_reecrit_a_chaque_lancement_meme_intact(monde):
     premier = monde.empreinte_profil()
     monde.lancer(prep, nom)
     second = monde.empreinte_profil()
-    assert premier[1] == second[1] == monde.profil_attendu()
+    assert premier[1] == second[1] == monde.profil_attendu(nom)
     assert premier[0] != second[0]
+
+
+def test_sl4b2a_le_profil_ecrit_nomme_le_document_traite_sur_chaque_crochet(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    monde.lancer(prep, nom)
+    reglages = json.loads(monde.profil_ecrit()[".claude/settings.json"])
+    hooks = reglages["hooks"]
+    assert hooks, "aucun hook : le banc ne garde rien"
+    for evenement, groupes in hooks.items():
+        (groupe,) = groupes
+        (crochet,) = groupe["hooks"]
+        args = crochet["args"]
+        assert args[-4:] == ["--principal", "lecteur", "--document", nom], evenement
+        assert args.count("--document") == 1, evenement
+
+
+def test_sl4b2a_deux_lancements_deux_profils_sans_residu(monde):
+    premier = monde.deposer()
+    second = monde.deposer(b"un autre document, pour le second -p\n")
+    assert premier != second
+    prep = monde.preparer()
+    monde.lancer(prep, premier)
+    assert monde.profil_ecrit() == monde.profil_attendu(premier)
+    monde.lancer(prep, second)
+    ecrit = monde.profil_ecrit()
+    assert ecrit == monde.profil_attendu(second)
+    # Aucun residu du premier document dans aucun fichier du profil.
+    assert not any(premier in texte for texte in ecrit.values())
+    assert len(monde.lances()) == 2
+
+
+def test_sl4b2a_le_profil_est_ecrit_avant_chaque_p_pour_le_document_de_ce_p(monde):
+    # Le profil est lu par le faux moteur AU lancement du -p lui-meme (pas a --version).
+    premier = monde.deposer()
+    second = monde.deposer(b"un autre document, pour le second -p\n")
+    prep = monde.preparer()
+    monde.lancer(prep, premier)
+    monde.lancer(prep, second)
+    vus = [
+        {chemin.removeprefix(".claude/"): t for chemin, t in a["profil"].items()}
+        for a in monde.lances()
+    ]
+    attendu = [
+        {c.removeprefix(".claude/"): t for c, t in monde.profil_attendu(d).items()}
+        for d in (premier, second)
+    ]
+    assert vus == attendu
+    assert vus[0] != vus[1]
 
 
 def test_un_profil_qui_ne_s_ecrit_pas_est_refuse_profil(monde):

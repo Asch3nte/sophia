@@ -49,6 +49,9 @@ class Motif(StrEnum):
     # Un document de la boite, au nom conforme, mais trop grand, echange entre stat
     # et ouverture, ou dont le contenu n'a pas l'empreinte de son nom.
     DOCUMENT_INVALIDE = "document_invalide"
+    # Un document de la boite, au nom conforme, mais pas celui que la session traite,
+    # ou une session qui n'en traite aucun (registre SL4b2, decisions A2 et A3).
+    AUTRE_DOCUMENT = "autre_document"
     DROIT_ABSENT = "droit_absent"
     ENTREE_INVALIDE = "entree_invalide"
     PAIEMENT_INTERDIT = "paiement_interdit"
@@ -277,6 +280,7 @@ def decider(
     agents: Iterable[DefinitionAgent],
     boite: Path,
     principal: str,
+    document: str | None = None,
 ) -> Decision:
     """Verdict de `operation` demandee par `appelant`. Pure, sauf la lecture des
     metadonnees et du contenu (hache, au plus `TAILLE_MAX_DOCUMENT` octets) du
@@ -285,6 +289,11 @@ def decider(
     `principal` : le fil principal attendu de la session (`_agent_de`) ; hors
     `PRINCIPAUX`, tout appel est refuse. `RendreSortie` n'est permis qu'a ce fil
     principal, et seulement s'il a un contrat de sortie.
+
+    `document` : le nom, dans `boite`, du seul document que la session traite ;
+    `None` si elle n'en traite aucun. `LireDocument` n'est permis que sur lui, et
+    jamais sous `None` (`AUTRE_DOCUMENT`) : jugee apres `_sous_boite`, la comparaison
+    porte sur un chemin deja ramene a un nom direct de la boite, sans lien ni `..`.
 
     Ne leve que `TypeError`, sur un argument hors des types attendus. Les
     definitions ne sont pas reverifiees ici (`verifier_definitions` est a l'appelant) ;
@@ -296,6 +305,8 @@ def decider(
         raise TypeError("boite : Path")
     if type(principal) is not str:
         raise TypeError("principal : str")
+    if not (document is None or type(document) is str):
+        raise TypeError("document : str ou None")
     agents = tuple(agents)
     if not all(isinstance(agent, DefinitionAgent) for agent in agents):
         raise TypeError("agents : DefinitionAgent")
@@ -321,6 +332,9 @@ def decider(
             etat = _sous_boite(chemin, boite)
             if etat is None:
                 return refus(classe, Motif.HORS_BOITE)
+            # Avant l'empreinte : un autre document n'est pas meme ouvert.
+            if document is None or chemin.name != document:
+                return refus(classe, Motif.AUTRE_DOCUMENT)
             if not _empreinte_conforme(chemin, etat):
                 return refus(classe, Motif.DOCUMENT_INVALIDE)
             return Decision(Verdict.PERMIS, classe)

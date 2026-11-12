@@ -10,6 +10,8 @@ import pytest
 
 from sophia.agents import (
     AGENTS,
+    PRINCIPAL_LECTEUR,
+    PRINCIPAUX,
     Capacite,
     DefinitionAgent,
     DefinitionInvalide,
@@ -1457,3 +1459,193 @@ def test_structuredoutput_refuse_par_les_deux_profils_reste_absent_du_deny_gere(
     assert "StructuredOutput" not in managed()["permissions"]["deny"]
     # temoin : une regle commune ajoutee de la meme facon, elle, y entre.
     assert managed()["permissions"]["deny"]
+
+
+# --- SL4b2a : le profil du Lecteur nomme le seul document qu'il peut lire -----------
+#
+# Contrat (registre SL4b2) : `rendre_hooks`, `rendre_settings_projet` et `rendre_profil`
+# prennent `document` (defaut `None`). Pour le Lecteur, chaque hook porte
+# `--document <nom>` apres `--principal lecteur` ; hors `NOM_DOCUMENT`, ou pour Sophia,
+# c'est `DefinitionInvalide`. Le rendu est deterministe, et le rendu gere (D20) ne
+# bouge pas d'un octet.
+
+import hashlib
+
+DOC = hashlib.sha256(b"%PDF-1.7\n").hexdigest() + ".pdf"
+AUTRE_DOC = hashlib.sha256(b"autre").hexdigest() + ".txt"
+
+
+def _hooks(principal, document=None):
+    return rendre_hooks(
+        COMMANDE, execution=EXECUTION, journal=JOURNAL, principal=principal,
+        document=document,
+    )  # fmt: skip
+
+
+def _args_par_evenement(hooks):
+    resultat = {}
+    for evenement, groupes in hooks.items():
+        (groupe,) = groupes
+        (crochet,) = groupe["hooks"]
+        resultat[evenement] = crochet["args"]
+    return resultat
+
+
+def test_sl4b2a_chaque_evenement_du_lecteur_porte_le_document_apres_le_principal():
+    avec = _args_par_evenement(_hooks("lecteur", DOC))
+    sans = _args_par_evenement(_hooks("lecteur"))
+    assert len(avec) >= 5 and avec.keys() == sans.keys()
+    for evenement, args in avec.items():
+        assert args == [*sans[evenement], "--document", DOC], evenement
+        assert args[-4:] == ["--principal", "lecteur", "--document", DOC]
+        assert args.count("--document") == 1
+
+
+def test_sl4b2a_sans_document_aucun_hook_du_lecteur_ne_porte_le_drapeau():
+    for evenement, args in _args_par_evenement(_hooks("lecteur")).items():
+        assert "--document" not in args, evenement
+        assert args[-2:] == ["--principal", "lecteur"], evenement
+
+
+def test_sl4b2a_les_hooks_de_sophia_ne_portent_jamais_le_drapeau():
+    for evenement, args in _args_par_evenement(_hooks("sophia")).items():
+        assert "--document" not in args, evenement
+        assert args[-2:] == ["--principal", "sophia"], evenement
+
+
+def test_sl4b2a_le_document_ne_change_que_les_args_des_hooks():
+    avec, sans = _hooks("lecteur", DOC), _hooks("lecteur")
+    for evenement in sans:
+        (g_avec,), (g_sans,) = avec[evenement], sans[evenement]
+        (c_avec,), (c_sans,) = g_avec["hooks"], g_sans["hooks"]
+        assert {k: v for k, v in c_avec.items() if k != "args"} == {
+            k: v for k, v in c_sans.items() if k != "args"
+        }, evenement
+        assert {k: v for k, v in g_avec.items() if k != "hooks"} == {
+            k: v for k, v in g_sans.items() if k != "hooks"
+        }, evenement
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["", ".", "..", f"../{DOC}", f"/{DOC}", f"sous/{DOC}", DOC.upper(), DOC + "\n",
+     DOC[1:], DOC[:-3] + "gif", DOC + ".pdf", f" {DOC}", DOC + "\x00", "a" * 400,
+     5, b"x", Path(DOC), ["x"], True],
+    ids=repr,
+)  # fmt: skip
+def test_sl4b2a_un_document_hors_forme_est_une_definition_invalide(document):
+    with pytest.raises(DefinitionInvalide):
+        _hooks("lecteur", document)
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(
+            principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=document,
+        )  # fmt: skip
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(
+            principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=document,
+        )  # fmt: skip
+
+
+def test_sl4b2a_sophia_ne_nomme_pas_de_document():
+    with pytest.raises(DefinitionInvalide):
+        _hooks("sophia", DOC)
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(
+            principal="sophia", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=DOC,
+        )  # fmt: skip
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(
+            principal="sophia", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=DOC,
+        )  # fmt: skip
+
+
+def test_sl4b2a_le_document_n_est_admis_que_pour_le_principal_lecteur():
+    # Contrat : `document` est refuse pour tout principal qui n'est pas
+    # PRINCIPAL_LECTEUR, quel que soit l'ensemble des principaux.
+    assert PRINCIPAL_LECTEUR == "lecteur"
+    autres = sorted(p for p in PRINCIPAUX if p != PRINCIPAL_LECTEUR)
+    assert autres
+    for principal in autres:
+        with pytest.raises(DefinitionInvalide):
+            _hooks(principal, DOC)
+        with pytest.raises(DefinitionInvalide):
+            rendre_settings_projet_pour(
+                principal=principal, commande_crochet=COMMANDE, execution=EXECUTION,
+                journal=JOURNAL, document=DOC,
+            )  # fmt: skip
+        with pytest.raises(DefinitionInvalide):
+            rendre_profil_pour(
+                principal=principal, commande_crochet=COMMANDE, execution=EXECUTION,
+                journal=JOURNAL, document=DOC,
+            )  # fmt: skip
+    # Temoin : le Lecteur, lui, l'admet.
+    assert _hooks(PRINCIPAL_LECTEUR, DOC)
+
+
+def test_sl4b2a_le_rendu_avec_document_est_deterministe():
+    a = _hooks("lecteur", DOC)
+    assert a == _hooks("lecteur", DOC)
+    assert json.dumps(a) == json.dumps(_hooks("lecteur", DOC))
+    assert a != _hooks("lecteur", AUTRE_DOC)
+    p1 = rendre_profil_pour(
+        principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+        journal=JOURNAL, document=DOC,
+    )  # fmt: skip
+    p2 = rendre_profil_pour(
+        principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+        journal=JOURNAL, document=DOC,
+    )  # fmt: skip
+    assert p1 == p2
+
+
+def test_sl4b2a_le_profil_rendu_avec_document_ne_differe_que_par_les_hooks():
+    avec = rendre_profil_pour(
+        principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+        journal=JOURNAL, document=DOC,
+    )  # fmt: skip
+    sans = rendre_profil(principal="lecteur")
+    assert avec.settings_utilisateur == sans.settings_utilisateur
+    assert avec.fichiers_execution.keys() == sans.fichiers_execution.keys()
+    for chemin, texte in avec.fichiers_execution.items():
+        if chemin != ".claude/settings.json":
+            assert texte == sans.fichiers_execution[chemin], chemin
+    r_avec = json.loads(avec.fichiers_execution[".claude/settings.json"])
+    r_sans = json.loads(sans.fichiers_execution[".claude/settings.json"])
+    assert r_avec["hooks"] != r_sans["hooks"]
+    assert (
+        {k: v for k, v in r_avec.items() if k != "hooks"}
+        == {k: v for k, v in r_sans.items() if k != "hooks"}
+    )  # les permissions (deny) restent exactement celles d'avant : restreindre seulement
+
+
+def test_sl4b2a_les_reglages_geres_ne_dependent_pas_du_document():
+    # D20 : le fichier gere, installe a la racine, ne porte aucun document. Les rendre
+    # apres des profils nommant un document ne le change pas d'un octet, et il reste
+    # le fichier de reference installe.
+    avant = rendre_settings_managed()
+    for document in (DOC, AUTRE_DOC, None):
+        rendre_profil_pour(
+            principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=document,
+        )  # fmt: skip
+        assert rendre_settings_managed() == avant
+    assert avant.encode("utf-8") == INSTALLE.read_bytes()
+    assert "--document" not in avant and DOC not in avant
+
+
+def test_sl4b2a_le_deny_du_lecteur_est_le_meme_avec_et_sans_document():
+    def deny(document):
+        profil = rendre_profil_pour(
+            principal="lecteur", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, document=document,
+        )  # fmt: skip
+        return json.loads(profil.fichiers_execution[".claude/settings.json"])[
+            "permissions"
+        ]
+
+    assert deny(DOC) == deny(None)
+    assert "allow" not in deny(DOC)
