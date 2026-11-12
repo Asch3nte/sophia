@@ -1,15 +1,15 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@a919a07 ; SL4b2b code, teste, relu, PR a ouvrir, non fusionne)
+> Mis a jour le 2026-11-12 (main@052611f ; SL4b2b fusionne, non deploye ; prochain lot SL4b2c)
 >
-> Etat present : V0-2b2b SL1 a SL4b2a fusionnes (PR #4 a PR #18 ; derniere : PR #18,
-> merge a0b042d). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
+> Etat present : V0-2b2b SL1 a SL4b2b fusionnes (PR #4 a PR #20 ; derniere : PR #20,
+> merge 052611f). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
 > SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
 > (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
-> le 2026-11-12 ; SL4b2b (classement des refus) code, teste, relu, PR a ouvrir (non
-> fusionne) ; c a f a faire.**
+> le 2026-11-12 ; SL4b2b (classement des refus) fusionne (PR #20, 052611f), non
+> deploye ; c a f a faire.**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
-> **VM a main@a0b042d** (SL4b2b non deploye) (moteur 2.1.322 ; managed inchange, 6365e908...).
+> **VM a main@a0b042d** (SL4b2b fusionne, non deploye) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -28,7 +28,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; restent SL4b2b a f, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; restent SL4b2c a f, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -192,33 +192,9 @@
     - **SL4b2 Declenchement au depot, reprise, quarantaine** — EN COURS : decoupe le
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
-      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b code/teste/relu (PR a ouvrir),
-      c a f a faire**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
+      non deploye), c a f a faire ; SL4b2c debloque**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
-      - **SL4b2b Classement des refus** — EN COURS : code, teste, relu ; PR a ouvrir, non
-        fusionne (porte pre-commit verte : 5774 tests ; relecture normale + 2 passes adverses
-        sur 3, la derniere ramenee a C5 par decision de la personne ; claude-security reserve
-        a SL4b2f). Livre dans l'arbre :
-        - `src/sophia/essais.py` (module neutre) : `Issue` (SYSTEMIQUE/DOCUMENT/ALTERATION/
-          DEJA_FAIT/ECHEANCE), `compte_un_essai`, `arrete_le_vidage` ;
-        - `classer_refus(refus)` dans `lecteur_claude_code.py` : tables totales
-          `CodeLecture`/`CodeEnveloppe`/`CodeRejet` -> `Issue`, `TypeError` hors contrat ;
-        - `CodeEnveloppe.TOURS_EPUISES` (scission de `SOUS_TYPE`, `lire_enveloppe`) ;
-          `CodeLecture.PREUVE_PRINCIPAL`, `PREUVE_CROCHET` (SYSTEMIQUE) et
-          `PREUVE_AUTRE_DOCUMENT` (DOCUMENT, B1 strict) ; `_exiger_crochet_sain` (ABSENTE,
-          PRINCIPAL, CROCHET) partage par `exiger_preuve_crochet` et la branche enveloppe ;
-        - liste blanche K1 videe : tout refus d'un `Read` de l'empreinte attendue, ou tout
-          `journal_indisponible`, donne `PREUVE_CROCHET` ;
-        - enveloppe `TOURS_EPUISES`/`SORTIE_ABSENTE` (DOCUMENT) jugee **apres** le predicat de
-          panne du crochet ; repli sans `session_id` valide : `ENVELOPPE`, journal non lu ;
-        - l'enveloppe B3 (success + `is_error` + `api_error`, rc 1) tombe en
-          `ENVELOPPE`/`SOUS_TYPE` (SYSTEMIQUE), pas en `MOTEUR_CODE` ; t1 rc 1 en
-          `ENVELOPPE`/`TOURS_EPUISES` (DOCUMENT) ; `SORTIE_ABSENTE` exige
-          `terminal_reason == "completed"` ; D1 : `TYPE`/`CHAMP_MANQUANT`/`CHAMP_INCONNU` ->
-          SYSTEMIQUE ; `docs/EXPLOITATION.md` (§2.6, §4, §5) a jour.
-        - **Restes d'ici la fusion** : commit, PR, fusion ; puis archiver cette entree.
-        - **Residuels** (rattaches aux sous-lots, voir ci-dessous et « Residuels de SL4b2b ») ;
-          decisions du 2026-11-12 : voir « Decisions de la personne ».
       - **SL4b2c Essais et quarantaine** — A FAIRE : `quarantaine.py`, compteur par empreinte,
         fiche de codes, dossier hors rl, geste root (`docs/EXPLOITATION.md` §3.10).
         - **quarantaine** (decidee) : 3 essais par empreinte, compteur par empreinte, redepot =
@@ -293,7 +269,7 @@
         - **D2 (decidee le 2026-11-12, SL4b2b)** : B1 reste strict (`autre_document` seul) ;
           extension aux autres motifs de refus a **decider a SL4b2f**, apres mesure du journal
           VM ;
-      - **Residuels de SL4b2b** (code non fusionne ; registre `sophia-sl4b2.md`) :
+      - **Residuels de SL4b2b** (lot fusionne, PR #20 ; registre `sophia-sl4b2.md`) :
         - **panne du crochet sans ligne** (echeance a 2 s, `crochet_claude_code` ; verrou du
           journal tenu > 2 s ; ENOSPC a 0 octet ; erreur interne) : le refus n'ecrit aucune
           ligne, donc `PREUVE_LECTURE` (DOCUMENT) ou, si le moteur finit en

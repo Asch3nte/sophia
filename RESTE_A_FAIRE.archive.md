@@ -227,3 +227,30 @@
 - ~~SL4b2a, residuel « mesure » (volet : preuve valide pour le document traite)~~ ✅ **fait** (2026-11-12) — mesure VM n°2 (registre `sophia-mesures-vm.md`) : 2 documents injectes, chacun traite seul, au `-p` reel : preuve OK 2/2 (num_turns 3, un seul Read, denials vides). Le volet « refus `autre_document` au `-p` reel » reste ouvert (non atteint : le modele n'a jamais tente l'autre document, 0/2), voir le suivi actif.
 - ~~SL4b2 : « Decisions ouvertes B1 a B11 »~~ ✅ **decidees** (2026-11-12, la personne) — toutes selon les recommandations du suivi et du registre `sophia-sl4b2.md`.
 - ~~SL4b2 : mesure B3 avant SL4b2b (moteur 2.1.322 brut, config dir temporaire vide, sans cle API)~~ ✅ **fait** (2026-11-12) — rc 1, enveloppe JSON complete, `subtype` = success avec `is_error` = true, `terminal_reason` = api_error, `result` = « Not logged in · Please run /login » (texte non fiable) ; distingue d'un `error_max_turns` ; confirme la scission de `SOUS_TYPE`. Non mesure : erreur API reelle avec compte connecte (429, 5xx).
+
+### V0-2 / V0-2b2b / SL4b2 Declenchement au depot, reprise, quarantaine — archive le 2026-11-12
+
+- ~~SL4b2b Classement des refus~~ ✅ **fait** (2026-11-12) — PR #20, merge 052611f, commit du lot 3c56d27 ; non deploye sur la VM (reste a main@a0b042d). Bilan : porte pre-commit verte (5774 tests), relecture normale + 2 passes adverses sur 3 (la derniere ramenee a C5 par decision de la personne), claude-security reserve a SL4b2f. Texte de l entree au moment de la fusion :
+    fusionne (porte pre-commit verte : 5774 tests ; relecture normale + 2 passes adverses
+    sur 3, la derniere ramenee a C5 par decision de la personne ; claude-security reserve
+    a SL4b2f). Livre dans l'arbre :
+    - `src/sophia/essais.py` (module neutre) : `Issue` (SYSTEMIQUE/DOCUMENT/ALTERATION/
+      DEJA_FAIT/ECHEANCE), `compte_un_essai`, `arrete_le_vidage` ;
+    - `classer_refus(refus)` dans `lecteur_claude_code.py` : tables totales
+      `CodeLecture`/`CodeEnveloppe`/`CodeRejet` -> `Issue`, `TypeError` hors contrat ;
+    - `CodeEnveloppe.TOURS_EPUISES` (scission de `SOUS_TYPE`, `lire_enveloppe`) ;
+      `CodeLecture.PREUVE_PRINCIPAL`, `PREUVE_CROCHET` (SYSTEMIQUE) et
+      `PREUVE_AUTRE_DOCUMENT` (DOCUMENT, B1 strict) ; `_exiger_crochet_sain` (ABSENTE,
+      PRINCIPAL, CROCHET) partage par `exiger_preuve_crochet` et la branche enveloppe ;
+    - liste blanche K1 videe : tout refus d'un `Read` de l'empreinte attendue, ou tout
+      `journal_indisponible`, donne `PREUVE_CROCHET` ;
+    - enveloppe `TOURS_EPUISES`/`SORTIE_ABSENTE` (DOCUMENT) jugee **apres** le predicat de
+      panne du crochet ; repli sans `session_id` valide : `ENVELOPPE`, journal non lu ;
+    - l'enveloppe B3 (success + `is_error` + `api_error`, rc 1) tombe en
+      `ENVELOPPE`/`SOUS_TYPE` (SYSTEMIQUE), pas en `MOTEUR_CODE` ; t1 rc 1 en
+      `ENVELOPPE`/`TOURS_EPUISES` (DOCUMENT) ; `SORTIE_ABSENTE` exige
+      `terminal_reason == "completed"` ; D1 : `TYPE`/`CHAMP_MANQUANT`/`CHAMP_INCONNU` ->
+      SYSTEMIQUE ; `docs/EXPLOITATION.md` (§2.6, §4, §5) a jour.
+    - **Restes d'ici la fusion** : commit, PR, fusion ; puis archiver cette entree.
+    - **Residuels** (rattaches aux sous-lots, voir ci-dessous et « Residuels de SL4b2b ») ;
+      decisions du 2026-11-12 : voir « Decisions de la personne ».
