@@ -115,7 +115,13 @@ def test_le_rendu_connait_bien_les_noms_d_outils_sinon_la_garde_ne_garde_rien():
 # peut nommer les outils ; aucun autre. La liste des neutres est ecrite a la main.
 ADAPTATEURS = sorted(SRC.glob("*_claude_code.py"))
 NEUTRES = [p for p in sorted(SRC.glob("*.py")) if p not in ADAPTATEURS]
-NEUTRES_DU_LOT = ["politique.py", "validation.py", "journal.py", "repertoires.py"]
+NEUTRES_DU_LOT = [
+    "politique.py",
+    "validation.py",
+    "journal.py",
+    "repertoires.py",
+    "essais.py",
+]
 
 
 def test_les_adaptateurs_sont_exactement_le_rendu_le_crochet_la_sortie_et_le_lecteur():

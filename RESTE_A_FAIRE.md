@@ -1,14 +1,15 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@a0b042d ; SL4b2a fusionne et deploye sur la VM ; SL4b2b debloque)
+> Mis a jour le 2026-11-12 (main@a919a07 ; SL4b2b code, teste, relu, PR a ouvrir, non fusionne)
 >
 > Etat present : V0-2b2b SL1 a SL4b2a fusionnes (PR #4 a PR #18 ; derniere : PR #18,
 > merge a0b042d). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
 > SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
 > (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
-> le 2026-11-12 ; prochain lot : SL4b2b (classement des refus), debloque ; c a f a faire.**
+> le 2026-11-12 ; SL4b2b (classement des refus) code, teste, relu, PR a ouvrir (non
+> fusionne) ; c a f a faire.**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
-> **VM a main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...).
+> **VM a main@a0b042d** (SL4b2b non deploye) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -191,37 +192,33 @@
     - **SL4b2 Declenchement au depot, reprise, quarantaine** — EN COURS : decoupe le
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
-      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b a f a faire, SL4b2b
-      debloque**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b code/teste/relu (PR a ouvrir),
+      c a f a faire**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
-      - **SL4b2b Classement des refus** — A FAIRE : fonction pure, module neutre `essais.py`
-        (Issue SYSTEMIQUE/DOCUMENT/ALTERATION/DEJA_FAIT/ECHEANCE ; table CodeLecture->Issue
-        dans l'adaptateur ; scinder `SOUS_TYPE`) ; test de totalite. Absorbe :
-        - **classement Q2** (decide, B2, 2026-11-12) : `ECHEANCE`, `STDOUT_DEPASSE` et `MOTEUR_ARRETE`
-          (code ajoute a SL4b1b1 : moteur arrete apres erreur de lecture ou `pidfd_open`
-          en echec) ; reco de l'expert pour `ECHEANCE` : arrete le vidage ET compte un
-          essai ; `DOCUMENT_*` ne comptent pas comme essai ; `settings.json` different
-          sort en `CHEMINS` (pas `CONFIG`), systemique de toute facon : a distinguer ou
-          non ; F8 et F9 acceptes (wait sans borne apres SIGKILL ; descendant `setsid`
-          tenant stdout -> `ECHEANCE`) ;
-        - **stderr a classer en codes** (et stockage eventuel) : apres echantillons VM ;
-          stderr jamais journalise d'ici la ;
-        - classement des `PREUVE_*`, des causes multiples de `PREUVE_JOURNAL`, des `OSError`
-          (`PREUVE_JOURNAL`, `SORTIES` sans errno), de `ILLISIBLE`/`NON_CONFORME` (divergence
-          entre `lancer_lecteur` et `accepter_sortie`), `CHEMINS`/`CONFIG`, `MOTEUR_ARRETE`,
-          `RecursionError` pres de la limite (classee en defaut de donnee), `comptes` mal forme
-          classe `SORTIE` (decide le 2026-11-12, B11 : `AUCUN_COMPTE`) ;
-        - **residuel nouveau (B1)** : `None` et « autre document » partagent le motif
-          `AUTRE_DOCUMENT` ; ne compter une tentative que si le document est nomme
-          (`document is not None`, toujours vrai dans le vidage) ou introduire un motif distinct.
-        - **Mesure B3 faite le 2026-11-12** (moteur 2.1.322 brut, config dir temporaire vide,
-          sans cle API) : rc 1, enveloppe complete, `subtype` success avec `is_error` true et
-          `terminal_reason` api_error ; un echec d'authentification se distingue d'un
-          `error_max_turns` par ce couple, **pas** par `result` (texte non fiable) ;
-          `accepter_sortie` classe deja « enveloppe de succes avec rc non nul » en
-          `moteur_code`. Non mesure : erreur API reelle avec compte connecte (429, 5xx).
-        - Decisions prises le 2026-11-12 : B1 a B5 selon les recommandations (voir « Decisions
-          de la personne »).
+      - **SL4b2b Classement des refus** — EN COURS : code, teste, relu ; PR a ouvrir, non
+        fusionne (porte pre-commit verte : 5774 tests ; relecture normale + 2 passes adverses
+        sur 3, la derniere ramenee a C5 par decision de la personne ; claude-security reserve
+        a SL4b2f). Livre dans l'arbre :
+        - `src/sophia/essais.py` (module neutre) : `Issue` (SYSTEMIQUE/DOCUMENT/ALTERATION/
+          DEJA_FAIT/ECHEANCE), `compte_un_essai`, `arrete_le_vidage` ;
+        - `classer_refus(refus)` dans `lecteur_claude_code.py` : tables totales
+          `CodeLecture`/`CodeEnveloppe`/`CodeRejet` -> `Issue`, `TypeError` hors contrat ;
+        - `CodeEnveloppe.TOURS_EPUISES` (scission de `SOUS_TYPE`, `lire_enveloppe`) ;
+          `CodeLecture.PREUVE_PRINCIPAL`, `PREUVE_CROCHET` (SYSTEMIQUE) et
+          `PREUVE_AUTRE_DOCUMENT` (DOCUMENT, B1 strict) ; `_exiger_crochet_sain` (ABSENTE,
+          PRINCIPAL, CROCHET) partage par `exiger_preuve_crochet` et la branche enveloppe ;
+        - liste blanche K1 videe : tout refus d'un `Read` de l'empreinte attendue, ou tout
+          `journal_indisponible`, donne `PREUVE_CROCHET` ;
+        - enveloppe `TOURS_EPUISES`/`SORTIE_ABSENTE` (DOCUMENT) jugee **apres** le predicat de
+          panne du crochet ; repli sans `session_id` valide : `ENVELOPPE`, journal non lu ;
+        - l'enveloppe B3 (success + `is_error` + `api_error`, rc 1) tombe en
+          `ENVELOPPE`/`SOUS_TYPE` (SYSTEMIQUE), pas en `MOTEUR_CODE` ; t1 rc 1 en
+          `ENVELOPPE`/`TOURS_EPUISES` (DOCUMENT) ; `SORTIE_ABSENTE` exige
+          `terminal_reason == "completed"` ; D1 : `TYPE`/`CHAMP_MANQUANT`/`CHAMP_INCONNU` ->
+          SYSTEMIQUE ; `docs/EXPLOITATION.md` (§2.6, §4, §5) a jour.
+        - **Restes d'ici la fusion** : commit, PR, fusion ; puis archiver cette entree.
+        - **Residuels** (rattaches aux sous-lots, voir ci-dessous et « Residuels de SL4b2b ») ;
+          decisions du 2026-11-12 : voir « Decisions de la personne ».
       - **SL4b2c Essais et quarantaine** — A FAIRE : `quarantaine.py`, compteur par empreinte,
         fiche de codes, dossier hors rl, geste root (`docs/EXPLOITATION.md` §3.10).
         - **quarantaine** (decidee) : 3 essais par empreinte, compteur par empreinte, redepot =
@@ -293,6 +290,35 @@
           lecture seule) ; refaire le constat managed avant e/f, avec invocation reelle et
           vidage reel ;
         - Decisions prises le 2026-11-12 : B10, B11.
+        - **D2 (decidee le 2026-11-12, SL4b2b)** : B1 reste strict (`autre_document` seul) ;
+          extension aux autres motifs de refus a **decider a SL4b2f**, apres mesure du journal
+          VM ;
+      - **Residuels de SL4b2b** (code non fusionne ; registre `sophia-sl4b2.md`) :
+        - **panne du crochet sans ligne** (echeance a 2 s, `crochet_claude_code` ; verrou du
+          journal tenu > 2 s ; ENOSPC a 0 octet ; erreur interne) : le refus n'ecrit aucune
+          ligne, donc `PREUVE_LECTURE` (DOCUMENT) ou, si le moteur finit en
+          `tours_epuises`/`sortie_absente` apres un `Read` permis, `ENVELOPPE` (DOCUMENT) :
+          **compte un essai a tort**. **Accepte par la personne jusqu'a SL4b2c/f** ; fermeture
+          par confrontation de `permission_denials` de l'enveloppe au journal, **apres** la
+          mesure du crochet sur 10 Mio (un hachage > 2 s pourrait sinon faire d'un gros
+          document un SYSTEMIQUE perpetuel). Rattache a **SL4b2c/f** ;
+        - **echec ou succes sans sortie hors cas mesures** (`terminal_reason` autre que
+          `completed`, `error_during_execution`, contexte depasse, refus du modele...) :
+          `SOUS_TYPE`, donc SYSTEMIQUE, **bloque le vidage a chaque passage** sans jamais user
+          d'essai (un document peut le provoquer). Rattache a **SL4b2d** ;
+        - **remontee des `ALTERATION` et `DEJA_FAIT` jamais en silence** : a ecrire dans la
+          boucle du vidage. Rattache a **SL4b2d** ;
+        - **`Read` du bon document avec `offset`/`limit` ou chemin non canonique** (ou profil
+          sans document) : refus `autre_document` d'une autre empreinte ->
+          `PREUVE_AUTRE_DOCUMENT` (DOCUMENT, compte). Residuel connu, rare ;
+        - **repli `session_id` absent ou hors grammaire** : `ENVELOPPE` (DOCUMENT) sans lire
+          le journal ; durcissable selon la mesure de `session_id` sur t1 ;
+        - **stderr en codes** : hors lot (l'enveloppe suffit, mesure B3) ; a rouvrir si une
+          panne reelle l'exige a SL4b2f.
+        - **Mesures VM a faire** : rejouer t1 et relever le `session_id` de l'enveloppe
+          `error_max_turns` (durcit le repli) ; chronometrer le crochet `Read` sur 10 Mio ;
+          relever `permission_denials` sur t2b ; relever `terminal_reason` sur un succes sans
+          sortie (m2b).
       - **Residuels de SL4b2a** (lot fusionne, PR #18 ; deploiement et mesure de la preuve
         faits, archives) :
         - **refus `autre_document` au `-p` reel : non observe, non bloquant**. Mesure VM
@@ -310,7 +336,12 @@
       => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
       capacite « lecture de sorties typees » n'est pas cadree, ce n'est pas a
       l'implementeur de l'inventer.
-    - **Decisions de la personne** : **2026-11-12 (SL4b2)** : decoupage a..f valide ;
+    - **Decisions de la personne** : **2026-11-12 (SL4b2b)** : **D1** `TYPE`/
+      `CHAMP_MANQUANT`/`CHAMP_INCONNU` -> SYSTEMIQUE ; **D2** pas d'extension de B1 dans
+      SL4b2b, a decider a SL4b2f apres mesure ; repli sans `session_id` : `ENVELOPPE`, journal
+      non lu ; liste blanche K1 videe (tout refus du `Read` attendu = `PREUVE_CROCHET`) ;
+      residuel « panne du crochet sans ligne » accepte puis etendu (ENOSPC, chemin par
+      l'enveloppe) jusqu'a SL4b2c/f. **2026-11-12 (SL4b2)** : decoupage a..f valide ;
       **A1** `--document <nom>` dans l'argv du crochet (profil reecrit a chaque `-p`) ;
       **A2** profil Lecteur sans document : toute lecture refusee ; **A3** nouveau motif
       `AUTRE_DOCUMENT` (portees par SL4b2a, fusionne). **B1 a B11 decidees le 2026-11-12,

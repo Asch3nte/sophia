@@ -3697,7 +3697,18 @@ def test_sl4b1b2b2_la_validation_passe_avant_le_rangement_et_la_publication(
         (b"[]", CodeEnveloppe.FORME),
         (_enveloppe_b2(subtype="error_during_execution"), CodeEnveloppe.SOUS_TYPE),
         (_enveloppe_b2(is_error=True), CodeEnveloppe.SOUS_TYPE),
-        (_enveloppe_b2(structured_output=None), CodeEnveloppe.SORTIE_ABSENTE),
+        (
+            _enveloppe_b2(structured_output=None, terminal_reason="completed"),
+            CodeEnveloppe.SORTIE_ABSENTE,
+        ),
+        # Sans `completed`, un succes sans sortie n'est plus un document sans sortie.
+        (_enveloppe_b2(structured_output=None), CodeEnveloppe.SOUS_TYPE),
+        (
+            _enveloppe_b2(
+                subtype="error_max_turns", is_error=True, terminal_reason="max_turns"
+            ),
+            CodeEnveloppe.TOURS_EPUISES,
+        ),
         (
             _enveloppe_b2(_sortie_b2(montant_flottant=1.5)),
             CodeEnveloppe.NOMBRE_INTERDIT,
@@ -3818,7 +3829,7 @@ def test_sl4b1b2b2_les_codes_de_preuve_remontent_sans_detail(monde, preuve):
         code = Code.PREUVE_JOURNAL
     elif preuve == "journal-autre-principal":
         _ecrire_journal(monde, _lignes_de_preuve(monde, nom, principal="sophia"))
-        code = Code.PREUVE_JOURNAL
+        code = Code.PREUVE_PRINCIPAL
     else:
         code = Code.PREUVE_ABSENTE
     etat = _etat_b2(monde)
@@ -5031,3 +5042,57 @@ def test_sl4b1b2b2_vider_cadres_globales_sans_nom_texte_sous_sophia_reste_intact
     lc._vider_cadres(erreur)
     assert _cadre_nomme(erreur, "leve").f_locals.get("garde") == "valeur de l appelant"
     assert dict(_cadre_nomme(erreur, "appelle").f_locals) == {}
+
+
+# -- SL4b2b (A) : le classement suit l'enveloppe, pas le code de sortie -----------------
+
+
+def test_sl4b2b_rc_1_est_classe_par_l_enveloppe_pas_par_moteur_code(monde):
+    # B3 : succes annonce, is_error vrai, terminal_reason api_error.
+    nom, prep, repere = _b2(monde, preuve=False)
+    stdout = _enveloppe_b2(is_error=True, terminal_reason="api_error")
+    refus = _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere, stdout, code=1),
+        Code.ENVELOPPE,
+        CodeEnveloppe.SOUS_TYPE,
+    )
+    assert lc.classer_refus(refus) == "systemique"
+
+
+_T1 = {
+    "subtype": "error_max_turns",
+    "is_error": True,
+    "terminal_reason": "max_turns",
+    "structured_output": None,
+}
+
+
+def test_sl4b2b_rc_1_t1_sans_ligne_du_crochet_est_preuve_absente(monde):
+    # t1 sur un journal sans ligne PreToolUse de la session : le crochet n'a rien
+    # vu, ce n'est plus le document (C1/C4) mais PREUVE_ABSENTE, detail = l'enveloppe.
+    nom, prep, repere = _b2(monde, preuve=False)
+    refus = _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere, _enveloppe_b2(**_T1), code=1),
+        Code.PREUVE_ABSENTE,
+        CodeEnveloppe.TOURS_EPUISES,
+    )
+    assert lc.classer_refus(refus) == "systemique"
+
+
+def test_sl4b2b_rc_1_t1_avec_un_read_permis_sans_sortie_est_l_enveloppe(monde):
+    # t1, crochet sain (Read permis du document attendu, pas de StructuredOutput) :
+    # le modele a epuise ses tours, DOCUMENT.
+    nom, prep, repere = _b2(monde, preuve=False)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom)[:1])
+    refus = _refus_b2(
+        prep,
+        nom,
+        _resultat_b2(repere, _enveloppe_b2(**_T1), code=1),
+        Code.ENVELOPPE,
+        CodeEnveloppe.TOURS_EPUISES,
+    )
+    assert lc.classer_refus(refus) == "document"

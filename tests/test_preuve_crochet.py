@@ -77,7 +77,9 @@ def sortie(**champs) -> Entree:
 
 
 def refus(**champs) -> Entree:
-    base = {"verdict": Verdict.REFUSE, "motif": Motif.JOURNAL_INDISPONIBLE}
+    # Motif par defaut non systemique : un refus `journal_indisponible` classe la
+    # preuve PREUVE_CROCHET a lui seul (SL4b2b), il se pose explicitement.
+    base = {"verdict": Verdict.REFUSE, "motif": Motif.HORS_BOITE}
     base.update(champs)
     return ligne(**base)
 
@@ -137,10 +139,16 @@ def test_preuve_accepte_un_iterable_quelconque():
 
 
 def test_preuve_les_reessais_sont_admis():
-    # Read refuse, puis permis ; StructuredOutput annule, puis reessaye et permis.
+    # Read d'un autre chemin refuse, puis Read permis ; StructuredOutput annule, puis
+    # reessaye et permis. (Un refus du Read de l'empreinte attendue n'est plus un
+    # reessai admis : PREUVE_CROCHET, banc k1 plus bas.)
     exiger(
         [
-            refus(tool_use_id="toolu_r0", motif=Motif.HORS_BOITE),
+            refus(
+                tool_use_id="toolu_r0",
+                motif=Motif.HORS_BOITE,
+                empreinte_entree=empreinte({"file_path": AUTRE_DOCUMENT}),
+            ),
             lecture(tool_use_id="toolu_r1"),
             lecture(tool_use_id="toolu_r2"),
             sortie(tool_use_id="toolu_s0"),
@@ -151,6 +159,19 @@ def test_preuve_les_reessais_sont_admis():
             ),
             sortie(tool_use_id="toolu_s1"),
         ]
+    )
+
+
+def test_preuve_un_refus_du_read_attendu_suivi_d_un_permis_n_est_pas_un_reessai():
+    # Meme exact tool_input refuse puis permis : panne transitoire du crochet, pas un
+    # reessai du modele (contrat correctif passe 1 SL4b2b, C2).
+    refuse(
+        [
+            refus(tool_use_id="toolu_r0", motif=Motif.HORS_BOITE),
+            lecture(tool_use_id="toolu_r1"),
+            sortie(),
+        ],
+        Code.PREUVE_CROCHET,
     )
 
 
@@ -281,11 +302,11 @@ def test_preuve_une_session_prefixe_de_celle_des_lignes_est_absente():
     refuse([lecture(), sortie()], Code.PREUVE_ABSENTE, session=SESSION[:-1])
 
 
-# --- Regle 2 : PREUVE_JOURNAL ----------------------------------------------------
+# --- Regle 2 : PREUVE_PRINCIPAL ---------------------------------------------------
 
 
 @pytest.mark.parametrize("principal", ["sophia", ABSENT, None])
-def test_preuve_une_ligne_de_la_session_d_un_autre_principal_est_journal(principal):
+def test_preuve_une_ligne_de_la_session_d_un_autre_principal_est_principal(principal):
     # V2 : la regle 2 ne porte que sur les `PreToolUse` ; l'intruse en est un.
     if principal is None:
         intruse = Entree(
@@ -295,22 +316,22 @@ def test_preuve_une_ligne_de_la_session_d_un_autre_principal_est_journal(princip
         intruse = forcer(lecture(tool_use_id="toolu_x"), principal=ABSENT)
     else:
         intruse = ligne(principal=principal, outil="Agent", tool_use_id="toolu_x")
-    refuse([lecture(), sortie(), intruse], Code.PREUVE_JOURNAL)
+    refuse([lecture(), sortie(), intruse], Code.PREUVE_PRINCIPAL)
 
 
 @pytest.mark.parametrize("appelant", ["redacteur", ABSENT, "h:" + "1" * 64])
-def test_preuve_une_ligne_de_la_session_hors_fil_principal_est_journal(appelant):
+def test_preuve_une_ligne_de_la_session_hors_fil_principal_est_principal(appelant):
     # V2 : un sous-agent est pris par ses `PreToolUse`, quel qu'en soit le verdict.
     intruse = ligne(appelant=appelant, tool_use_id="toolu_x")
-    refuse([lecture(), sortie(), intruse], Code.PREUVE_JOURNAL)
+    refuse([lecture(), sortie(), intruse], Code.PREUVE_PRINCIPAL)
     refuse(
         [lecture(), sortie(), refus(appelant=appelant, tool_use_id="toolu_x")],
-        Code.PREUVE_JOURNAL,
+        Code.PREUVE_PRINCIPAL,
     )
 
 
 @pytest.mark.parametrize("appelant", ["redacteur", "h:" + "1" * 64])
-def test_preuve_un_sous_agent_reste_journal_parmi_des_lignes_apres_coup(appelant):
+def test_preuve_un_sous_agent_reste_principal_parmi_des_lignes_apres_coup(appelant):
     # Ses lignes apres coup ignorees n'effacent pas son `PreToolUse`.
     lignes = [
         lecture(),
@@ -319,7 +340,7 @@ def test_preuve_un_sous_agent_reste_journal_parmi_des_lignes_apres_coup(appelant
         apres(appelant=appelant, tool_use_id="toolu_x"),
         ligne(appelant=appelant, outil="Bash", tool_use_id="toolu_x"),
     ]
-    refuse(lignes, Code.PREUVE_JOURNAL)
+    refuse(lignes, Code.PREUVE_PRINCIPAL)
 
 
 def _hors_avant_outil(evenement, **champs):
@@ -407,17 +428,25 @@ def test_preuve_une_ligne_intruse_d_une_autre_session_ne_compte_pas():
 
 
 # --- Regle 3 : annulations -------------------------------------------------------
+# Defense : un permis annule par un refus au meme id ne compte pas. Le refus est
+# pose sur une AUTRE empreinte que l'attendue : sur l'attendue, il est PREUVE_CROCHET
+# avant toute annulation (C2). Ces couples ne sont pas ecrits par le crochet
+# aujourd'hui : ces bancs gardent une defense, pas un comportement observe.
+AUTRE_EMPREINTE = empreinte({"file_path": AUTRE_DOCUMENT})
 
 
 @pytest.mark.parametrize("refus_d_abord", [False, True], ids=["apres", "avant"])
-def test_preuve_un_read_permis_puis_refuse_au_meme_id_ne_compte_pas(refus_d_abord):
-    lignes = [lecture(), refus(), sortie()]
+def test_preuve_defense_couple_non_ecrit_par_le_crochet_read_permis_puis_refuse_ne_compte_pas(
+    refus_d_abord,
+):
+    annule = refus(empreinte_entree=AUTRE_EMPREINTE)
+    lignes = [lecture(), annule, sortie()]
     if refus_d_abord:
-        lignes = [refus(), lecture(), sortie()]
+        lignes = [annule, lecture(), sortie()]
     refuse(lignes, Code.PREUVE_LECTURE)
 
 
-def test_preuve_un_structured_output_permis_puis_refuse_ne_compte_pas():
+def test_preuve_defense_couple_non_ecrit_par_le_crochet_structured_output_refuse_ne_compte_pas():
     annule = refus(
         outil="StructuredOutput", classe=ClasseAction.SORTIE, tool_use_id="toolu_so_1"
     )
@@ -429,7 +458,13 @@ def test_preuve_un_refus_au_meme_id_dans_une_autre_session_n_annule_pas():
 
 
 def test_preuve_un_refus_d_un_autre_id_n_annule_pas():
-    exiger([lecture(), refus(tool_use_id="toolu_autre"), sortie()])
+    exiger(
+        [
+            lecture(),
+            refus(tool_use_id="toolu_autre", empreinte_entree=AUTRE_EMPREINTE),
+            sortie(),
+        ]
+    )
 
 
 def test_preuve_un_permis_sans_identifiant_ne_compte_pas():
@@ -438,7 +473,13 @@ def test_preuve_un_permis_sans_identifiant_ne_compte_pas():
 
 
 def test_preuve_un_refus_sans_identifiant_n_annule_pas_les_permis_identifies():
-    exiger([lecture(), sortie(), refus(tool_use_id=ABSENT)])
+    exiger(
+        [
+            lecture(),
+            sortie(),
+            refus(tool_use_id=ABSENT, empreinte_entree=AUTRE_EMPREINTE),
+        ]
+    )
 
 
 def test_preuve_les_identifiants_bornes_s_apparient():
@@ -448,7 +489,11 @@ def test_preuve_les_identifiants_bornes_s_apparient():
     assert borner(long, IDENTIFIANT) == borne
     exiger([lecture(tool_use_id=borne), sortie()])
     refuse(
-        [lecture(tool_use_id=borne), refus(tool_use_id=borne), sortie()],
+        [
+            lecture(tool_use_id=borne),
+            refus(tool_use_id=borne, empreinte_entree=AUTRE_EMPREINTE),
+            sortie(),
+        ],
         Code.PREUVE_LECTURE,
     )
 
@@ -513,7 +558,12 @@ def test_preuve_un_read_sans_empreinte_est_lecture():
 @pytest.mark.parametrize(
     "champs",
     [
-        {"verdict": Verdict.REFUSE, "motif": Motif.DOCUMENT_INVALIDE},
+        # Sur l'empreinte attendue, un Read refuse est PREUVE_CROCHET (C2) : banc k1.
+        {
+            "verdict": Verdict.REFUSE,
+            "motif": Motif.DOCUMENT_INVALIDE,
+            "empreinte_entree": AUTRE_EMPREINTE,
+        },
         {"verdict": Verdict.A_VALIDER},
         {"classe": ClasseAction.INCONNUE},
         {"classe": ClasseAction.SORTIE},
@@ -635,7 +685,7 @@ def test_preuve_le_refus_ne_porte_ni_session_ni_document():
         ([], Code.PREUVE_ABSENTE),
         ([sortie()], Code.PREUVE_LECTURE),
         ([lecture()], Code.PREUVE_SORTIE),
-        ([lecture(), sortie(), ligne(principal="sophia")], Code.PREUVE_JOURNAL),
+        ([lecture(), sortie(), ligne(principal="sophia")], Code.PREUVE_PRINCIPAL),
     ):
         erreur = refuse(lignes, code)
         assert str(erreur) == str(code)
@@ -645,3 +695,163 @@ def test_preuve_le_refus_ne_porte_ni_session_ni_document():
             assert NOM not in texte
             assert "boite_entree" not in texte
         assert erreur.__cause__ is None
+
+
+# --- SL4b2b (R) : PREUVE_CROCHET, PREUVE_AUTRE_DOCUMENT, PREUVE_PRINCIPAL ---------------
+
+
+def autre_document(**champs):
+    base = {
+        "motif": Motif.AUTRE_DOCUMENT,
+        "empreinte_entree": empreinte({"file_path": AUTRE_DOCUMENT}),
+        "tool_use_id": "toolu_b1",
+    }
+    base.update(champs)
+    return refus(**base)
+
+
+def sur_le_document(**champs):
+    """Refus `autre_document` sur l'empreinte du document attendu lui-meme."""
+    return autre_document(empreinte_entree=empreinte({"file_path": DOCUMENT}), **champs)
+
+
+def test_sl4b2b_b1_un_refus_autre_document_d_une_autre_empreinte_est_autre_document():
+    refuse([lecture(), sortie(), autre_document()], Code.PREUVE_AUTRE_DOCUMENT)
+
+
+def test_sl4b2b_b1_le_refus_precede_le_controle_du_read():
+    refuse([sortie(), autre_document()], Code.PREUVE_AUTRE_DOCUMENT)
+    refuse([autre_document()], Code.PREUVE_AUTRE_DOCUMENT)
+
+
+@pytest.mark.parametrize("avec_permis", [True, False], ids=["avec", "sans"])
+def test_sl4b2b_un_refus_autre_document_sur_l_empreinte_attendue_est_crochet(
+    avec_permis,
+):
+    lignes = [sortie(), sur_le_document()]
+    if avec_permis:
+        lignes.append(lecture())
+    refuse(lignes, Code.PREUVE_CROCHET)
+
+
+def test_sl4b2b_un_refus_journal_indisponible_au_meme_id_qu_un_read_permis_est_crochet():
+    refuse(
+        [
+            lecture(),
+            sortie(),
+            refus(motif=Motif.JOURNAL_INDISPONIBLE, tool_use_id="toolu_read_1"),
+        ],
+        Code.PREUVE_CROCHET,
+    )
+
+
+def test_sl4b2b_un_refus_journal_indisponible_sans_lien_avec_un_read_permis_est_crochet():
+    # Lecture large (decision de l'orchestrateur) : tout refus `journal_indisponible`
+    # de la session refuse, meme quand les permis suffiraient, meme sans identifiant.
+    permis = [lecture(), sortie()]
+    for extra in (
+        refus(motif=Motif.JOURNAL_INDISPONIBLE, tool_use_id="toolu_autre"),
+        refus(motif=Motif.JOURNAL_INDISPONIBLE, tool_use_id=ABSENT),
+        refus(
+            motif=Motif.JOURNAL_INDISPONIBLE,
+            outil="Bash",
+            classe=ClasseAction.LECTURE,
+            tool_use_id="toolu_b",
+        ),
+    ):
+        refuse([*permis, extra], Code.PREUVE_CROCHET)
+        refuse([extra, *permis], Code.PREUVE_CROCHET)
+
+
+def test_sl4b2b_un_refus_journal_indisponible_d_une_autre_session_est_ignore():
+    exiger(
+        [
+            lecture(),
+            sortie(),
+            refus(motif=Motif.JOURNAL_INDISPONIBLE, session=AUTRE_SESSION),
+        ]
+    )
+
+
+def test_sl4b2b_un_refus_autre_document_d_une_autre_session_est_ignore():
+    exiger([lecture(), sortie(), autre_document(session=AUTRE_SESSION)])
+    exiger([lecture(), sortie(), sur_le_document(session=AUTRE_SESSION)])
+
+
+@pytest.mark.parametrize("appelant", ["redacteur", ABSENT, "h:" + "1" * 64])
+@pytest.mark.parametrize("variante", ["permis", "refus"])
+def test_sl4b2b_un_autre_principal_ou_un_sous_agent_est_principal(appelant, variante):
+    intruse = (
+        ligne(appelant=appelant, tool_use_id="toolu_x")
+        if variante == "permis"
+        else refus(appelant=appelant, tool_use_id="toolu_x")
+    )
+    refuse([lecture(), sortie(), intruse], Code.PREUVE_PRINCIPAL)
+
+
+def test_sl4b2b_l_ordre_est_principal_puis_crochet_puis_autre_document():
+    etranger = ligne(principal="sophia", outil="Agent", tool_use_id="toolu_x")
+    crochet = refus(motif=Motif.JOURNAL_INDISPONIBLE, tool_use_id="toolu_j")
+    b1 = autre_document()
+    base = [lecture(), sortie()]
+    refuse([*base, etranger, b1], Code.PREUVE_PRINCIPAL)
+    refuse([*base, etranger, crochet], Code.PREUVE_PRINCIPAL)
+    refuse([*base, crochet, b1], Code.PREUVE_CROCHET)
+    refuse([*base, b1, crochet], Code.PREUVE_CROCHET)
+    refuse([*base, sur_le_document(tool_use_id="toolu_c"), b1], Code.PREUVE_CROCHET)
+
+
+@pytest.mark.parametrize(
+    "motif",
+    [Motif.HORS_BOITE, Motif.OPERATION_INCONNUE, Motif.ENTREE_INVALIDE],
+    ids=str,
+)
+def test_sl4b2b_b1_strict_refus_sur_une_empreinte_etrangere_avec_bons_permis_est_accepte(
+    motif,
+):
+    # B1 strict (D2) : un refus sur une AUTRE empreinte que l'attendue ne regarde pas
+    # le document traite ; hors motifs systemiques, la preuve est acceptee.
+    exiger(
+        [
+            lecture(),
+            sortie(),
+            refus(
+                motif=motif,
+                empreinte_entree=empreinte({"file_path": AUTRE_DOCUMENT}),
+                tool_use_id="toolu_y",
+            ),
+        ]
+    )
+
+
+@pytest.mark.parametrize("motif", list(Motif), ids=str)
+@pytest.mark.parametrize("meme_id", [True, False], ids=["meme_id", "id_distinct"])
+def test_sl4b2b_k1_tout_refus_du_read_attendu_est_preuve_crochet(motif, meme_id):
+    # Liste blanche videe (C2) : aucun motif n'est imputable au document, ni avec un
+    # permis du meme id (qu'il annulerait), ni avec un id distinct.
+    identifiant = "toolu_read_1" if meme_id else "toolu_autre"
+    erreur = refuse(
+        [lecture(), sortie(), refus(motif=motif, tool_use_id=identifiant)],
+        Code.PREUVE_CROCHET,
+    )
+    assert erreur.code is not Code.PREUVE_AUTRE_DOCUMENT
+
+
+@pytest.mark.parametrize(
+    "motif", [m for m in Motif if m is not Motif.JOURNAL_INDISPONIBLE], ids=str
+)
+def test_sl4b2b_k1_un_autre_outil_que_read_sur_l_entree_identique_n_est_pas_crochet(
+    motif,
+):
+    # La restriction a Read est neuve : meme `tool_input`, autre outil, refuse.
+    intrus = refus(motif=motif, outil="Glob", tool_use_id="toolu_g")
+    try:
+        exiger([lecture(), sortie(), intrus])
+    except lc.LectureRefusee as erreur:
+        assert erreur.code is not Code.PREUVE_CROCHET
+        assert erreur.code is Code.PREUVE_AUTRE_DOCUMENT
+        assert motif is Motif.AUTRE_DOCUMENT
+
+
+def test_sl4b2b_k1_un_refus_hors_boite_d_un_autre_outil_est_accepte():
+    exiger([lecture(), sortie(), refus(outil="Glob", tool_use_id="toolu_g")])

@@ -3888,13 +3888,14 @@ def test_sl4b2a_le_document_ne_se_lit_ni_dans_l_environnement_ni_dans_un_fichier
     assert fini.stderr == b"sophia: refus autre_document\n"
 
 
-def test_sl4b2a_un_refus_autre_document_est_relu_chaine_et_ne_defait_pas_la_preuve(
+def test_sl4b2b_un_refus_autre_document_est_relu_chaine_et_defait_la_preuve(
     lieux, tmp_path
 ):
-    """Journal (point 8). Le motif `autre_document`, ecrit par le vrai crochet, est
-    relu par `relire_depuis` (anciennes lignes comprises), la chaine tient, et la
-    preuve de crochet (D20) reste accordee malgre ce refus dans la session : figer
-    ce comportement, la consequence d'un refus (B1) etant reportee a SL4b2b."""
+    """Journal (point 8), B1 (SL4b2b). Le motif `autre_document`, ecrit par le vrai
+    crochet, est relu par `relire_depuis` (anciennes lignes comprises), la chaine
+    tient, la ligne refusee porte l'empreinte de l'entree refusee, et la preuve de
+    crochet est refusee en PREUVE_AUTRE_DOCUMENT malgre le Read permis du bon
+    document (le modele a voulu lire un autre document de la boite)."""
     from sophia import lecteur_claude_code as lc
     from sophia.journal import relire_depuis, reperer
     from sophia.politique import Motif, Verdict
@@ -3923,9 +3924,14 @@ def test_sl4b2a_un_refus_autre_document_est_relu_chaine_et_ne_defait_pas_la_preu
     document = str(lieux["boite"] / DOC)
     # Les trois lignes sont de la meme session : le refus est dans la session prouvee.
     (session,) = {e.session for e in entrees}
-    assert lc.exiger_preuve_crochet(entrees, session=session, document=document) is None
-    # Temoin : sans le Read permis du document, la preuve manque (le refus ne la fournit pas).
+    refusee = entrees[1]
+    assert refusee.empreinte_entree == empreinte({"file_path": str(autre)})
+    assert refusee.empreinte_entree != empreinte({"file_path": document})
+    with pytest.raises(lc.LectureRefusee) as erreur:
+        lc.exiger_preuve_crochet(entrees, session=session, document=document)
+    assert erreur.value.code is lc.CodeLecture.PREUVE_AUTRE_DOCUMENT
+    # Le refus precede le controle du Read : sans lui, meme code.
     sans_lecture = [e for e in entrees if e.tool_use_id != "toolu_02DEF"]
     with pytest.raises(lc.LectureRefusee) as erreur:
         lc.exiger_preuve_crochet(sans_lecture, session=session, document=document)
-    assert erreur.value.code is lc.CodeLecture.PREUVE_LECTURE
+    assert erreur.value.code is lc.CodeLecture.PREUVE_AUTRE_DOCUMENT
