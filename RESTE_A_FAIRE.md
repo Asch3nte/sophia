@@ -1,13 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-12 (main@052611f ; SL4b2b fusionne, non deploye ; prochain lot SL4b2c)
+> Mis a jour le 2026-11-13 (main@739aeb7 ; SL4b2b fusionne, non deploye ; SL4b2c livre sur la branche v0-2b2b-sl4b2c, NON commite, NON fusionne)
 >
 > Etat present : V0-2b2b SL1 a SL4b2b fusionnes (PR #4 a PR #20 ; derniere : PR #20,
 > merge 052611f). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
 > SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
 > (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
 > le 2026-11-12 ; SL4b2b (classement des refus) fusionne (PR #20, 052611f), non
-> deploye ; c a f a faire.**
+> deploye ; **c livre sur la branche v0-2b2b-sl4b2c (non commite, non fusionne)** ; d a f a faire.**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (SL4b2b fusionne, non deploye) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
@@ -28,7 +28,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; restent SL4b2c a f, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c livre sur branche, non fusionne ; restent SL4b2d a f, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -193,23 +193,48 @@
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
       mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye), c a f a faire ; SL4b2c debloque**. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      non deploye) ; **c FAIT sur branche v0-2b2b-sl4b2c, non commite ni fusionne** ; d a f a faire. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
-      - **SL4b2c Essais et quarantaine** — A FAIRE : `quarantaine.py`, compteur par empreinte,
-        fiche de codes, dossier hors rl, geste root (`docs/EXPLOITATION.md` §3.10).
-        - **quarantaine** (decidee) : 3 essais par empreinte, compteur par empreinte, redepot =
-          compteur a zero ; fiche des raisons = **nos codes seulement** (classe d'erreur,
-          verification refusee, date, nombre d'essais), jamais de texte issu du document ni
-          du modele ; **dossier dedie hors rl** (geste root a prevoir : a ecrire dans
-          `docs/EXPLOITATION.md` §3) ; la fiche de quarantaine ne porte que nos codes : a
-          revoir si la personne veut y voir des extraits ;
-        - orphelins du magasin sur refus apres rangement (sans borne si reessai) ; `non_retires`
-          jete (residuel de SL4b1b2b2) ;
-        - Decisions prises le 2026-11-12 : B6 a B9 selon les recommandations. **Reste a
-          verifier au cadrage de SL4b2c** : l'invariant 5 de `docs/DOMAINE.md` (reserve de B8,
-          la quarantaine deplace le document hors boite).
+      - **SL4b2c Essais et quarantaine** — FAIT sur la branche `v0-2b2b-sl4b2c`, **NON
+        commite, NON fusionne** (a archiver apres fusion). Valide : porte pre-commit PASS ;
+        passes adverses 1/3 et 2/3 (correctifs K1-K9, Q1-Q5, R1-R5 appliques), mutant R1 tue.
+        - **livre** : `src/sophia/quarantaine.py` (module neutre ; `ESSAIS_MAX=3`,
+          `commencer_essai`/`solder_essai`/`annuler_essai`/`mettre_en_quarantaine`,
+          `CodeQuarantaine`), compteur par (inode, mtime) hors rl, fiche de codes (null/null =
+          essai interrompu), `docs/EXPLOITATION.md` §3.10 et §4, `tests/test_quarantaine.py`
+          (491 passed au dernier releve), `quarantaine.py` dans `NEUTRES_DU_LOT` ;
+        - **reserve B8 levee** (P1) aux conditions (a) meme inode, link puis unlink, jamais de
+          copie (EXDEV systemique) ; (b) nom de boite retire apres lien durable en quarantaine ;
+          (c) jamais d'ecrasement ; (d) aucune purge automatique. **Correction de reference**
+          (P2) : « invariant 5 » = principe 5 de `docs/cadrage.md`, pas `DOMAINE.md` ;
+        - decisions : P3 (redepot d'un doc encore en boite : pas de remise a zero), P4
+          (compteur retire sur succes/DEJA_FAIT), P5 (fiche sans session_id), P7 (conduit d'un
+          bloc), K2/K3 (repli : retirer le compteur, jamais de quarantaine pour notre panne),
+          P2-1 (corriger sans passe 3, budget 2 sur 3) ;
+        - **residuels de SL4b2c** (acceptes, hors correctif) :
+          TOCTOU stat->unlink (exige les droits du compte) ; `KeyboardInterrupt`/SIGKILL
+          entre `commencer_essai` et `solder_essai` : l'essai compte (B7) ; `solder` SYSTEMIQUE
+          dont l'ouverture echoue (EMFILE, EIO) laisse l'essai use ; `mv` hors quarantaine +
+          compteur orphelin (meme inode et mtime) : requarantaine sans lecture (geste proscrit
+          en prose, non empeche) ; `ln` boite -> quarantaine par le compte : idem, proscrit en
+          prose (R4) ; P3 ; EINVAL -> REPERTOIRE accepte ; `_sans_chemin` hors fonction
+          decoree : une future fonction publique sans `_borne_l_appelant` (banc R5 le garde) ;
+        - **gestes VM** (au deploiement) : geste root §3.10 (`install -d -o sophia -g sophia
+          -m 0700 /srv/sophia/quarantaine /srv/sophia/quarantaine/essais`, meme FS que
+          `/srv/sophia/lecteur`) ; **mesure** « link boite -> quarantaine au compte sophia »
+          avant SL4b2f.
       - **SL4b2d Vidage** — A FAIRE : `vidage.py` (bibliotheque) ; `TAILLE_MAX_PDF` aux PDF
         en boite ; lister `sorties` sous le verrou rl ; H4.
+        - **rattache par SL4b2c** : orphelins du magasin sur refus apres rangement (sans borne
+          si reessai) et `non_retires` jete (P6, decide le 2026-11-12 : dans SL4b2d) ; **B9**
+          disjonction quarantaine/lecteur/run a verifier par l'appelant (le module ne la
+          refuse pas) ; nom hors grammaire -> `ValueError` (non-str `TypeError`) a filtrer ;
+          `CodeQuarantaine` -> `Issue` : DOCUMENT_ABSENT/DOCUMENT_ALTERE -> ALTERATION, autres
+          -> SYSTEMIQUE ; voie `Epuise` achevee par `mettre_en_quarantaine(issue=None,
+          verification=None, essais=ESSAIS_MAX)` ; `mettre_en_quarantaine` ne lit pas le
+          compteur (discipline de l'appelant) ; vidage mono-fil (`flock` n'exclut pas deux
+          fils) ; une panne sans ligne durable use un essai de chaque document par vidage
+          (heuristique eventuelle) ;
         - **arret du vidage sur echec systemique** (preuve de crochet absente, quota, auth,
           moteur, version) : ne compte pas, n'incrimine pas le document ;
         - **residuel nouveau** : vidage strictement sequentiel (ni thread ni fork autour de
@@ -274,10 +299,10 @@
           journal tenu > 2 s ; ENOSPC a 0 octet ; erreur interne) : le refus n'ecrit aucune
           ligne, donc `PREUVE_LECTURE` (DOCUMENT) ou, si le moteur finit en
           `tours_epuises`/`sortie_absente` apres un `Read` permis, `ENVELOPPE` (DOCUMENT) :
-          **compte un essai a tort**. **Accepte par la personne jusqu'a SL4b2c/f** ; fermeture
+          **compte un essai a tort**. **Accepte par la personne jusqu'a SL4b2f** (SL4b2c n'a rien change au code : documente §3.10/§4) ; fermeture
           par confrontation de `permission_denials` de l'enveloppe au journal, **apres** la
           mesure du crochet sur 10 Mio (un hachage > 2 s pourrait sinon faire d'un gros
-          document un SYSTEMIQUE perpetuel). Rattache a **SL4b2c/f** ;
+          document un SYSTEMIQUE perpetuel). Rattache a **SL4b2d/f** ;
         - **echec ou succes sans sortie hors cas mesures** (`terminal_reason` autre que
           `completed`, `error_during_execution`, contexte depasse, refus du modele...) :
           `SOUS_TYPE`, donc SYSTEMIQUE, **bloque le vidage a chaque passage** sans jamais user
@@ -328,8 +353,8 @@
       faite le 2026-11-12), **B4** `PREUVE_LECTURE` (compter ; risque gros document), **B5**
       alterations (sauter, ne pas compter) ; SL4b2c/d — **B6** un essai par document par
       vidage, **B7** increment avant le `-p`, annule sur systemique ; SL4b2c — **B8** la
-      quarantaine deplace le document hors boite (**reserve : invariant 5 a confirmer au
-      cadrage de SL4b2c**), **B9** chemin de quarantaine : argument dedie disjoint ;
+      quarantaine deplace le document hors boite (**reserve levee a SL4b2c, P1/P2 : principe 5 de
+      `docs/cadrage.md`, conditions a-d ; non fusionne**), **B9** chemin de quarantaine : argument dedie disjoint ;
       SL4b2e/f — **B10** codes de sortie deposer/reprise, attente rl de quelques s,
       `LOCK_NB` + sommeil, **B11** ecart stdlib, `zones_de_risque`, comptes =
       `AUCUN_COMPTE`. **2026-11-11 (SL4b1b2b)** : sortie publiee =
@@ -628,7 +653,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 - **Dette : `tests.unites` du manifeste trop large** : `{"src/sophia/": "tests/"}` rattache
   tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
-  (147 s mesures a SL4b2a). Hors lot ; a affiner, par la personne (manifeste).
+  (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Hors lot ; a proposer a la personne (manifeste).
 
 ## Bloque
 
