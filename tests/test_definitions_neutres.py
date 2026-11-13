@@ -2,7 +2,10 @@
 connait les noms d'outils."""
 
 import ast
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -123,6 +126,7 @@ NEUTRES_DU_LOT = [
     "essais.py",
     "quarantaine.py",
     "vidage.py",
+    "disjonction.py",
 ]
 
 
@@ -186,3 +190,115 @@ def test_les_definitions_neutres_n_importent_pas_le_rendu():
             assert "rendu" not in (noeud.module or "")
         if isinstance(noeud, ast.Import):
             assert all("rendu" not in a.name for a in noeud.names)
+
+
+# SL4b2d-suite : la garde B9 vit dans un module feuille, pour que le vidage ne tire
+# plus le moteur (decision de la personne du 2026-11-13).
+def modules_sophia_importes(source: str) -> set[str]:
+    """Les modules `sophia.*` que `source` importe, `from sophia import x` compris
+    (lu comme `sophia.x`)."""
+    importes: set[str] = set()
+    for noeud in ast.walk(ast.parse(source)):
+        if isinstance(noeud, ast.Import):
+            importes |= {a.name for a in noeud.names}
+        elif isinstance(noeud, ast.ImportFrom) and noeud.level == 0:
+            base = noeud.module or ""
+            if base == "sophia":
+                importes |= {f"sophia.{a.name}" for a in noeud.names}
+            else:
+                importes.add(base)
+    return {m for m in importes if m == "sophia" or m.startswith("sophia.")}
+
+
+def importe_le_lanceur(source: str) -> bool:
+    return any(
+        m == "sophia.lanceur" or m.startswith("sophia.lanceur.")
+        for m in modules_sophia_importes(source)
+    )
+
+
+def test_disjonction_est_un_module_feuille():
+    source = (SRC / "disjonction.py").read_text(encoding="utf-8")
+    assert modules_sophia_importes(source) == set()
+
+
+def test_la_garde_de_feuille_voit_un_import_de_sophia():
+    for source in (
+        "import sophia.journal",
+        "from sophia.journal import FICHIER",
+        "from sophia import journal",
+        "def f():\n    from sophia.lanceur import LancementRefuse",
+    ):
+        assert modules_sophia_importes(source), source
+    assert modules_sophia_importes("import os\nfrom pathlib import Path") == set()
+
+
+def test_vidage_n_importe_pas_le_lanceur():
+    source = (SRC / "vidage.py").read_text(encoding="utf-8")
+    assert not importe_le_lanceur(source)
+    assert "sophia.disjonction" in modules_sophia_importes(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from sophia import lanceur",
+        "from sophia.lanceur import LancementRefuse",
+        "import sophia.lanceur",
+        "import sophia.lanceur as l",
+        "def f():\n    from sophia import lanceur",
+    ],
+)
+def test_la_garde_du_lanceur_mord_sur_un_import_du_lanceur(source):
+    assert importe_le_lanceur(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from sophia.disjonction import LancementRefuse",
+        "from sophia import disjonction",
+        "import sophia.lanceur_autre",
+    ],
+)
+def test_la_garde_du_lanceur_laisse_passer_les_autres_imports(source):
+    assert not importe_le_lanceur(source)
+
+
+def test_l_exception_garde_son_identite():
+    from sophia import disjonction, lanceur, vidage
+
+    assert lanceur.LancementRefuse is disjonction.LancementRefuse
+    assert vidage.LancementRefuse is disjonction.LancementRefuse
+    assert disjonction.LancementRefuse.__module__ == "sophia.disjonction"
+    assert issubclass(disjonction.LancementRefuse, Exception)
+
+
+def sophia_charges_apres_import(module):
+    """Modules `sophia*` presents dans sys.modules apres `import module`, dans
+    un interpreteur neuf (la transitivite ne se voit pas dans la source)."""
+    code = (
+        "import sys, json; import " + module + "; "
+        "print(json.dumps(sorted(m for m in sys.modules "
+        "if m == 'sophia' or m.startswith('sophia.'))))"
+    )
+    sortie = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    return set(json.loads(sortie.stdout))
+
+
+def test_vidage_ne_charge_pas_le_lanceur_meme_indirectement():
+    assert "sophia.lanceur" not in sophia_charges_apres_import("sophia.vidage")
+
+
+def test_disjonction_ne_charge_aucun_autre_module_sophia():
+    assert sophia_charges_apres_import("sophia.disjonction") <= {
+        "sophia",
+        "sophia.disjonction",
+    }
+
+
+def test_garde_transitive_peut_echouer():
+    # Cas negatif : ce module importe reellement le lanceur.
+    assert "sophia.lanceur" in sophia_charges_apres_import("sophia.lecteur_claude_code")

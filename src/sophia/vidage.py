@@ -12,8 +12,8 @@ geste concurrent du meme processus : `flock` sur la description qui le tient
 reussit (mesure citee a `quarantaine._exiger_verrou`).
 
 Avant le premier document : la quarantaine ne recoupe aucun repertoire du lancement
-(B9, `lanceur.verifier_disjoint`), puis le verrou et les lieux de la quarantaine sont
-exiges (`quarantaine.verifier_lieux`). La boite est ensuite listee une fois, par
+(B9, `disjonction.verifier_disjoint`), puis le verrou et les lieux de la quarantaine
+sont exiges (`quarantaine.verifier_lieux`). La boite est ensuite listee une fois, par
 descripteur ; cette liste est figee (V3) : un document depose pendant le vidage
 attend le suivant. Ordre : `st_mtime_ns` puis nom, lus sans suivre de lien. Un nom
 hors `NOM_DOCUMENT` et un PDF de plus de `TAILLE_MAX_PDF` octets sont ignores, sans
@@ -42,9 +42,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sophia.disjonction import LancementRefuse, verifier_disjoint
 from sophia.document import NOM_DOCUMENT, TAILLE_MAX_PDF
 from sophia.essais import Issue, arrete_le_vidage
-from sophia.lanceur import LancementRefuse, verifier_disjoint
 from sophia.magasin import PublicationRefusee, sortie_presente
 from sophia.quarantaine import (
     ESSAIS_MAX,

@@ -1,14 +1,17 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@1a2c2b4 ; SL4b2b, c, d fusionnes, non deployes ; **prochain lot : SL4b2d-suite**, puis e, f)
+> Mis a jour le 2026-11-13 (main@1a2c2b4 ; SL4b2b, c, d fusionnes, non deployes ; SL4b2d-suite livre sur sa branche, PR a ouvrir, non fusionne ; **prochain lot apres sa fusion : SL4b2e**, puis f)
 >
 > Etat present : V0-2b2b SL1 a SL4b2d fusionnes (PR #4 a PR #23 ; derniere : PR #23,
 > merge 1a2c2b4). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
 > SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
 > (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
 > le 2026-11-12 ; SL4b2b (PR #20, 052611f), SL4b2c (PR #22, 8e690c9) et SL4b2d (PR #23,
-> 1a2c2b4) fusionnes, non deployes. Prochain lot : SL4b2d-suite (module feuille de
-> disjonction ; `vidage.py` en `zones_de_risque`), puis e, f.**
+> 1a2c2b4) fusionnes, non deployes. SL4b2d-suite (module feuille
+> `disjonction.py` ; `vidage.py` et `disjonction.py` en `zones_de_risque`) livre sur la
+> branche `v0-2b2b-sl4b2d-suite`, PR a ouvrir, **non fusionne** ; cette branche part de
+> `suivi-sl4b2d-clos` (PR #24, suivi SL4b2d clos, encore ouverte). Prochain lot apres
+> fusion : SL4b2e, puis f.**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (SL4b2b, c, d fusionnes, non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
@@ -29,7 +32,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; restent SL4b2d-suite, SL4b2e, f, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite livre sur branche (PR a ouvrir, non fusionne) ; restent SL4b2e, f, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -184,7 +187,7 @@
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
       mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye)** ; SL4b2d-suite, e, f a faire. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye)** ; SL4b2d-suite livre sur branche, non fusionne ; e, f a faire. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
@@ -229,15 +232,23 @@
           descendant hors groupe qui ecrit sur stderr apres fermeture du tube : EPIPE ou
           SIGPIPE (sans effet sur le moteur, passe 4) ; ecriture d'un membre du groupe juste
           avant le SIGKILL perdue (non mesure).
-      - **SL4b2d-suite — A FAIRE (prochain lot, session neuve)** : decide par la personne le
-        2026-11-13 (registre `sophia-sl4b2.md`, « SL4b2d fusionne (PR #23) — decisions de la
-        personne pour la suite »). Niveau de triage attendu : 1 ou 2 (refactor d'une garde B9 : a relire) :
-        - (a) module feuille neutre pour la verification de disjonction
-          (`lanceur.verifier_disjoint`, `_exiger_disjoint`, `_exiger_disjoint_par_identite` et
-          l'exception levee), sans import fournisseur ; `vidage.py` n'importe plus `lanceur.py` ;
-          garde dans `tests/test_definitions_neutres.py` ;
-        - (b) `src/sophia/vidage.py` dans `zones_de_risque` de `.claude/project.json` (signaux
-          `etat-externe`, `concurrence`, niveau 2).
+      - **SL4b2d-suite — LIVRE SUR BRANCHE `v0-2b2b-sl4b2d-suite`, PR A OUVRIR, NON FUSIONNE** :
+        ecrit, porte pre-commit verte, relu (normale + 1 passe adverse sur 2, pire classe C5,
+        corrige). Branche partie de `suivi-sl4b2d-clos` (PR #24 encore ouverte). Decide par la
+        personne le 2026-11-13 (registre `sophia-sl4b2.md`, « SL4b2d fusionne (PR #23) —
+        decisions de la personne pour la suite »). Niveau de triage : 1 ou 2 :
+        - (a) module feuille `src/sophia/disjonction.py` (`verifier_disjoint`,
+          `_exiger_disjoint`, `_exiger_disjoint_par_identite`, `LancementRefuse` definie la et
+          reimportee par `lanceur`), sans import fournisseur ; `vidage.py` n'importe plus
+          `lanceur.py` ; garde dans `tests/test_definitions_neutres.py` ;
+        - (b) `src/sophia/vidage.py` et `src/sophia/disjonction.py` dans `zones_de_risque` de
+          `.claude/project.json` (signaux `etat-externe`, `concurrence`, niveau 2).
+        - **Residuels connus, acceptes** (passe adverse) : un import paresseux du lanceur dans
+          une fonction d'un module importe par `vidage` echappe a la garde AST comme a la garde
+          `sys.modules` ; un futur patch de `lanceur._cause/_resoudre/_present` n'atteindrait
+          plus `disjonction` ; la garde « feuille » verifie l'absence d'import `sophia`, pas
+          l'origine stdlib des autres imports.
+        - **Reste pour clore** : ouvrir la PR, 2e passe adverse si retenue, fusion, puis archivage.
       - **SL4b2e Commande soeur de reprise** — A FAIRE : manuelle ; prise du verrou rl a
         attente bornee. Decision prise le 2026-11-12 : B10.
       - **SL4b2f Declenchement au depot** — A FAIRE : `depot.py`, borne PDF 4 Mio,
@@ -316,7 +327,7 @@
       => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
       capacite « lecture de sorties typees » n'est pas cadree, ce n'est pas a
       l'implementeur de l'inventer.
-    - **Decisions de la personne** : **2026-11-13 (apres SL4b2d fusionne)** : **pas de relance automatique apres refus `PUBLICATION` repetes** (sinon orphelins `non_retires` sans borne) ; prochain lot SL4b2d-suite (module feuille de disjonction, `vidage.py` en `zones_de_risque`). **2026-11-13 (SL4b2d)** : un seul bloc (P6 inclus) ; **V1**
+    - **Decisions de la personne** : **2026-11-13 (apres SL4b2d fusionne)** : **pas de relance automatique apres refus `PUBLICATION` repetes** (sinon orphelins `non_retires` sans borne) ; lot SL4b2d-suite (module feuille de disjonction, `vidage.py` en `zones_de_risque`) ecrit, non fusionne. **2026-11-13 (SL4b2d)** : un seul bloc (P6 inclus) ; **V1**
       `vidage.py` neutre (lecture injectee, fabriquee par l'adaptateur) ; **V2** (B9) quarantaine
       disjointe de tout (rl boite, run, magasin, sorties, journal, config, home), par texte
       resolu ET identite ; **V3** ordre d'arrivee (`st_mtime_ns`, nom), liste figee au debut,

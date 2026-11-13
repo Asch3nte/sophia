@@ -60,7 +60,7 @@ ESSAIS_MAX = 3
 # Quarantaines d'un meme contenu : au-dela, le document reste dans la boite.
 QUARANTAINES_MAX = 9
 REPERTOIRE_ESSAIS = "essais"
-# Recopie de `lanceur.FICHIER_VERROU` (lanceur.py:69) : le contrat ne fait pas
+# Recopie de `lanceur.FICHIER_VERROU` : le contrat ne fait pas
 # dependre ce module du lanceur. Une derive refuse tout (VERROU), elle n'ouvre rien.
 FICHIER_VERROU = ".sophia-verrou"
 MODE_QUARANTAINE = 0o400
