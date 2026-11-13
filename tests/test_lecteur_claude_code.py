@@ -805,13 +805,16 @@ def test_preparer_ne_cree_ni_magasin_ni_sorties_ni_profil_et_ne_lance_rien(monde
     assert not monde.sorties.exists()
 
 
-def test_un_lecteur_deja_verrouille_est_refuse_verrou_sans_fuite_de_descripteur(monde):
+def test_un_lecteur_deja_verrouille_est_refuse_verrou_tenu_sans_fuite_de_descripteur(
+    monde,
+):
+    # SL4b2e (E2 tranche) : un verrou tenu, meme a attente 0, est VERROU_TENU.
     tenu = prendre_verrou(monde.lecteur)
     try:
         avant = set(os.listdir("/proc/self/fd"))
         with pytest.raises(lc.LectureRefusee) as refus:
             monde.preparer()
-        assert refus.value.code == Code.VERROU
+        assert refus.value.code == Code.VERROU_TENU
         assert set(os.listdir("/proc/self/fd")) == avant
     finally:
         os.close(tenu)
@@ -821,7 +824,7 @@ def test_une_seconde_preparation_pendant_une_lecture_est_refusee(monde):
     monde.preparer()
     with pytest.raises(lc.LectureRefusee) as refus:
         monde.preparer()
-    assert refus.value.code == Code.VERROU
+    assert refus.value.code == Code.VERROU_TENU
 
 
 @pytest.mark.parametrize("nom", ["lecteur avec blanc", "lecteur-é", "lecteur;x"])
@@ -5656,3 +5659,126 @@ def test_sl4b2d_b3_classer_refus_interrompu_ne_retient_ni_resultat_ni_stdout(
             vues += 1
             tb = tb.tb_next
     assert vues >= 1
+
+
+# --- SL4b2e : preparer_lecteur et l'attente du verrou (banc 9) ----------------------
+# Contrat : registre sophia-sl4b2.md, « Cadrage SL4b2e ... — contrat », banc 9 : un
+# verrou encore tenu a l'echeance est VERROU_TENU (occupe), un verrou inutilisable
+# VERROU (panne) ; meme issue SYSTEMIQUE. Le detenteur est un vrai processus.
+
+TENIR_LE_LECTEUR = """
+import sys, time
+from pathlib import Path
+from sophia.lanceur import prendre_verrou
+fd = prendre_verrou(Path(sys.argv[1]))
+print("tenu", flush=True)
+duree = float(sys.argv[2])
+if duree < 0:
+    sys.stdin.read()
+else:
+    time.sleep(duree)
+"""
+
+
+@contextlib.contextmanager
+def _detenteur(repertoire: Path, duree: float = -1.0):
+    """Un autre processus tient le verrou de `repertoire` : jusqu'a la fin du bloc
+    (`duree` < 0), ou `duree` secondes puis sort."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", TENIR_LE_LECTEUR, str(repertoire), str(duree)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert proc.stdout.readline() == b"tenu\n"
+        yield proc
+    finally:
+        proc.kill()
+        proc.wait(DELAI_LONG)
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+def _libre(repertoire: Path) -> bool:
+    fd = os.open(repertoire / lanceur.FICHIER_VERROU, os.O_RDONLY)
+    try:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    finally:
+        os.close(fd)
+
+
+def test_sl4b2e_9_verrou_tenu_jusqu_a_l_echeance_est_verrou_tenu(monde):
+    with _detenteur(monde.lecteur):
+        avant = set(os.listdir("/proc/self/fd"))
+        debut = time.monotonic()
+        with pytest.raises(lc.LectureRefusee) as refus:
+            monde.preparer(attente=0.2)
+        assert time.monotonic() - debut >= 0.2
+        assert refus.value.code == Code.VERROU_TENU
+        assert set(os.listdir("/proc/self/fd")) == avant
+    assert monde.appels() == []
+    from sophia.essais import Issue
+
+    assert lc.classer_refus(refus.value) is Issue.SYSTEMIQUE
+
+
+def test_sl4b2e_9_l_attente_est_transmise_un_detenteur_qui_sort_laisse_preparer(monde):
+    with _detenteur(monde.lecteur, duree=0.3):
+        prep = monde.preparer(attente=5.0)
+    assert not _libre(monde.lecteur)
+    os.close(prep.verrou)
+    assert _libre(monde.lecteur)
+
+
+@pytest.mark.parametrize("forme", ["non_vide", "lien", "flock_eio"])
+def test_sl4b2e_9_verrou_inutilisable_est_verrou_pas_verrou_tenu(
+    monde, monkeypatch, forme
+):
+    import fcntl
+
+    fichier = monde.lecteur / lanceur.FICHIER_VERROU
+    if forme == "non_vide":
+        fichier.write_bytes(b"pas vide")
+    elif forme == "lien":
+        fichier.symlink_to(monde.racine / "ailleurs")
+    else:
+        reel = fcntl.flock
+
+        def flock(fd, operation):
+            if os.readlink(f"/proc/self/fd/{fd}") == str(fichier.resolve()):
+                raise OSError(errno.EIO, "panne du banc")
+            return reel(fd, operation)
+
+        monkeypatch.setattr(fcntl, "flock", flock)
+    avant = set(os.listdir("/proc/self/fd"))
+    debut = time.monotonic()
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(attente=5.0)
+    # Refus immediat : bien en deca de l'attente donnee.
+    assert time.monotonic() - debut < 2.5
+    assert refus.value.code == Code.VERROU
+    assert set(os.listdir("/proc/self/fd")) == avant
+
+
+@pytest.mark.parametrize("attente", [-1.0, float("nan"), float("inf"), "5", None])
+def test_sl4b2e_9_attente_invalide_refusee_sans_creer_le_verrou(monde, attente):
+    with pytest.raises((TypeError, ValueError, lc.LectureRefusee)):
+        monde.preparer(attente=attente)
+    assert not (monde.lecteur / lanceur.FICHIER_VERROU).exists()
+    assert monde.appels() == []
+
+
+def test_sl4b2e_9_verrou_tenu_est_systemique_dans_la_table():
+    from sophia.essais import Issue
+
+    assert lc.classer_refus(lc.LectureRefusee(Code.VERROU_TENU)) is Issue.SYSTEMIQUE
+    assert Code.VERROU_TENU is not Code.VERROU

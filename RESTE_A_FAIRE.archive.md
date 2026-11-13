@@ -262,3 +262,7 @@
 ### V0-2 / V0-2b2b / SL4b2 — archive le 2026-11-13
 
 - ~~**SL4b2d Vidage** : `src/sophia/vidage.py` (bibliotheque neutre, dans `NEUTRES_DU_LOT`, aucun appelant automatique avant SL4b2f : `vider`, `Rapport`, `Arret` a 4 elements, `LectureEchouee`, `CodeVidage`) ; `lecteur_claude_code.lecture_pour_vidage` et `lieux_du_vidage` ; `magasin.retirer` et `ranger_sortie(references=)` (retrait P6 « retrait si certain ») ; `lanceur.verifier_disjoint` et `quarantaine.verifier_lieux` (publics) ; `docs/EXPLOITATION.md` §2.6 et §3.10. Porte pre-commit PASS, 3 passes adverses sur 3. Decisions V1 a V8 et P6.~~ ✅ **fait** (2026-11-13) — PR #23, merge 1a2c2b4 (commit ddd0c13), **non deploye** (VM a main@a0b042d). Les residuels restent ouverts dans RESTE_A_FAIRE.md (« Residuels de SL4b2d »).
+
+### V0-2 / V0-2b2b / SL4b2 — archive le 2026-11-13
+
+- ~~**SL4b2d-suite** : module feuille `src/sophia/disjonction.py` (`verifier_disjoint`, `_exiger_disjoint`, `_exiger_disjoint_par_identite`, `LancementRefuse` reimportee par `lanceur`) ; `vidage.py` n'importe plus `lanceur.py` ; garde dans `tests/test_definitions_neutres.py` ; `vidage.py` et `disjonction.py` dans `zones_de_risque` (signaux `etat-externe`, `concurrence`, niveau 2). Relu (normale + 1 passe adverse sur 2, pire classe C5, corrige).~~ ✅ **fait** (2026-11-13) — PR #25, commit 3bba495, merge 0e10b20. Residuels connus reportes dans RESTE_A_FAIRE.md.

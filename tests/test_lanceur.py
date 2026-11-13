@@ -11,6 +11,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pwd
 import re
@@ -6263,3 +6264,352 @@ def test_sigchld_ignore_refuse_la_lecture_de_version(tmp_path, code):
         signal.signal(signal.SIGCHLD, precedent)
     if code == 0:
         assert verifier_version_moteur(lire(moteur, tmp_path)) == (2, 1, 322)
+
+
+# --- SL4b2e : prise du verrou a attente bornee (bancs 1-8) -------------------------
+# Contrat : registre sophia-sl4b2.md, « Cadrage SL4b2e ... — contrat », « Prise
+# bornee » et « Contrat de tests » 1-8. Le detenteur est toujours un vrai processus
+# (`TENIR`) ; l'horloge et le sommeil sont injectes : aucun banc ne dort pour de bon,
+# sauf le banc 3, dont le sommeil reel suit la sortie du detenteur.
+
+FLOCK_NB = fcntl.LOCK_EX | fcntl.LOCK_NB
+EPSILON = 1e-9
+
+
+class Temps:
+    """Horloge et sommeil du banc : le sommeil avance l'horloge, rien ne dort."""
+
+    def __init__(self, depart: float = 1000.0):
+        self.depart = depart
+        self.t = depart
+        self.sommeils: list[float] = []
+
+    def horloge(self) -> float:
+        return self.t
+
+    def sommeil(self, duree: float) -> None:
+        self.sommeils.append(duree)
+        self.t += duree
+
+
+def _cible(descripteur: int) -> str:
+    try:
+        return os.readlink(f"/proc/self/fd/{descripteur}")
+    except OSError:
+        return "?"
+
+
+def espionner_flock(monkeypatch, temps: Temps | None = None, panne=None) -> list:
+    """Chaque `flock` du processus : (descripteur, operation, cible, instant du banc).
+    `panne(descripteur)` rend une exception a lever a la place du vrai `flock`."""
+    appels: list = []
+    reel = fcntl.flock
+
+    def flock(descripteur, operation):
+        appels.append(
+            (descripteur, operation, _cible(descripteur), temps.t if temps else None)
+        )
+        if panne is not None and (erreur := panne(descripteur)) is not None:
+            raise erreur
+        return reel(descripteur, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    return appels
+
+
+def espionner_ouvertures(monkeypatch, chemin: Path) -> list:
+    vues: list = []
+    reel = os.open
+
+    def ouvrir(fichier, *a, **kw):
+        if os.fspath(fichier) == os.fspath(chemin):
+            vues.append(fichier)
+        return reel(fichier, *a, **kw)
+
+    monkeypatch.setattr(os, "open", ouvrir)
+    return vues
+
+
+def fds_ouverts() -> set[str]:
+    return set(os.listdir("/proc/self/fd"))
+
+
+def tiers_refuse(enfants, execution: Path) -> None:
+    """Une description neuve, dans un autre processus : LOCK_NB echoue."""
+    tiers = enfants(TENIR, execution)
+    assert tiers.ligne() == "refuse"
+    assert tiers.proc.wait(DELAI) == 3
+
+
+def test_sl4b2e_le_pas_du_verrou_est_positif_et_court():
+    assert 0 < lanceur.PAS_VERROU_S <= 1.0
+    assert issubclass(lanceur.VerrouTenu, LancementRefuse)
+
+
+@pytest.mark.parametrize("forme", ["attente_0", "attente_0.0", "defaut"])
+@pytest.mark.parametrize("tenu", [False, True], ids=["libre", "tenu"])
+def test_sl4b2e_1_attente_nulle_une_tentative_aucun_sommeil(
+    tmp_path, enfants, monkeypatch, forme, tenu
+):
+    execution = tmp_path / "x"
+    detenteur = tenir(enfants, execution) if tenu else None
+    temps = Temps()
+    appels = espionner_flock(monkeypatch, temps)
+    kw = {"horloge": temps.horloge, "sommeil": temps.sommeil}
+    if forme == "attente_0":
+        kw["attente"] = 0
+    elif forme == "attente_0.0":
+        kw["attente"] = 0.0
+    avant = fds_ouverts()
+    if tenu:
+        with pytest.raises(lanceur.VerrouTenu):
+            prendre_verrou(execution, **kw)
+        assert fds_ouverts() == avant
+    else:
+        os.close(prendre_verrou(execution, **kw))
+    assert len(appels) == 1
+    assert appels[0][1] == FLOCK_NB
+    assert temps.sommeils == []
+    if detenteur is not None:
+        assert detenteur.finir() == 0
+
+
+@pytest.mark.parametrize("tenu", ["sophia", "lecteur"])
+def test_sl4b2e_1_preparer_lancement_refuse_sans_attendre(
+    monde, enfants, monkeypatch, tenu
+):
+    """Non-regression : le lancement de Sophia ne reessaie aucun des deux verrous."""
+    monde.preparer_puis_liberer()
+    execution = monde.execution if tenu == "sophia" else monde.lecteur
+    detenteur = tenir(enfants, execution)
+    appels = espionner_flock(monkeypatch)
+    with pytest.raises(LancementRefuse):
+        monde.preparer()
+    cible = str((execution / VERROU).resolve())
+    sur_le_verrou = [a for a in appels if a[2] == cible]
+    assert len(sur_le_verrou) == 1
+    assert sur_le_verrou[0][1] == FLOCK_NB
+    assert detenteur.finir() == 0
+
+
+@pytest.mark.parametrize("attente", [0.05, 0.1, 0.35, 1.0])
+def test_sl4b2e_2_tenu_par_un_autre_processus_attend_borne_puis_refuse_tenu(
+    tmp_path, enfants, monkeypatch, attente
+):
+    execution = tmp_path / "x"
+    detenteur = tenir(enfants, execution)
+    temps = Temps()
+    appels = espionner_flock(monkeypatch, temps)
+    ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    avant = fds_ouverts()
+    with pytest.raises(lanceur.VerrouTenu):
+        prendre_verrou(
+            execution, attente=attente, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    echeance = temps.depart + attente
+    # Refus apres l'echeance, jamais avant ; sommeils bornes en somme et un a un.
+    assert temps.t >= echeance - EPSILON
+    assert sum(temps.sommeils) <= attente + EPSILON
+    assert all(0 < s <= lanceur.PAS_VERROU_S + EPSILON for s in temps.sommeils)
+    # Une tentative avant tout sommeil et apres chacun ; la derniere a l'echeance.
+    assert len(appels) == len(temps.sommeils) + 1
+    assert appels[-1][3] >= echeance - EPSILON
+    # Une seule ouverture, toutes les tentatives non bloquantes sur ce descripteur.
+    assert len(ouvertures) == 1
+    assert {(a[0], a[1]) for a in appels} == {(appels[0][0], FLOCK_NB)}
+    assert fds_ouverts() == avant
+    assert detenteur.finir() == 0
+
+
+def test_sl4b2e_3_detenteur_qui_relache_pendant_l_attente_la_prise_reussit(
+    tmp_path, enfants
+):
+    execution = tmp_path / "x"
+    detenteur = tenir(enfants, execution)
+    codes: list[int] = []
+
+    def sommeil(duree):
+        if not codes:
+            # Le detenteur sort : le noyau libere son flock.
+            codes.append(detenteur.finir())
+        time.sleep(duree)
+
+    fd = prendre_verrou(execution, attente=DELAI, sommeil=sommeil)
+    try:
+        assert codes == [0]
+        assert os.fstat(fd).st_ino == (execution / VERROU).stat().st_ino
+        tiers_refuse(enfants, execution)
+    finally:
+        os.close(fd)
+    exiger_libre(enfants, execution)
+
+
+@pytest.mark.parametrize("forme", ["recule", "figee", "saute"])
+def test_sl4b2e_4_horloge_qui_recule_ou_se_fige_reste_bornee(
+    tmp_path, enfants, monkeypatch, forme
+):
+    execution = tmp_path / "x"
+    detenteur = tenir(enfants, execution)
+    attente = 0.5
+    lectures: list[float] = []
+
+    def horloge():
+        n = len(lectures)
+        if forme == "recule":
+            valeur = 1000.0 - 7.0 * n
+        elif forme == "figee":
+            valeur = 1000.0
+        else:  # saute au-dela de l'echeance des la seconde lecture
+            valeur = 1000.0 if n == 0 else 1e9
+        lectures.append(valeur)
+        return valeur
+
+    sommeils: list[float] = []
+    appels = espionner_flock(monkeypatch)
+    with pytest.raises(lanceur.VerrouTenu):
+        prendre_verrou(
+            execution, attente=attente, horloge=horloge, sommeil=sommeils.append
+        )
+    assert sum(sommeils) <= attente + EPSILON
+    assert all(0 < s <= lanceur.PAS_VERROU_S + EPSILON for s in sommeils)
+    assert len(appels) <= math.ceil(attente / lanceur.PAS_VERROU_S) + 2
+    if forme == "saute":
+        assert sommeils == []
+    assert detenteur.finir() == 0
+
+
+@pytest.mark.parametrize("numero", [errno.EIO, errno.ENOLCK, errno.EBADF])
+def test_sl4b2e_5_erreur_hors_blocking_io_refus_immediat_sans_sommeil(
+    tmp_path, monkeypatch, numero
+):
+    execution = tmp_path / "x"
+    temps = Temps()
+    appels = espionner_flock(
+        monkeypatch, temps, panne=lambda fd: OSError(numero, "panne du banc")
+    )
+    avant = fds_ouverts()
+    with pytest.raises((OSError, LancementRefuse)) as info:
+        prendre_verrou(
+            execution, attente=5.0, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    assert not isinstance(info.value, lanceur.VerrouTenu)
+    assert not isinstance(info.value, BlockingIOError)
+    assert len(appels) == 1
+    assert temps.sommeils == []
+    assert fds_ouverts() == avant
+
+
+def test_sl4b2e_5_verrou_non_vide_refuse_apres_prise_sans_attendre(
+    tmp_path, monkeypatch
+):
+    """Le controle « fichier regulier vide » tient toujours, apres la prise."""
+    execution = tmp_path / "x"
+    os.close(prendre_verrou(execution))
+    (execution / VERROU).write_bytes(b"pas vide")
+    temps = Temps()
+    appels = espionner_flock(monkeypatch, temps)
+    avant = fds_ouverts()
+    with pytest.raises(LancementRefuse) as info:
+        prendre_verrou(
+            execution, attente=5.0, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    assert not isinstance(info.value, lanceur.VerrouTenu)
+    assert len(appels) == 1
+    assert temps.sommeils == []
+    assert fds_ouverts() == avant
+
+
+@pytest.mark.parametrize(
+    "attente",
+    [-1, -0.001, float("nan"), float("inf"), float("-inf"), "1", None, 1j, b"1"],
+    ids=repr,
+)
+@pytest.mark.parametrize("repertoire", ["absent", "present"])
+def test_sl4b2e_6_attente_invalide_refusee_avant_toute_ouverture(
+    tmp_path, monkeypatch, attente, repertoire
+):
+    execution = tmp_path / "x"
+    if repertoire == "present":
+        execution.mkdir(mode=0o700)
+    temps = Temps()
+    appels = espionner_flock(monkeypatch, temps)
+    ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    avant = fds_ouverts()
+    with pytest.raises((TypeError, ValueError)):
+        prendre_verrou(
+            execution, attente=attente, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    assert ouvertures == [] and appels == [] and temps.sommeils == []
+    assert fds_ouverts() == avant
+    if repertoire == "absent":
+        assert not execution.exists()
+    else:
+        assert os.listdir(execution) == []
+
+
+@pytest.mark.parametrize("attente", [10**400, -(10**400), 10**309], ids=repr)
+@pytest.mark.parametrize("repertoire", ["absent", "present"])
+def test_sl4b2e_k5_entier_hors_de_float_est_un_value_error_rien_cree(
+    tmp_path, monkeypatch, attente, repertoire
+):
+    # K5 : la docstring promet TypeError ou ValueError ; jamais OverflowError.
+    execution = tmp_path / "x"
+    if repertoire == "present":
+        execution.mkdir(mode=0o700)
+    temps = Temps()
+    appels = espionner_flock(monkeypatch, temps)
+    ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    avant = fds_ouverts()
+    with pytest.raises(ValueError) as info:
+        prendre_verrou(
+            execution, attente=attente, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    assert not isinstance(info.value, OverflowError)
+    assert ouvertures == [] and appels == [] and temps.sommeils == []
+    assert fds_ouverts() == avant
+    if repertoire == "absent":
+        assert not execution.exists()
+    else:
+        assert os.listdir(execution) == []
+
+
+def test_sl4b2e_7_interruption_du_sommeil_remonte_descripteur_ferme(
+    tmp_path, enfants, monkeypatch
+):
+    execution = tmp_path / "x"
+    detenteur = tenir(enfants, execution)
+    sommeils: list[float] = []
+
+    def sommeil(duree):
+        sommeils.append(duree)
+        raise KeyboardInterrupt
+
+    avant = fds_ouverts()
+    with pytest.raises(KeyboardInterrupt):
+        prendre_verrou(execution, attente=5.0, sommeil=sommeil)
+    assert len(sommeils) == 1
+    assert fds_ouverts() == avant
+    assert detenteur.finir() == 0
+    exiger_libre(enfants, execution)
+
+
+def test_sl4b2e_8_seconde_prise_du_meme_processus_epuise_l_attente_puis_refuse(
+    tmp_path, enfants, monkeypatch
+):
+    execution = tmp_path / "x"
+    premier = prendre_verrou(execution)
+    try:
+        temps = Temps()
+        avant = fds_ouverts()
+        with pytest.raises(lanceur.VerrouTenu):
+            prendre_verrou(
+                execution, attente=0.3, horloge=temps.horloge, sommeil=temps.sommeil
+            )
+        assert temps.t >= temps.depart + 0.3 - EPSILON
+        assert sum(temps.sommeils) <= 0.3 + EPSILON
+        assert fds_ouverts() == avant
+        # La premiere prise tient toujours.
+        tiers_refuse(enfants, execution)
+    finally:
+        os.close(premier)
+    exiger_libre(enfants, execution)

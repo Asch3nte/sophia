@@ -12,6 +12,7 @@ la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
 import argparse
 import fcntl
 import json
+import math
 import os
 import pwd
 import re
@@ -100,6 +101,8 @@ _VERSION = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?: .*)?", re.AS
 # `<moteur> --version` : borne en temps et en octets, la sortie attendue tient en une
 # ligne courte (« 2.1.319 (Claude Code) », mesure le 2026-11-08).
 DELAI_VERSION_S = 5.0
+# Intervalle maximal entre deux tentatives de `prendre_verrou` qui attend.
+PAS_VERROU_S = 0.1
 SORTIE_VERSION_MAX = 256
 
 ENVIRONNEMENT_CONSERVE = frozenset(
@@ -891,20 +894,63 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     return (os.path.realpath(moteur),)
 
 
-def _verrouiller(descripteur: int, chemin: Path) -> None:
+class VerrouTenu(LancementRefuse):
+    """Le verrou est tenu par une autre description de fichier jusqu'a l'echeance de
+    `prendre_verrou`."""
+
+
+def _exiger_attente(attente: float) -> float:
+    """`attente` en secondes, nombre fini et positif ou nul ; sinon `TypeError` ou
+    `ValueError`."""
+    if type(attente) not in (int, float):
+        raise TypeError("attente : nombre de secondes attendu")
     try:
-        fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as erreur:
-        raise LancementRefuse(
-            f"une session tient deja {chemin.parent} : attendre sa fin, ou donner "
-            "un autre repertoire d'execution"
-        ) from erreur
+        fini = math.isfinite(attente)
+    except OverflowError:  # un `int` hors de `float` ; leve par `isfinite` (mesure).
+        fini = False
+    if not fini or attente < 0:
+        raise ValueError("attente : nombre fini, positif ou nul, attendu")
+    return float(attente)
+
+
+def _verrouiller(
+    descripteur: int,
+    chemin: Path,
+    attente: float,
+    horloge: Callable[[], float],
+    sommeil: Callable[[float], object],
+) -> None:
+    echeance = horloge() + attente
+    dormi = 0.0
+    while True:
+        try:
+            fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as erreur:
+            maintenant = horloge()
+            # `dormi` borne l'attente meme si `horloge` recule : la somme des
+            # sommeils demandes ne depasse jamais `attente`.
+            if maintenant >= echeance or dormi >= attente:
+                raise VerrouTenu(
+                    f"une session tient deja {chemin.parent} : attendre sa fin, ou "
+                    "donner un autre repertoire d'execution"
+                ) from erreur
+            pas = min(PAS_VERROU_S, echeance - maintenant, attente - dormi)
+            sommeil(pas)
+            dormi += pas
+            continue
+        break
     etat = os.fstat(descripteur)
     if not stat.S_ISREG(etat.st_mode) or etat.st_size != 0:
         raise LancementRefuse(f"verrou qui n'est pas un fichier vide : {chemin}")
 
 
-def prendre_verrou(execution: Path) -> int:
+def prendre_verrou(
+    execution: Path,
+    *,
+    attente: float = 0.0,
+    horloge: Callable[[], float] = time.monotonic,
+    sommeil: Callable[[float], object] = time.sleep,
+) -> int:
     """Prend le verrou d'une session sur `execution` et rend son descripteur.
 
     Sert aux deux repertoires d'execution, celui de Sophia et celui du Lecteur. Cree
@@ -913,7 +959,18 @@ def prendre_verrou(execution: Path) -> int:
     tient tant qu'un descripteur issu de cette ouverture reste ouvert, `os.close` le
     libere.
     Refuse aussi une seconde prise dans le meme processus (mesure le 2026-11-07).
+
+    `attente` : secondes pendant lesquelles un verrou tenu est reessaye, sur le meme
+    descripteur, par `flock` non bloquant toutes les `PAS_VERROU_S` au plus ; `0`,
+    une seule tentative, aucun sommeil. L'echeance est `horloge()` + `attente`, lue
+    une fois ; une derniere tentative a lieu a l'echeance, puis `VerrouTenu`. Seul
+    `BlockingIOError` est reessaye : toute autre erreur de `flock` remonte sans
+    attendre. `attente` non numerique, non finie ou negative : `TypeError` ou
+    `ValueError`, avant toute creation ou ouverture. Le sommeil a lieu dans le fil
+    appelant, sans gestionnaire de signal ; une exception qu'il leve
+    (`KeyboardInterrupt`) remonte, descripteur ferme.
     """
+    attente = _exiger_attente(attente)
     _creer_prive(execution)
     chemin = execution / FICHIER_VERROU
     drapeaux = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -922,7 +979,7 @@ def prendre_verrou(execution: Path) -> int:
     except OSError as erreur:
         raise LancementRefuse(f"verrou inutilisable : {chemin}") from erreur
     try:
-        _verrouiller(descripteur, chemin)
+        _verrouiller(descripteur, chemin, attente, horloge, sommeil)
     except BaseException:
         os.close(descripteur)
         raise

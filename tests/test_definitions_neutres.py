@@ -168,19 +168,48 @@ def test_politique_validation_journal_sans_outil_ni_mcp_ni_moteur(nom):
     assert "claude" not in texte.lower(), nom
 
 
-@pytest.mark.parametrize("module", NEUTRES, ids=lambda p: p.name)
-def test_un_module_neutre_n_importe_aucun_adaptateur(module):
+# Les compositeurs assemblent les adaptateurs : le lanceur compose le rendu (V0-1),
+# la reprise compose le Lecteur (SL4b2e, E1 tranche par l'orchestrateur le
+# 2026-11-13). Liste fermee, ecrite a la main : un troisieme est une decision.
+COMPOSITEURS = ("lanceur.py", "reprise.py")
+
+
+def _adaptateurs_importes(module: Path) -> list[str]:
     arbre = ast.parse(module.read_text(encoding="utf-8"))
+    importes = []
     for noeud in ast.walk(arbre):
         noms = []
         if isinstance(noeud, ast.ImportFrom):
             noms = [noeud.module or ""]
+            # `from sophia import lecteur_claude_code` : le module est le nom importe.
+            noms += [f"{noeud.module}.{a.name}" for a in noeud.names]
         elif isinstance(noeud, ast.Import):
             noms = [a.name for a in noeud.names]
-        for nom in noms:
-            if module.name == "lanceur.py":  # le lanceur compose le rendu (V0-1)
-                continue
-            assert "_claude_code" not in nom, (module.name, nom)
+        importes += [nom for nom in noms if "_claude_code" in nom]
+    return importes
+
+
+@pytest.mark.parametrize("module", NEUTRES, ids=lambda p: p.name)
+def test_un_module_neutre_n_importe_aucun_adaptateur(module):
+    if module.name in COMPOSITEURS:
+        return
+    assert _adaptateurs_importes(module) == [], module.name
+
+
+def test_les_compositeurs_existent_et_composent_bien_un_adaptateur():
+    """L'exemption ne couvre que des modules reels qui en ont besoin : un nom perime
+    ou superflu dans `COMPOSITEURS` y laisserait un trou."""
+    for nom in COMPOSITEURS:
+        assert SRC / nom in NEUTRES, nom
+        assert _adaptateurs_importes(SRC / nom) != [], nom
+
+
+def test_la_garde_des_neutres_mord_encore_hors_des_compositeurs(tmp_path):
+    fautif = tmp_path / "neutre.py"
+    fautif.write_text("from sophia import lecteur_claude_code\n", encoding="utf-8")
+    assert _adaptateurs_importes(fautif) != []
+    fautif.write_text("from sophia.rendu_claude_code import x\n", encoding="utf-8")
+    assert _adaptateurs_importes(fautif) != []
 
 
 def test_les_definitions_neutres_n_importent_pas_le_rendu():
