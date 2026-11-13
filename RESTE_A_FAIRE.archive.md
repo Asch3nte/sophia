@@ -258,3 +258,7 @@
 ### V0-2b2b / SL4b2 — archive le 2026-11-13
 
 - ~~**SL4b2c Essais et quarantaine** : `src/sophia/quarantaine.py` (module neutre ; `ESSAIS_MAX=3`, `commencer_essai`/`solder_essai`/`annuler_essai`/`mettre_en_quarantaine`, `CodeQuarantaine`), compteur par (inode, mtime) hors rl, fiche de codes, `docs/EXPLOITATION.md` §3.10 et §4, `tests/test_quarantaine.py` ; reserve B8 levee (P1) ; decisions P3 a P7, K2/K3, P2-1 ; passes adverses 1/3 et 2/3, mutant R1 tue~~ ✅ **fait** (2026-11-13) — PR #22, merge 8e690c9 (commit 193c9f4) ; **non deploye** sur la VM (main@a0b042d). Residuels acceptes et gestes VM reportes dans le fichier actif (« Residuels de SL4b2c »).
+
+### V0-2 / V0-2b2b / SL4b2 — archive le 2026-11-13
+
+- ~~**SL4b2d Vidage** : `src/sophia/vidage.py` (bibliotheque neutre, dans `NEUTRES_DU_LOT`, aucun appelant automatique avant SL4b2f : `vider`, `Rapport`, `Arret` a 4 elements, `LectureEchouee`, `CodeVidage`) ; `lecteur_claude_code.lecture_pour_vidage` et `lieux_du_vidage` ; `magasin.retirer` et `ranger_sortie(references=)` (retrait P6 « retrait si certain ») ; `lanceur.verifier_disjoint` et `quarantaine.verifier_lieux` (publics) ; `docs/EXPLOITATION.md` §2.6 et §3.10. Porte pre-commit PASS, 3 passes adverses sur 3. Decisions V1 a V8 et P6.~~ ✅ **fait** (2026-11-13) — PR #23, merge 1a2c2b4 (commit ddd0c13), **non deploye** (VM a main@a0b042d). Les residuels restent ouverts dans RESTE_A_FAIRE.md (« Residuels de SL4b2d »).
