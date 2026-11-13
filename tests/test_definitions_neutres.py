@@ -121,6 +121,7 @@ NEUTRES_DU_LOT = [
     "journal.py",
     "repertoires.py",
     "essais.py",
+    "quarantaine.py",
 ]
 
 
