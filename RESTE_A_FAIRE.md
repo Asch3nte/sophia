@@ -1,18 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@4f9336a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; SL4b2f COMMITE 5e86148 sur v0-2b2b-sl4b2f, commite, en cours de push/PR, non fusionne, non deploye ; claude-security sur SL4b2 FAIT, 0 finding)
+> Mis a jour le 2026-11-13 (main@176fb02 ; SL4b2 a..f TOUS FUSIONNES, b..f non deployes ; prochain lot de code : SL5)
 >
-> Etat present : V0-2b2b SL1 a SL4b2e fusionnes (PR #4 a PR #26 ; derniere : PR #26,
-> merge 2559f9a). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
-> SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
-> (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
-> le 2026-11-12 ; SL4b2b (PR #20, 052611f), SL4b2c (PR #22, 8e690c9), SL4b2d (PR #23,
-> 1a2c2b4) et SL4b2d-suite (PR #25, 0e10b20 ; module feuille `disjonction.py`, `vidage.py`
-> et `disjonction.py` en `zones_de_risque`) fusionnes, non deployes, puis SL4b2e (PR #26, 1a94fe1,
-> merge 2559f9a ; commande soeur de reprise) fusionne, non deploye ;
-> SL4b2f commite (5e86148, branche `v0-2b2b-sl4b2f`), ni pousse ni fusionne.**
+> Etat present : V0-2b2b SL1 a SL4b2f fusionnes (PR #4 a PR #28 ; derniere : PR #28,
+> merge 176fb02). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
+> claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
+> par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
-> **VM a main@a0b042d** (SL4b2b, c, d, d-suite fusionnes, non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
+> **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne.
@@ -182,12 +177,13 @@
         porte deja `DISABLE_AUTOUPDATER=1` (SL4b1a) ;
       - le profil du Lecteur ne depend plus de la confiance de Sophia (`preparer_lecteur`,
         D2) : l'ancien blocage « issu de SL4a2 » est leve (SL4b1b1 livre, PR #12, 0ec8fe1).
-    - **SL4b2 Declenchement au depot, reprise, quarantaine** — EN COURS : decoupe le
-      2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
-      appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
-      mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; f commite (5e86148), en cours de push/PR, non fusionne. claude-security FAIT le 2026-11-13 sur l'ensemble de SL4b2 (a240370..921d6ba, 22 commits, 40 fichiers, effort high) : 0 finding, verified (saute
-      pour SL4b2a : pas d'entree externe).
+    - **SL4b2 Declenchement au depot, reprise, quarantaine** — a..f TOUS FUSIONNES ; ne reste que des
+      residuels et des gestes de deploiement (aucun code a ecrire). Decoupe le 2026-11-12 en
+      SL4b2a..f (registre `sophia-sl4b2.md`). **a** PR #18 (a0b042d), deploye et mesure ; **b**
+      PR #20 (052611f), **c** PR #22 (8e690c9), **d** PR #23 (1a2c2b4), **d-suite** PR #25
+      (0e10b20), **e** PR #26 (merge 2559f9a), **f** PR #28 (merge 176fb02) : b..f non
+      deployes (VM a main@a0b042d). claude-security FAIT le 2026-11-13 sur l'ensemble de SL4b2
+      (a240370..921d6ba) : 0 finding, verified. Decisions B1 a B11 et D2 : voir residuels.
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
           chacun une fois dans son Rapport) ; **SL4b2f ne doit pas relancer automatiquement
@@ -247,56 +243,25 @@
           (rl tenu tant que la reprise est arretee) ;
         - **gestes VM non faits** (a la personne) : constat managed (`/etc/claude-code`), geste
           root §3.10, reinstallation sous `/opt`.
-      - **SL4b2f Declenchement au depot** — COMMITE (5e86148, branche `v0-2b2b-sl4b2f`), push/PR
-        EN COURS, NON FUSIONNE, NON DEPLOYE ; **claude-security sur l'ensemble de SL4b2
-        (a240370..921d6ba) FAIT le 2026-11-13 : 0 finding, verified**. Rien n'est archive.
-        - **etat** : `src/sophia/declenchement.py` (commande `sophia-deposer`, pyproject :
-          `sophia.declenchement:point_d_entree`), borne PDF 4 Mio au depot, `zones_de_risque` (3),
-          blocage de SIGTSTP/SIGTTIN/SIGTTOU sous rl (F1-1). Niveau predit 2 (triage diff vide 0,
-          releve) ; classe la plus grave C2 (F1-1, passe 1, porte aucune) puis C5 (passe 2) : 2
-          passes adverses sur 3, pas de passe 3 ; porte pre-commit PASS (6804 reussis).
-        - **decisions de la personne 2026-11-13** : Q1-Q8 (module `declenchement.py`, 7 options
-          requises, nom puis rapport, annonce en echec -> 1 sans vidage, V8 prolongee, V3 et
-          Ctrl-C/SIGHUP et cadres acceptes, lot unique) ; F1-1 a corriger (fait) ; SIGQUIT accepte.
+      - **Residuels de SL4b2f** (lot fusionne, PR #28, merge 176fb02, 2026-11-13 ; **non deploye**
+        ; claude-security sur SL4b2 entier FAIT, 0 finding, verified) :
         - **ATTENTION, forme de `sophia-deposer` changee** : 7 options requises ; l'ancienne
-          forme -> code 2.
-        - **gestes VM avant deploiement de f (Q9, a la personne)** : geste root §3.10
-          (quarantaine), constat managed, mesure link boite -> quarantaine, reinstallation `/opt` ;
-          f est le premier lot ou chaque depot lance une lecture.
-        - **residuels de f (acceptes ou a mesurer)** : V3 (le deposant attend l'arriere ; enchainer
+          forme -> code 2. Commande `sophia.declenchement:point_d_entree`.
+        - **gestes VM avant deploiement de b..f (Q9, a la personne)** : geste root §3.10
+          (quarantaine), constat managed (`/etc/claude-code` 0755 root, `managed-settings.json`
+          0644 root sha256 6365e908 attendu, seule autre entree toleree
+          `managed-settings.json.avant-d20` ; refaire avec invocation et vidage reels), mesure
+          link boite -> quarantaine, reinstallation `/opt` ; **f est le premier lot ou chaque
+          depot lance une lecture**.
+        - **mesures apres deploiement** : gel cgroup v2 (`/proc/<pid>/cgroup` d'un
+          `sophia-deposer` lance par sudo depuis `systemd-run --user --scope bash` ; si atteignable
+          = C2) ; V8 prolongee (mesure du crochet apres deploiement) ; **D2 reste a decider
+          apres deploiement** (mesure du journal VM : B1 strict, `autre_document` seul).
+        - **residuels acceptes ou a mesurer** : V3 (le deposant attend l'arriere ; enchainer
           des documents tient `sophia` refuse) ; SIGINT/SIGHUP/SIGQUIT et autres signaux relayes
           par sudo (SIGTERM, SIGUSR1, SIGALRM) pendant un `-p` comptent un essai ; SIGSTOP (compte
-          sophia/root) ; **gel cgroup v2 a verifier au deploiement** (`/proc/<pid>/cgroup` d'un
-          `sophia-deposer` lance par sudo depuis `systemd-run --user --scope bash` ; si atteignable
-          = C2) ; `KeyboardInterrupt` asynchrone P2-1 (y compris Ctrl-Z dans cette fenetre) ;
-          messages de `reprise._rendre` sans prefixe ; E3/E5 (C6) ; V8 prolongee (mesure du
-          crochet apres deploiement) ; **D2 reste a decider apres deploiement** (mesure du journal VM).
-        - **reste pour clore** : pousser, PR, fusion, puis deploiement.
-        - perimetre d'origine : `depot.py`, borne PDF 4 Mio, `zones_de_risque`, claude-security.
-        - **regles venues de SL4b2e** : codes 3/4 reserves au meme sens pour `sophia-deposer` ;
-          **aucune ecriture sur un flux herite tant que rl est tenu** (le flux du deposant est
-          un tiers identifie, C2 : il tiendrait rl et bloquerait `sophia`), et une borne si f
-          attend ; reutiliser `prendre_verrou(attente=...)` / `preparer_lecteur(attente=...)`.
-        - **decision 2026-11-13** : **pas de relance automatique apres refus `PUBLICATION` repetes** (sinon orphelins `non_retires` sans borne) ;
-        - **declenchement D7 A** : appel synchrone dans `sophia-deposer`, vide toute la
-          boite sous le verrou rl (bloquant borne, attente bornee du verrou), un document a la
-          fois, ordre de vidage defini ; « en attente » = nom sans sortie pour son sha256 ;
-          pas de relance automatique (service systemd = C, apres M6) ; consequence : un
-          lancement de Sophia est refuse pendant une lecture (verrou rl tenu pendant tout le
-          `-p`) ; le journal unique est ecrit par deux sessions (chainage `prec`, C3 suppose),
-          config dir partage ;
-        - **borne PDF au depot ~4 Mio** (D17 c) ;
-        - `depot.py` et `document.py` en `zones_de_risque` (valide le 2026-11-12, B11 ; voir
-          « A faire ») ; retention de la boite : voir « A faire » ;
-        - **a constater avant SL4b2e/f** : la VM porte `/etc/claude-code` en 0755 root,
-          `managed-settings.json` 0644 root sha256 6365e908 (= rendu), seule autre entree
-          `managed-settings.json.avant-d20` toleree : la garde passe (constat 2026-11-11, ssh
-          lecture seule) ; refaire le constat managed avant e/f, avec invocation reelle et
-          vidage reel ;
-        - Decisions prises le 2026-11-12 : B10, B11.
-        - **D2 (decidee le 2026-11-12, SL4b2b)** : B1 reste strict (`autre_document` seul) ;
-          extension aux autres motifs de refus : **a decider apres deploiement de f**, apres mesure
-          du journal VM ;
+          sophia/root) ; `KeyboardInterrupt` asynchrone P2-1 (y compris Ctrl-Z dans cette
+          fenetre) ; messages de `reprise._rendre` sans prefixe ; E3/E5 (C6).
       - **Residuels de SL4b2c** (lot fusionne, PR #22, 8e690c9, non deploye ; registre `sophia-sl4b2.md`) :
         - **acceptes, hors correctif** : TOCTOU stat->unlink (exige les droits du compte) ;
           SIGKILL/`KeyboardInterrupt` entre `commencer_essai` et `solder_essai` : l'essai compte
