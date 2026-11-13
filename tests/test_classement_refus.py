@@ -27,6 +27,8 @@ PAR_CODE = {
     Code.CHEMINS: S,
     Code.CHEMIN_LECTEUR: S,
     Code.VERROU: S,
+    # SL4b2e : verrou tenu a l'echeance, occupe ; meme issue que VERROU.
+    Code.VERROU_TENU: S,
     Code.CONFIG: S,
     Code.JOURNAL: S,
     Code.MANAGED_RENDU: S,

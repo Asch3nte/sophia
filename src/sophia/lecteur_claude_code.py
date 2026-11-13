@@ -82,6 +82,7 @@ from sophia.lanceur import (
     SETTINGS_UTILISATEUR,
     LancementRefuse,
     VerrouRemplace,
+    VerrouTenu,
     _Chemins,
     _Depassement,
     _Echeance,
@@ -167,6 +168,9 @@ class CodeLecture(StrEnum):
     CHEMINS = "chemins"
     CHEMIN_LECTEUR = "chemin_lecteur"
     VERROU = "verrou"
+    # Le verrou du Lecteur est tenu par un autre jusqu'a l'echeance de l'attente
+    # (`preparer_lecteur`, `attente`) : occupe, pas en panne.
+    VERROU_TENU = "verrou_tenu"
     CONFIG = "config"
     JOURNAL = "journal"
     MANAGED_RENDU = "managed_rendu"
@@ -321,6 +325,7 @@ def preparer_lecteur(
     home: Path,
     base: Mapping[str, str],
     managed: Path = CHEMIN_MANAGED,
+    attente: float = 0.0,
 ) -> PreparationLecteur:
     """Verifie les six chemins, prend le verrou du Lecteur et revalide sous lui.
 
@@ -330,6 +335,8 @@ def preparer_lecteur(
     pris. Sur un echec, le verrou est ferme ; sur un succes, il est tenu par
     `PreparationLecteur.verrou` jusqu'a `os.close` par l'appelant. `managed` n'est
     pas lu ici : il est garde pour `lancer_lecteur`, qui le compare a chaque `-p`.
+    `attente` va a `prendre_verrou` : un verrou encore tenu a son echeance est
+    `VERROU_TENU`, un verrou inutilisable `VERROU`.
     """
     settings = rendre_settings_utilisateur()
     try:
@@ -354,7 +361,9 @@ def preparer_lecteur(
     except LancementRefuse as erreur:
         raise LectureRefusee(CodeLecture.MOTEUR_NON_LANCE) from erreur
     try:
-        verrou = prendre_verrou(chemins.lecteur)
+        verrou = prendre_verrou(chemins.lecteur, attente=attente)
+    except VerrouTenu as erreur:
+        raise LectureRefusee(CodeLecture.VERROU_TENU) from erreur
     except (LancementRefuse, OSError) as erreur:
         raise LectureRefusee(CodeLecture.VERROU) from erreur
     preparation = PreparationLecteur(
@@ -1334,6 +1343,7 @@ _ISSUES: dict[CodeLecture, Issue] = {
     CodeLecture.CHEMINS: Issue.SYSTEMIQUE,
     CodeLecture.CHEMIN_LECTEUR: Issue.SYSTEMIQUE,
     CodeLecture.VERROU: Issue.SYSTEMIQUE,
+    CodeLecture.VERROU_TENU: Issue.SYSTEMIQUE,
     CodeLecture.CONFIG: Issue.SYSTEMIQUE,
     CodeLecture.JOURNAL: Issue.SYSTEMIQUE,
     CodeLecture.MANAGED_RENDU: Issue.SYSTEMIQUE,
