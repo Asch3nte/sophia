@@ -162,6 +162,14 @@ FENETRE_MAX = 2**20
 _CHEMIN_ADMIS = re.compile(r"[A-Za-z0-9/._-]+", re.ASCII)
 # <linux/prctl.h>
 _PR_SET_PDEATHSIG = 1
+# Signaux d'arret du terminal : `reprise._vider_une_fois` les bloque tant que le
+# verrou du Lecteur est tenu. Le `-p` ne recoit pas ce blocage (nouvelle session,
+# masque soustrait) ; le `--version` (`lanceur.lire_version_moteur`, lanceur.py:810)
+# et l'auxiliaire du journal (journal.py:649) l'heritent, et DOIVENT l'heriter : au
+# premier plan du terminal, sans blocage un Ctrl-Z les arreterait -> echeance ->
+# VERSION SYSTEMIQUE (chaine lue par la passe adverse 2/3, non executee de bout
+# en bout ; heritage du `--version` mesure par elle).
+ARRETS_DU_TERMINAL = frozenset({signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU})
 
 
 class CodeLecture(StrEnum):
@@ -769,7 +777,10 @@ def _lancer(
     le masque (mesure de la passe adverse 2/3 : sous LD_PRELOAD qui leve SIGUSR1 juste
     avant le vrai appel, `_signal.pthread_sigmask` appele sans le `try` leve, masque
     deja bloque). Le blocage doit donc rester dans le `try`. Le fils retablit
-    le masque avant l'`exec`.
+    le masque avant l'`exec`, moins `ARRETS_DU_TERMINAL` : un appelant qui les bloque
+    (`reprise._vider_une_fois`) ne transmet pas ce blocage au moteur, qui les recoit
+    debloques quel que soit le masque de l'appelant ; le parent, lui, retrouve son
+    masque entier dans le `finally`.
 
     stdout et stderr sont lus dans une seule boucle (`_suivre`), sans jamais cesser
     de lire l'un quand l'autre se tait, jusqu'a la fin du chef ; puis le groupe recoit
@@ -825,7 +836,7 @@ def _lancer(
                 pass_fds=(verrou,),
                 start_new_session=True,
                 preexec_fn=_mourir_avec_le_parent(  # noqa: PLW1509 - mono-fil.
-                    os.getpid(), masque, prctl
+                    os.getpid(), masque - ARRETS_DU_TERMINAL, prctl
                 ),
             )
         except (OSError, ValueError, subprocess.SubprocessError) as erreur:

@@ -2,17 +2,20 @@
 
 `sophia-reprendre`, lance sous le compte de Sophia, avec les arguments du lanceur
 plus la quarantaine, toutes requises, une fois, absolues et non vides :
-`--repertoire-execution` (celui de Sophia, pas celui du Lecteur : piege, c'est le
-repertoire du Lecteur qu'on passe a `sophia-deposer` sous ce meme nom),
-`--config-dir`, `--journal`, `--repertoire-lecteur`, `--magasin`, `--sorties`,
-`--quarantaine`. Ni aide, ni abreviation, ni positionnel (`depot._Analyseur`).
+`--repertoire-execution` (celui de Sophia, pas celui du Lecteur ; avant SL4b2f,
+`sophia-deposer` recevait sous ce nom celui du Lecteur : il recoit desormais ces
+memes options, dans le meme sens), `--config-dir`, `--journal`,
+`--repertoire-lecteur`, `--magasin`, `--sorties`, `--quarantaine`. Ni aide, ni abreviation, ni positionnel (`depot._Analyseur`).
 
 Une invocation, un seul passage : `preparer_lecteur`, qui prend le verrou du
 Lecteur en l'attendant au plus `ATTENTE_VERROU_LECTEUR_S` (pas celui de Sophia),
 puis un seul `vidage.vider` sous ce verrou, relache par `os.close` en sortant.
 Aucune relance. Strictement sequentiel, dans le fil de l'appelant : ni fil, ni
-`fork`, ni gestionnaire de signal ; seul `point_d_entree` masque SIGINT apres
-`main`, comme `depot.point_d_entree`.
+`fork`, ni gestionnaire de signal ; deux masques seulement : `_vider_une_fois`
+bloque `ARRETS_DU_TERMINAL` (Ctrl-Z) le temps du verrou, `point_d_entree` masque
+SIGINT apres `main` (`depot._terminer`). La composition (`_analyseur`, `_chemins`,
+`_vider_une_fois`, `_rendre`) sert aussi `sophia-deposer` (`declenchement`), qui
+ne change que le nom du programme en tete des messages et le message du code 3.
 
 Codes de sortie (`Sortie`) : 0, vidage au bout, rapport sur stdout, stderr vide ;
 1, refus ou panne (preparation refusee, exception hors refus, interruption, stdout
@@ -44,13 +47,13 @@ une espace, dans l'ordre des champs du `Rapport` puis dans l'ordre de chacun :
 element qui n'y satisfait pas : aucun rapport, code 1.
 """
 
+import argparse
 import contextlib
 import enum
 import errno
 import os
 import re
 import signal
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
@@ -59,14 +62,15 @@ from sophia.depot import (
     _Analyseur,
     _annoncer,
     _ArgumentsInvalides,
-    _flux_perdu,
     _sortir,
+    _terminer,
     _UneFois,
 )
 from sophia.disjonction import LancementRefuse
 from sophia.document import NOM_DOCUMENT
 from sophia.lanceur import _depot, _home
 from sophia.lecteur_claude_code import (
+    ARRETS_DU_TERMINAL,
     CodeLecture,
     LectureRefusee,
     lecture_pour_vidage,
@@ -172,17 +176,81 @@ def _lignes(rapport: Rapport) -> list[str]:
     return lignes
 
 
-def _executer(arguments: Sequence[str] | None) -> int:
-    analyseur = _Analyseur(
-        prog=_PROG, description="Vide une fois la boite d'entree de Sophia."
-    )
+def _analyseur(prog: str, description: str) -> _Analyseur:
+    """L'analyseur des `_OPTIONS`, requises et donnees une fois ; partage par
+    `sophia-deposer` (`declenchement`), qui y ajoute son fichier."""
+    analyseur = _Analyseur(prog=prog, description=description)
     for option in _OPTIONS:
         analyseur.add_argument(option, required=True, action=_UneFois)
-    options = vars(analyseur.parse_args(arguments))
+    return analyseur
+
+
+def _chemins(analyseur: _Analyseur, options: argparse.Namespace) -> dict[str, Path]:
+    """Les `_OPTIONS` lues par `analyseur`, en chemins ; code 2 si l'une est vide ou
+    relative. Les autres attributs de `options` sont laisses a l'appelant."""
+    cles = (option.removeprefix("--").replace("-", "_") for option in _OPTIONS)
+    valeurs = {cle: getattr(options, cle) for cle in cles}
     # `Path('')` vaut `Path('.')` : une valeur vide designerait le repertoire courant.
-    if not all(valeur and os.path.isabs(valeur) for valeur in options.values()):
+    if not all(valeur and os.path.isabs(valeur) for valeur in valeurs.values()):
         analyseur.error("chemin vide ou relatif")
-    chemins = {cle: Path(valeur) for cle, valeur in options.items()}
+    return {cle: Path(valeur) for cle, valeur in valeurs.items()}
+
+
+def _executer(arguments: Sequence[str] | None) -> int:
+    analyseur = _analyseur(_PROG, "Vide une fois la boite d'entree de Sophia.")
+    chemins = _chemins(analyseur, analyseur.parse_args(arguments))
+    return _vider_une_fois(
+        _PROG, chemins, "repertoire du Lecteur occupe, rien n'est fait"
+    )
+
+
+def _vider_une_fois(
+    prog: str, chemins: dict[str, Path], occupe: str, depose: str = ""
+) -> int:
+    """Un passage : `preparer_lecteur` puis un seul `vider` sous le verrou du Lecteur,
+    relache avant tout message ; rend un code de `Sortie`.
+
+    Partage par `sophia-reprendre` et `sophia-deposer` (`declenchement`), qui ne
+    different que par `prog`, en tete de chaque message, par `occupe`, le message du
+    code 3, et par `depose`, prefixe des autres messages (`sophia-deposer` y dit que
+    le document est deja depose ; vide pour `sophia-reprendre`). N'ecrit rien sur un
+    flux herite tant que le verrou est tenu.
+
+    `ARRETS_DU_TERMINAL` (Ctrl-Z, lecture ou ecriture d'arriere-plan) sont bloques
+    avant la prise du verrou et le masque d'avant est retabli apres sa fermeture,
+    avant tout message (constat F1-1, passe 1/3 SL4b2f : Ctrl-Z arretait le processus
+    verrou tenu, sans borne). Un arret demande pendant le vidage reste en attente et
+    prend effet au retablissement, verrou libre ; messages et rapport partent a la
+    reprise (`fg`) (mesure le 2026-11-13, noyau local : SIGTSTP recu bloque reste
+    en attente, processus en etat S ; etat T des `SIG_SETMASK` du masque d'avant).
+    Masque, pas gestionnaire : SIGTSTP, SIGTTIN et SIGTTOU gardent leur
+    disposition. Lecture et blocage comme `lecteur_claude_code.lancer_lecteur`
+    (blocage dans le `try`, dont le `finally` retablit le masque lu ; raison dans sa
+    docstring, non re-mesuree ici). Le `-p` ne les herite pas bloques
+    (`lancer_lecteur`) ; le `--version` et l'auxiliaire du journal, dans le groupe
+    au premier plan, les heritent et doivent les heriter (voir
+    `ARRETS_DU_TERMINAL`). Exception : le residuel P2-1 (`_vider_sous_verrou`) ; un
+    `KeyboardInterrupt` verrou tenu retablit le masque en remontant, et un Ctrl-Z
+    dans cette fenetre arrete le processus verrou tenu.
+    """
+    masque = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, ARRETS_DU_TERMINAL)
+        issue = _vider_sous_verrou(chemins)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, masque)
+    if issue is None:
+        return _sortir(f"{prog} : {occupe}", Sortie.OCCUPE)
+    if isinstance(issue, str):
+        return _sortir(f"{prog} : {depose}{issue}", Sortie.REFUS)
+    return _rendre(issue, prog)
+
+
+def _vider_sous_verrou(chemins: dict[str, Path]) -> Rapport | str | None:
+    """Le corps de `_vider_une_fois`, sans aucune ecriture : le `Rapport` du vidage,
+    le libelle d'un refus ou d'une panne, ou `None` si le verrou du Lecteur est
+    encore tenu a l'echeance. Le verrou, s'il a ete pris, est ferme au retour.
+    """
     try:
         preparation = preparer_lecteur(
             chemins["repertoire_execution"],
@@ -198,58 +266,47 @@ def _executer(arguments: Sequence[str] | None) -> int:
         )
     except LectureRefusee as refus:
         if refus.code is CodeLecture.VERROU_TENU:
-            return _sortir(
-                f"{_PROG} : repertoire du Lecteur occupe, rien n'est fait",
-                Sortie.OCCUPE,
-            )
+            return None
         # `str(refus)` est son code, ferme (`LectureRefusee.__str__`).
-        message = f"preparation refusee ({refus.code})"
+        return f"preparation refusee ({refus.code})"
     except LancementRefuse:
         # `_home` : le message porte le home du compte.
-        message = "compte inutilisable"
+        return "compte inutilisable"
     except OSError as erreur:
         # Le texte d'une OSError porte le chemin : seul le nom de l'erreur sort.
-        message = f"erreur systeme {errno.errorcode.get(erreur.errno, '?')}"
+        return f"erreur systeme {errno.errorcode.get(erreur.errno, '?')}"
     except Exception:  # noqa: BLE001 - tout autre refus de preparation : un libelle.
-        message = "refus"
-    else:
-        try:
-            lire = lecture_pour_vidage(preparation, comptes=AUCUN_COMPTE)
-            rapport = vider(
-                preparation.verrou,
-                quarantaine=chemins["quarantaine"],
-                **lieux_du_vidage(preparation),
-                lire=lire,
-            )
-        except LectureRefusee as refus:
-            message = f"vidage refuse ({refus.code})"
-        except OSError as erreur:
-            nom = errno.errorcode.get(erreur.errno, "?")
-            message = f"erreur systeme {nom}"
-        except Exception:  # noqa: BLE001 - panne hors refus : sans rapport, sans trace.
-            message = "vidage interrompu, aucun rapport"
-        else:
-            message = None
-        finally:
-            # Un echec de fermeture ne doit ni masquer le code ni perdre le rapport :
-            # le verrou tombe de toute facon a la sortie du processus.
-            with contextlib.suppress(OSError):
-                os.close(preparation.verrou)
+        return "refus"
+    try:
+        lire = lecture_pour_vidage(preparation, comptes=AUCUN_COMPTE)
+        return vider(
+            preparation.verrou,
+            quarantaine=chemins["quarantaine"],
+            **lieux_du_vidage(preparation),
+            lire=lire,
+        )
+    except LectureRefusee as refus:
+        return f"vidage refuse ({refus.code})"
+    except OSError as erreur:
+        return f"erreur systeme {errno.errorcode.get(erreur.errno, '?')}"
+    except Exception:  # noqa: BLE001 - panne hors refus : sans rapport, sans trace.
+        return "vidage interrompu, aucun rapport"
+    finally:
+        # Un echec de fermeture ne doit ni masquer le code ni perdre le rapport :
+        # le verrou tombe de toute facon a la sortie du processus.
+        with contextlib.suppress(OSError):
+            os.close(preparation.verrou)
         # Aucune ecriture sur un flux herite tant que le verrou est tenu : le message
-        # sort ici, apres la fermeture, comme le rapport (constat P1-1 : un stderr qui
-        # bloque gardait le verrou ; mesure du registre, test_a/test_b/test_e).
-        # Exception acceptee (passe 2/3, P2-1, mesure du registre test_p2_c/f/g) : un
-        # KeyboardInterrupt asynchrone avant le try ou dans le finally avant os.close
-        # (et, dans preparer_lecteur, entre prendre_verrou et _revalider) fait partir
-        # « interrompu » verrou tenu ; rl tombe a la sortie du processus, l'effet n'est
-        # durable que si stderr bloque.
-        if message is not None:
-            return _sortir(f"{_PROG} : {message}", Sortie.REFUS)
-        return _rendre(rapport)
-    return _sortir(f"{_PROG} : {message}", Sortie.REFUS)
+        # sort apres la fermeture, dans `_vider_une_fois`, comme le rapport (constat
+        # P1-1 : un stderr qui bloque gardait le verrou ; mesure du registre,
+        # test_a/test_b/test_e). Exception acceptee (passe 2/3, P2-1, mesure du
+        # registre test_p2_c/f/g) : un KeyboardInterrupt asynchrone avant le try ou
+        # dans le finally avant os.close (et, dans preparer_lecteur, entre
+        # prendre_verrou et _revalider) fait partir « interrompu » verrou tenu ; rl
+        # tombe a la sortie du processus, l'effet n'est durable que si stderr bloque.
 
 
-def _rendre(rapport: Rapport) -> int:
+def _rendre(rapport: Rapport, prog: str = _PROG) -> int:
     """Ecrit `rapport` sur le descripteur 1 et rend le code de sortie qu'il porte.
 
     Une ecriture courte suivie d'un echec laisse un rapport tronque sur stdout avec le
@@ -258,17 +315,17 @@ def _rendre(rapport: Rapport) -> int:
     try:
         texte = "\n".join(_lignes(rapport))
     except _Inexprimable:
-        return _sortir(f"{_PROG} : rapport inexprimable, non rendu", Sortie.REFUS)
+        return _sortir(f"{prog} : rapport inexprimable, non rendu", Sortie.REFUS)
     try:
         _annoncer(texte)
     except OSError:
         return _sortir(
-            f"{_PROG} : sortie standard indisponible, rapport non rendu", Sortie.REFUS
+            f"{prog} : sortie standard indisponible, rapport non rendu", Sortie.REFUS
         )
     except BaseException:  # noqa: BLE001 - interruption : rapport non rendu, code 1.
-        return _sortir(f"{_PROG} : interrompu, rapport non rendu", Sortie.REFUS)
+        return _sortir(f"{prog} : interrompu, rapport non rendu", Sortie.REFUS)
     if rapport.arret is not None:
-        return _sortir(f"{_PROG} : vidage arrete", Sortie.ARRETE)
+        return _sortir(f"{prog} : vidage arrete", Sortie.ARRETE)
     return Sortie.FAIT
 
 
@@ -290,20 +347,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
 def point_d_entree() -> NoReturn:
     """Script `sophia-reprendre` : `main`, puis sortie par le code qu'il rend.
 
-    Meme cadre que `depot.point_d_entree` : une exception qui echappe a `main` donne
-    1 ; SIGINT est ensuite masque, stdout et stderr detournes vers `os.devnull`.
+    Cadre partage avec `sophia-deposer` (`depot._terminer`) : une exception qui echappe
+    a `main` donne 1 ; SIGINT est ensuite masque, stdout et stderr detournes vers
+    `os.devnull`.
     """
-    code = int(Sortie.REFUS)
-    try:
-        try:
-            code = int(main())
-        finally:
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-            _flux_perdu(sys.stdout)
-            _flux_perdu(sys.stderr)
-    except BaseException:  # noqa: BLE001, S110 - le code est deja 1 ou celui de main.
-        pass
-    sys.exit(code)
+    _terminer(main)
 
 
 if __name__ == "__main__":

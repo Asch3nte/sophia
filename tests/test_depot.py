@@ -1,9 +1,16 @@
 """Depot `sophia-deposer` : contrat V0-2b1 C2 et choix du depot (rapport implementeur).
 
-`sophia-deposer --repertoire-execution <run> <fichier>` : type deduit du contenu, nom
-`<sha256>.<ext>`, mode 0400, publication sans ecrasement, boite verifiee, nom d'origine
-nulle part. Les bancs appellent `main` en processus (stdout, stderr, code) ; ceux qui
-pourraient bloquer, et ceux des codes d'argument, en sous-processus borne.
+`sophia-deposer <7 options> -- <fichier>` (SL4b2f, `declenchement`) : type deduit du
+contenu, nom `<sha256>.<ext>`, mode 0400, publication sans ecrasement, boite verifiee
+sous `--repertoire-lecteur`, nom d'origine nulle part. Les bancs appellent
+`declenchement.main` en processus (stdout, stderr, code) ; ceux qui pourraient
+bloquer, et ceux des codes d'argument, en sous-processus borne (`PILOTE`).
+
+Ici le vidage qui suit un depot fait (`declenchement._vider_une_fois`) est remplace
+par un faux qui consigne son appel et rend 0 : ce fichier garde le contrat du depot
+et de l'annonce du nom ; la composition avec le vrai vidage est dans
+`test_declenchement.py`. Les six autres options designent des chemins absolus jamais
+crees : un vidage reel par erreur n'y trouverait rien.
 """
 
 import errno
@@ -15,7 +22,7 @@ import sys
 
 import pytest
 
-from sophia import depot, repertoires
+from sophia import declenchement, repertoires
 
 MIO = 1024 * 1024
 TAILLE_MAX = 10 * MIO  # decision de la personne du 2026-11-09, recopiee
@@ -30,6 +37,86 @@ TXT = "relevé de compte\n".encode()
 
 def _attendu(contenu, extension):
     return f"{hashlib.sha256(contenu).hexdigest()}.{extension}"
+
+
+# --- Commande : 7 options requises (reprise._OPTIONS) puis `--` et le fichier --------
+
+
+def _options(run):
+    """Les sept options ; `run` est le repertoire du Lecteur, les six autres des
+    chemins absolus voisins, jamais crees (le vidage est remplace)."""
+    sophia = run.parent / "sophia"
+    return [
+        "--repertoire-execution",
+        str(sophia / "run"),
+        "--config-dir",
+        str(sophia / "config"),
+        "--journal",
+        str(sophia / "journal"),
+        "--repertoire-lecteur",
+        str(run),
+        "--magasin",
+        str(sophia / "magasin"),
+        "--sorties",
+        str(sophia / "sorties"),
+        "--quarantaine",
+        str(sophia / "quarantaine"),
+    ]
+
+
+def _argv(run, *fin):
+    return [*_options(run), "--", *map(str, fin)]
+
+
+def _fichier_vidages(tmp_path):
+    return tmp_path / "vidages.txt"
+
+
+def _vidages(tmp_path):
+    """Les appels du vidage factice (un `prog` par ligne), en processus ou non."""
+    fichier = _fichier_vidages(tmp_path)
+    return fichier.read_text().split() if fichier.exists() else []
+
+
+@pytest.fixture(autouse=True)
+def vidage_factice(tmp_path, monkeypatch):
+    def vider_une_fois(prog, chemins, occupe, depose=""):
+        with open(_fichier_vidages(tmp_path), "a") as journal:
+            journal.write(prog + "\n")
+        return 0
+
+    monkeypatch.setattr(declenchement, "_vider_une_fois", vider_une_fois)
+
+
+# Meme faux en sous-processus : `prelude` s'execute avant, puis `point_d_entree`.
+_PILOTE = """
+import os, signal, sys
+from sophia import declenchement
+{prelude}
+def _vider_une_fois(prog, chemins, occupe, depose=""):
+    with open(os.environ["BANC_VIDAGES"], "a") as journal:
+        journal.write(prog + "\\n")
+    return 0
+declenchement._vider_une_fois = _vider_une_fois
+sys.argv[0] = "sophia-deposer"
+{fin}
+"""
+
+
+def _pilote(prelude="", fin="declenchement.point_d_entree()"):
+    return _PILOTE.format(prelude=prelude, fin=fin)
+
+
+PILOTE = _pilote()
+
+
+def _env(tmp_path, path="/nonexistent"):
+    return {
+        "PATH": path,
+        "HOME": str(tmp_path),
+        "LANG": "C.UTF-8",
+        "BANC_VIDAGES": str(_fichier_vidages(tmp_path)),
+    }
 
 
 @pytest.fixture
@@ -58,7 +145,7 @@ def _source(sources, contenu, extension="pdf"):
 
 
 def _main(run, source, capfd):
-    code = depot.main(["--repertoire-execution", str(run), str(source)])
+    code = declenchement.main(_argv(run, source))
     sortie = capfd.readouterr()
     return code, sortie.out, sortie.err
 
@@ -79,6 +166,8 @@ def _refus_propre(run, boite, source, code, out, err, *, boite_attendue=()):
     assert _contenu_de(run) == ["boite_entree"]
     if boite.is_dir() and not boite.is_symlink():
         assert _contenu_de(boite) == sorted(boite_attendue)
+    # Refus : aucun vidage (contrat SL4b2f, refus -> 1 sans vidage).
+    assert _vidages(run.parent) == []
 
 
 # --- Types deduits du contenu ---------------------------------------------------------
@@ -213,11 +302,11 @@ def test_un_nom_deja_present_n_est_jamais_ecrase(lieux, capfd):
 
 def _deposer_processus(tmp_path, *arguments):
     return subprocess.run(
-        [sys.executable, "-I", "-m", "sophia.depot", *map(str, arguments)],
+        [sys.executable, "-I", "-c", PILOTE, *map(str, arguments)],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=tmp_path,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
 
@@ -227,7 +316,7 @@ def test_une_source_fifo_est_refusee_sans_bloquer(lieux, tmp_path):
     fifo = sources / f"{ORIGINE}.pdf"
     os.mkfifo(fifo, 0o600)
     # Un depot qui ouvre le FIFO sans O_NONBLOCK attend un ecrivain : TimeoutExpired.
-    fini = _deposer_processus(tmp_path, "--repertoire-execution", run, fifo)
+    fini = _deposer_processus(tmp_path, *_argv(run, fifo))
     _refus_propre(
         run, boite, fifo, fini.returncode, fini.stdout.decode(), fini.stderr.decode()
     )
@@ -319,7 +408,7 @@ def test_un_repertoire_d_execution_absent_est_refuse(tmp_path, capfd):
 def test_le_module_depose_et_sort_a_zero(lieux, tmp_path):
     run, boite, sources = lieux
     source = _source(sources, PNG, "pdf")
-    fini = _deposer_processus(tmp_path, "--repertoire-execution", run, source)
+    fini = _deposer_processus(tmp_path, *_argv(run, source))
     nom = _attendu(PNG, "png")
     assert (fini.returncode, fini.stdout, fini.stderr) == (
         0,
@@ -327,31 +416,45 @@ def test_le_module_depose_et_sort_a_zero(lieux, tmp_path):
         b"",
     )
     assert (boite / nom).read_bytes() == PNG
+    # Depot fait, nom annonce : un seul vidage, par sophia-deposer.
+    assert _vidages(tmp_path) == ["sophia-deposer"]
 
 
 def test_le_module_refuse_a_un(lieux, tmp_path):
     run, boite, sources = lieux
     source = _source(sources, b"\xff\xfe")
-    fini = _deposer_processus(tmp_path, "--repertoire-execution", run, source)
+    fini = _deposer_processus(tmp_path, *_argv(run, source))
     _refus_propre(
         run, boite, source, fini.returncode, fini.stdout.decode(), fini.stderr.decode()
     )
 
 
-@pytest.mark.parametrize("cas", ["aucun", "sans_fichier", "sans_execution"])
+def _sans(options, option):
+    i = options.index(option)
+    return options[:i] + options[i + 2 :]
+
+
+@pytest.mark.parametrize(
+    "cas", ["aucun", "sans_fichier", "sans_lecteur", "sans_quarantaine", "ancienne"]
+)
 def test_un_argument_manquant_sort_a_deux(lieux, tmp_path, cas):
     run, boite, sources = lieux
     source = _source(sources, PDF)
     arguments = {
         "aucun": (),
-        "sans_fichier": ("--repertoire-execution", run),
-        "sans_execution": (source,),
+        "sans_fichier": (*_options(run), "--"),
+        "sans_lecteur": (*_sans(_options(run), "--repertoire-lecteur"), "--", source),
+        "sans_quarantaine": (*_sans(_options(run), "--quarantaine"), "--", source),
+        # Ancienne forme : `--repertoire-execution <lecteur> -- <fichier>` seule.
+        "ancienne": ("--repertoire-execution", run, "--", source),
     }[cas]
     fini = _deposer_processus(tmp_path, *arguments)
     assert fini.returncode == 2
     assert fini.stdout == b""
+    assert fini.stderr == b"sophia-deposer : arguments invalides\n"
     assert _contenu_de(boite) == []
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 # --- R1 : un nom deja present est verifie, pas cru -----------------------------------
@@ -553,11 +656,13 @@ def test_r3_stdout_en_erreur_donne_un_code_non_nul_sans_chemin(
     run, boite, sources = lieux
     source = _source(sources, PDF)
     _fd1_injecte(monkeypatch, comportement)
-    code = depot.main(["--repertoire-execution", str(run), str(source)])
+    code = declenchement.main(_argv(run, source))
     monkeypatch.undo()
     out, err = capfd.readouterr()
-    # H2 : tout echec de l'annonce donne 1, depot fait, message seul sur stderr.
+    # H2 : tout echec de l'annonce donne 1, depot fait, message seul sur stderr ;
+    # SL4b2f : et pas de vidage.
     assert code == 1
+    assert _vidages(run.parent) == []
     assert err == MESSAGE_FLUX
     assert _contenu_de(boite) == [_attendu(PDF, "pdf")]
     assert _contenu_de(run) == ["boite_entree"]
@@ -577,7 +682,7 @@ def test_h2_ecriture_courte_est_reprise_jusqu_au_bout(lieux, capfd, monkeypatch)
         return _ECRIRE(1, donnees[:1])
 
     _fd1_injecte(monkeypatch, un_octet)
-    code = depot.main(["--repertoire-execution", str(run), str(source)])
+    code = declenchement.main(_argv(run, source))
     monkeypatch.undo()
     out, err = capfd.readouterr()
     nom = _attendu(PDF, "pdf")
@@ -587,31 +692,24 @@ def test_h2_ecriture_courte_est_reprise_jusqu_au_bout(lieux, capfd, monkeypatch)
     assert _contenu_de(boite) == [nom]
 
 
-MESSAGE_FLUX = "sophia-deposer : sortie standard indisponible, nom non rendu\n"
+MESSAGE_FLUX = "sophia-deposer : document depose, sortie standard indisponible, nom non rendu, boite non videe\n"
 
 
 def _depot_sur_flux_casse(lieux, tmp_path, flux_sortie):
     run, boite, sources = lieux
     source = _source(sources, PDF)
     fini = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-m",
-            "sophia.depot",
-            "--repertoire-execution",
-            str(run),
-            str(source),
-        ],
+        [sys.executable, "-I", "-c", PILOTE, *_argv(run, source)],
         stdout=flux_sortie,
         stderr=subprocess.PIPE,
         timeout=DELAI_PROCESSUS,
         cwd=tmp_path,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
-    # Le depot est fait : seule l'annonce du nom a echoue.
+    # Le depot est fait : seule l'annonce du nom a echoue ; pas de vidage.
     assert len(_contenu_de(boite)) == 1
+    assert _vidages(tmp_path) == []
     return fini
 
 
@@ -643,24 +741,20 @@ def test_r3_stdout_ferme_en_processus_sort_a_un_avec_le_message_seul(lieux, tmp_
             sys.executable,
             "-I",
             "-c",
-            (
-                "import os,sys;os.close(1);from sophia import depot;"
-                "sys.exit(depot.main(sys.argv[1:]))"
-            ),
-            "--repertoire-execution",
-            str(run),
-            str(source),
+            _pilote("os.close(1)", "sys.exit(declenchement.main(sys.argv[1:]))"),
+            *_argv(run, source),
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         timeout=DELAI_PROCESSUS,
         cwd=tmp_path,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
     assert fini.returncode == 1
     assert fini.stderr.decode() == MESSAGE_FLUX
     assert len(_contenu_de(boite)) == 1
+    assert _vidages(tmp_path) == []
 
 
 # --- F1 : un nom d'origine choisi par un tiers n'est jamais une option ---------------
@@ -679,19 +773,11 @@ def test_f1_un_nom_en_tiret_sans_double_tiret_est_refuse_a_deux(lieux, tmp_path,
     (dl / nom).write_bytes(PDF)
     (dl / "boite_entree").mkdir(mode=0o700)  # cible de l'abreviation --r=.
     fini = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-m",
-            "sophia.depot",
-            "--repertoire-execution",
-            str(run),
-            nom,
-        ],
+        [sys.executable, "-I", "-c", PILOTE, *_options(run), nom],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=dl,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
     assert fini.returncode == 2
@@ -700,10 +786,12 @@ def test_f1_un_nom_en_tiret_sans_double_tiret_est_refuse_a_deux(lieux, tmp_path,
     assert _contenu_de(boite) == []
     assert _contenu_de(dl / "boite_entree") == []
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 @pytest.mark.parametrize(
-    "nom", ["-h", "--help", "-hello.pdf", "--r=.", "--repertoire-execution"]
+    "nom",
+    ["-h", "--help", "-hello.pdf", "--r=.", "--repertoire-execution", "--quarantaine"],
 )
 def test_f1_avec_double_tiret_le_fichier_de_ce_nom_est_depose(lieux, tmp_path, nom):
     run, boite, _ = lieux
@@ -711,20 +799,11 @@ def test_f1_avec_double_tiret_le_fichier_de_ce_nom_est_depose(lieux, tmp_path, n
     (dl / nom).write_bytes(PDF)
     (dl / "boite_entree").mkdir(mode=0o700)
     fini = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-m",
-            "sophia.depot",
-            "--repertoire-execution",
-            str(run),
-            "--",
-            nom,
-        ],
+        [sys.executable, "-I", "-c", PILOTE, *_argv(run, nom)],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=dl,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
     assert fini.returncode == 0, fini.stderr
@@ -740,12 +819,7 @@ def test_f1_option_repetee_est_refusee_a_deux_sans_rien_deposer(lieux, tmp_path)
     autre = tmp_path / "autre"
     (autre / "boite_entree").mkdir(parents=True, mode=0o700)
     fini = _deposer_processus(
-        tmp_path,
-        "--repertoire-execution",
-        run,
-        "--repertoire-execution",
-        autre,
-        source,
+        tmp_path, *_options(run), "--repertoire-lecteur", autre, "--", source
     )
     err = fini.stderr.decode()
     assert fini.returncode == 2
@@ -760,14 +834,14 @@ def test_f1_archive_tierce_avec_glob_ne_redirige_pas_le_depot(lieux, tmp_path):
     run, boite, _ = lieux
     dl = _telechargements(tmp_path)
     (dl / "facture.pdf").write_bytes(PDF)
-    (dl / "--repertoire-execution").write_bytes(b"")
+    (dl / "--repertoire-lecteur").write_bytes(b"")
     (dl / "z" / "boite_entree").mkdir(parents=True, mode=0o700)
     # Ce que « * » developpe, dans l'ordre fr_FR de la reproduction.
-    glob = ["facture.pdf", "--repertoire-execution", "z"]
-    env = {"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"}
-    commande = [sys.executable, "-I", "-m", "sophia.depot"]
+    glob = ["facture.pdf", "--repertoire-lecteur", "z"]
+    env = _env(tmp_path)
+    commande = [sys.executable, "-I", "-c", PILOTE]
     fini = subprocess.run(
-        [*commande, "--repertoire-execution", str(run), *glob],
+        [*commande, *_options(run), *glob],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=dl,
@@ -781,7 +855,7 @@ def test_f1_archive_tierce_avec_glob_ne_redirige_pas_le_depot(lieux, tmp_path):
     assert _contenu_de(dl / "z" / "boite_entree") == []
     # Le nom exact, derriere « -- », est un fichier comme un autre : vraie boite.
     fini = subprocess.run(
-        [*commande, "--repertoire-execution", str(run), "--", "--repertoire-execution"],
+        [*commande, *_argv(run, "--repertoire-lecteur")],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=dl,
@@ -805,14 +879,9 @@ def test_r4_erreur_d_arguments_sort_a_deux_sans_recopier_les_valeurs(
     run, boite, sources = lieux
     source = _source(sources, PDF)
     arguments = {
-        "argument_en_trop": ("--repertoire-execution", run, source, MARQUEUR),
-        "option_inconnue": (
-            "--repertoire-execution",
-            run,
-            f"--{MARQUEUR}=SECRET_VALEUR",
-            source,
-        ),
-        "sans_valeur": (sources / MARQUEUR, "--repertoire-execution"),
+        "argument_en_trop": _argv(run, source, MARQUEUR),
+        "option_inconnue": (*_options(run), f"--{MARQUEUR}=SECRET_VALEUR", source),
+        "sans_valeur": (sources / MARQUEUR, *_options(run)[:-1]),
     }[cas]
     fini = _deposer_processus(tmp_path, *arguments)
     err = fini.stderr.decode()
@@ -822,6 +891,7 @@ def test_r4_erreur_d_arguments_sort_a_deux_sans_recopier_les_valeurs(
         assert fragment not in err, fragment
     assert _contenu_de(boite) == []
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 # --- G1 : matrice issue x stdout x stderr, code exact (passe adverse 2, PA2-1/2) -----
@@ -863,7 +933,7 @@ def test_g1_code_exact_quel_que_soit_l_etat_des_deux_flux(
     else:
         source, code_attendu = _source(sources, PDF), 2
         nom = None
-    arguments = ["--repertoire-execution", str(run), str(source)]
+    arguments = _argv(run, source)
     if issue == "argv_invalide":
         arguments.append("en_trop")
     if issue == "depot" and stdout != "ok":
@@ -880,8 +950,8 @@ def test_g1_code_exact_quel_que_soit_l_etat_des_deux_flux(
         "sh",
         sys.executable,
         "-I",
-        "-m",
-        "sophia.depot",
+        "-c",
+        PILOTE,
         *arguments,
     ]
     pile: list[int] = []
@@ -892,7 +962,7 @@ def test_g1_code_exact_quel_que_soit_l_etat_des_deux_flux(
             stderr=_flux_ouvert(stderr, pile),
             timeout=DELAI_PROCESSUS,
             cwd=tmp_path,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+            env=_env(tmp_path, "/usr/bin:/bin"),
             check=False,
         )
     finally:
@@ -912,9 +982,12 @@ def test_g1_code_exact_quel_que_soit_l_etat_des_deux_flux(
             assert fini.stderr == b""
     assert _contenu_de(boite) == ([nom] if issue == "depot" else [])
     assert _contenu_de(run) == ["boite_entree"]
+    # Vidage seulement apres un nom annonce (SL4b2f) : stdout rompu -> pas de vidage.
+    vide = issue == "depot" and stdout == "ok"
+    assert _vidages(tmp_path) == (["sophia-deposer"] if vide else [])
 
 
-# --- G2 : repertoire d'execution vide ou relatif -> 2, rien depose -----------------------
+# --- G2 : repertoire du Lecteur vide ou relatif -> 2, rien depose -------------------------
 
 
 @pytest.mark.parametrize("forme", ["egal_vide", "chaine_vide", "relatif_run"])
@@ -928,17 +1001,18 @@ def test_g2_repertoire_vide_ou_relatif_sort_a_deux_sans_rien_deposer(
     (cwd / "run").mkdir(mode=0o700)
     (cwd / "boite_entree").mkdir(mode=0o700)  # leurre : `Path('')` == le cwd
     (cwd / "run" / "boite_entree").mkdir(mode=0o700)
+    autres = _sans(_options(_run), "--repertoire-lecteur")
     arguments = {
-        "egal_vide": ["--repertoire-execution=", str(source)],
-        "chaine_vide": ["--repertoire-execution", "", str(source)],
-        "relatif_run": ["--repertoire-execution", "run", str(source)],
+        "egal_vide": [*autres, "--repertoire-lecteur=", "--", str(source)],
+        "chaine_vide": [*autres, "--repertoire-lecteur", "", "--", str(source)],
+        "relatif_run": [*autres, "--repertoire-lecteur", "run", "--", str(source)],
     }[forme]
     fini = subprocess.run(
-        [sys.executable, "-I", "-m", "sophia.depot", *arguments],
+        [sys.executable, "-I", "-c", PILOTE, *arguments],
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=cwd,
-        env={"PATH": "/nonexistent", "HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        env=_env(tmp_path),
         check=False,
     )
     assert fini.returncode == 2, (fini.returncode, fini.stdout, fini.stderr)
@@ -947,6 +1021,7 @@ def test_g2_repertoire_vide_ou_relatif_sort_a_deux_sans_rien_deposer(
     assert _contenu_de(cwd / "boite_entree") == []
     assert _contenu_de(cwd / "run" / "boite_entree") == []
     assert _contenu_de(boite) == []
+    assert _vidages(tmp_path) == []
 
 
 # --- H1-H3 : un seul cadre, annonce sur le fd brut, detournement au seul point d'entree --
@@ -990,9 +1065,6 @@ def _vider(lecture):
     return lu.lstrip(b"x")
 
 
-ENV_PROCESSUS = {"PATH": "/nonexistent", "LANG": "C.UTF-8"}
-
-
 @pytest.mark.parametrize("tampon", ["non_tamponne", "tamponne"])
 def test_h2_tube_non_bloquant_plein_donne_un_meme_sans_tampon(lieux, tmp_path, tampon):
     """PA3-1 : sous `-u` (PYTHONUNBUFFERED), EAGAIN etait avale : rc 0 sans nom."""
@@ -1002,13 +1074,12 @@ def test_h2_tube_non_bloquant_plein_donne_un_meme_sans_tampon(lieux, tmp_path, t
     # `-I` ignore PYTHONUNBUFFERED : `-u` en est la forme equivalente, et la variable
     # est posee aussi pour le cas ou `-I` tomberait.
     options = ["-u"] if tampon == "non_tamponne" else []
-    env = {**ENV_PROCESSUS, "HOME": str(tmp_path)}
+    env = _env(tmp_path)
     if tampon == "non_tamponne":
         env["PYTHONUNBUFFERED"] = "1"
     try:
         fini = subprocess.run(
-            [sys.executable, "-I", *options, "-m", "sophia.depot"]
-            + ["--repertoire-execution", str(run), "--", str(source)],
+            [sys.executable, "-I", *options, "-c", PILOTE, *_argv(run, source)],
             stdin=subprocess.DEVNULL,
             stdout=ecriture,
             stderr=subprocess.PIPE,
@@ -1028,6 +1099,7 @@ def test_h2_tube_non_bloquant_plein_donne_un_meme_sans_tampon(lieux, tmp_path, t
     assert sorti == b""
     assert _contenu_de(boite) == [_attendu(PDF, "pdf")]
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 def _bloque_en_ecriture(processus, boite, echeance):
@@ -1061,13 +1133,12 @@ def test_h1_sigint_pendant_l_annonce_bloquee_sort_a_un_sans_pendre(
     journal = tmp_path / "stderr"
     with open(journal, "wb") as erreurs:
         processus = subprocess.Popen(
-            [sys.executable, "-I", "-m", "sophia.depot"]
-            + ["--repertoire-execution", str(run), "--", str(source)],
+            [sys.executable, "-I", "-c", PILOTE, *_argv(run, source)],
             stdin=subprocess.DEVNULL,
             stdout=ecriture,
             stderr=erreurs,
             cwd=tmp_path,
-            env={**ENV_PROCESSUS, "HOME": str(tmp_path)},
+            env=_env(tmp_path),
         )
     os.close(ecriture)
     try:
@@ -1095,35 +1166,33 @@ def test_h1_sigint_pendant_l_annonce_bloquee_sort_a_un_sans_pendre(
         assert fragment not in err, fragment
     assert _contenu_de(boite) == [_attendu(PDF, "pdf")]
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 # Le SIGINT est un vrai signal, emis par le processus sur lui-meme au premier fsync
 # (celui du document, avant `link`) : l'instant est exact sans temporisation.
-_SIGINT_AVANT_PUBLICATION = """
-import os, signal, sys
-from sophia import depot
+_SIGINT_AVANT_PUBLICATION = _pilote(
+    """
 vrai = os.fsync
 def fsync(fd):
     os.fsync = vrai
     os.kill(os.getpid(), signal.SIGINT)
     return vrai(fd)
 os.fsync = fsync
-sys.argv[0] = "sophia-deposer"
-depot.point_d_entree()
 """
+)
 
 
 def test_h1_sigint_pendant_le_depot_sort_a_un_sans_reste(lieux, tmp_path):
     run, boite, sources = lieux
     source = _source(sources, PDF)
     fini = subprocess.run(
-        [sys.executable, "-I", "-c", _SIGINT_AVANT_PUBLICATION]
-        + ["--repertoire-execution", str(run), "--", str(source)],
+        [sys.executable, "-I", "-c", _SIGINT_AVANT_PUBLICATION, *_argv(run, source)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=DELAI_PROCESSUS,
         cwd=tmp_path,
-        env={**ENV_PROCESSUS, "HOME": str(tmp_path)},
+        env=_env(tmp_path),
         check=False,
     )
     assert fini.returncode == 1, (fini.returncode, fini.stderr)
@@ -1131,6 +1200,7 @@ def test_h1_sigint_pendant_le_depot_sort_a_un_sans_reste(lieux, tmp_path):
     assert fini.stderr.decode() == MESSAGE_INTERROMPU
     assert _contenu_de(boite) == []
     assert _contenu_de(run) == ["boite_entree"]
+    assert _vidages(tmp_path) == []
 
 
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, SystemExit])
@@ -1144,7 +1214,7 @@ def test_h1_base_exception_dans_le_depot_rend_un_en_processus(
         raise exception()
 
     monkeypatch.setattr(os, "fsync", interrompre)
-    code = depot.main(["--repertoire-execution", str(run), str(source)])
+    code = declenchement.main(_argv(run, source))
     monkeypatch.undo()
     out, err = capfd.readouterr()
     assert (code, out, err) == (1, "", MESSAGE_INTERROMPU)
@@ -1167,7 +1237,7 @@ def test_h3_main_en_processus_laisse_les_fd_du_banc_utilisables(
     run, boite, sources = lieux
     contenu = NON_UTF8 if issue == "refus" else PDF
     source = _source(sources, contenu, "bin" if issue == "refus" else "pdf")
-    arguments = ["--repertoire-execution", str(run), str(source)]
+    arguments = _argv(run, source)
     if issue == "argv_invalide":
         arguments.append("en_trop")
     if issue == "interruption":
@@ -1178,7 +1248,7 @@ def test_h3_main_en_processus_laisse_les_fd_du_banc_utilisables(
         monkeypatch.setattr(os, "fsync", interrompre)
     avant = (_identite(1), _identite(2))
     masque = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-    code = depot.main(arguments)
+    code = declenchement.main(arguments)
     monkeypatch.undo()
     assert (_identite(1), _identite(2)) == avant
     assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == masque
@@ -1206,7 +1276,8 @@ def test_h3_le_script_console_passe_par_le_point_d_entree():
     from importlib.metadata import entry_points
 
     (script,) = entry_points(group="console_scripts", name="sophia-deposer")
-    assert script.value == "sophia.depot:point_d_entree"
+    assert script.value == "sophia.declenchement:point_d_entree"
+    assert script.load() is declenchement.point_d_entree
 
 
 # --- F4 : ouvrir_repertoire ne suit pas de lien au dernier composant ---------
