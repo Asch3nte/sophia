@@ -266,3 +266,7 @@
 ### V0-2 / V0-2b2b / SL4b2 — archive le 2026-11-13
 
 - ~~**SL4b2d-suite** : module feuille `src/sophia/disjonction.py` (`verifier_disjoint`, `_exiger_disjoint`, `_exiger_disjoint_par_identite`, `LancementRefuse` reimportee par `lanceur`) ; `vidage.py` n'importe plus `lanceur.py` ; garde dans `tests/test_definitions_neutres.py` ; `vidage.py` et `disjonction.py` dans `zones_de_risque` (signaux `etat-externe`, `concurrence`, niveau 2). Relu (normale + 1 passe adverse sur 2, pire classe C5, corrige).~~ ✅ **fait** (2026-11-13) — PR #25, commit 3bba495, merge 0e10b20. Residuels connus reportes dans RESTE_A_FAIRE.md.
+
+### V0-2b2b > SL4b2 — archive le 2026-11-13
+
+- ~~**SL4b2e Commande soeur de reprise** : commande `sophia-reprendre` (manuelle) ; prise du verrou rl bornee a 5 s (`prendre_verrou(attente=...)` / `preparer_lecteur(attente=...)`) ; `VERROU_TENU` ; codes de sortie 0/1/2/3/4 (B10) ; module `reprise.py` en `zones_de_risque` ; doc `docs/EXPLOITATION.md` §3.10. Relectures : normale + echecs silencieux, 2 passes adverses sur 3 ; pire classe C3 ; P2-1 accepte par la personne.~~ ✅ **fait** (2026-11-13) — PR #26, commit 1a94fe1, merge 2559f9a ; non deploye. Residuels acceptes et gestes VM reportes dans « Residuels de SL4b2e » du fichier actif.

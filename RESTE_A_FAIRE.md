@@ -1,16 +1,16 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@0e10b20 ; SL4b2b, c, d, d-suite fusionnes, non deployes ; **SL4b2e LIVRE SUR BRANCHE** `v0-2b2b-sl4b2e`, PR a ouvrir, NON FUSIONNE ; prochain lot apres fusion : f)
+> Mis a jour le 2026-11-13 (main@2559f9a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; prochain lot : SL4b2f, A FAIRE, ses regles venues de e deja dans son entree)
 >
-> Etat present : V0-2b2b SL1 a SL4b2d-suite fusionnes (PR #4 a PR #25 ; derniere : PR #25,
-> merge 0e10b20). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
+> Etat present : V0-2b2b SL1 a SL4b2e fusionnes (PR #4 a PR #26 ; derniere : PR #26,
+> merge 2559f9a). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
 > SL4b1b fait le 2026-11-12 (0 finding, `verified`). **SL4b2 decoupe en SL4b2a..f ; SL4b2a
 > (restriction du Lecteur au seul document) fusionne, deploye et mesure ; B1 a B11 decidees
 > le 2026-11-12 ; SL4b2b (PR #20, 052611f), SL4b2c (PR #22, 8e690c9), SL4b2d (PR #23,
 > 1a2c2b4) et SL4b2d-suite (PR #25, 0e10b20 ; module feuille `disjonction.py`, `vidage.py`
-> et `disjonction.py` en `zones_de_risque`) fusionnes, non deployes. SL4b2e (commande soeur
-> de reprise) livre sur la branche `v0-2b2b-sl4b2e`, PR a ouvrir, non fusionne, non deploye ;
-> prochain lot apres fusion : SL4b2f.**
+> et `disjonction.py` en `zones_de_risque`) fusionnes, non deployes, puis SL4b2e (PR #26, 1a94fe1,
+> merge 2559f9a ; commande soeur de reprise) fusionne, non deploye ;
+> prochain lot : SL4b2f (A FAIRE).**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (SL4b2b, c, d, d-suite fusionnes, non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
@@ -31,7 +31,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite **livre** (PR #25, 0e10b20) ; restent SL4b2e (en cours), f, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite **livre** (PR #25, 0e10b20) ; SL4b2e **livre** (PR #26, 2559f9a) ; restent SL4b2f, SL5 et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -186,7 +186,7 @@
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
       mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e livre sur branche `v0-2b2b-sl4b2e` (PR a ouvrir, NON FUSIONNE), f a faire apres fusion de e. claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; prochain lot : f (A FAIRE). claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
@@ -237,23 +237,16 @@
         - un futur patch de `lanceur._cause/_resoudre/_present` n'atteindrait plus `disjonction` ;
         - la garde « feuille » verifie l'absence d'import `sophia`, pas l'origine stdlib des
           autres imports.
-      - **SL4b2e Commande soeur de reprise** — LIVRE SUR BRANCHE `v0-2b2b-sl4b2e`, PR a ouvrir, NON FUSIONNE, non deploye (niveau 2).
-        - Livre : commande `sophia-reprendre` (manuelle) ; prise du verrou rl bornee a 5 s
-          (`prendre_verrou(attente=...)` / `preparer_lecteur(attente=...)`, `LOCK_NB` + sommeil) ;
-          `VERROU_TENU` ; codes de sortie 0/1/2/3/4 (B10) ; module `reprise.py` en
-          `zones_de_risque` ; doc `docs/EXPLOITATION.md` §3.10.
-        - Relectures : normale + echecs silencieux (correctifs K1-K6/T1-T7), 2 passes adverses
-          sur 3 (A1-A3, P2-2 en prose) ; pire classe C3 ; P2-1 accepte par la personne ; pas de
-          3e passe.
-        - Residuels acceptes : E4 (horloge geometrique) ; KeyboardInterrupt asynchrone avant le
+      - **Residuels de SL4b2e** (lot fusionne, PR #26, 2559f9a ; non deploye) :
+        - **acceptes** : E4 (horloge geometrique) ; KeyboardInterrupt asynchrone avant le
           `try`/`finally` et dans le `finally` avant `os.close` de `reprise.py`, et entre
-          `prendre_verrou` et le `try` de `_revalider` (`preparer_lecteur`, ~l.364-373 de
-          `lecteur_claude_code.py`) : « interrompu » part verrou tenu, rl tombe a la sortie du
-          processus, effet durable seulement si stderr bloque ; S5 (SIGINT apres `_rendre`) ;
-          S7 (code 0 avec lignes `non_retire` a verifier a la main, pas de code 5) ;
-          Ctrl-Z/SIGSTOP pendant le vidage (rl tenu tant que la reprise est arretee).
-        - Reste pour clore : PR, fusion, archivage. Gestes VM non faits : constat managed
-          (`/etc/claude-code`), geste root §3.10, reinstallation sous `/opt`.
+          `prendre_verrou` et le `try` de `_revalider` (`preparer_lecteur`, `lecteur_claude_code.py`) :
+          « interrompu » part verrou tenu, rl tombe a la sortie du processus, effet durable
+          seulement si stderr bloque ; S5 (SIGINT apres `_rendre`) ; S7 (code 0 avec lignes
+          `non_retire` a verifier a la main, pas de code 5) ; Ctrl-Z/SIGSTOP pendant le vidage
+          (rl tenu tant que la reprise est arretee) ;
+        - **gestes VM non faits** (a la personne) : constat managed (`/etc/claude-code`), geste
+          root §3.10, reinstallation sous `/opt`.
       - **SL4b2f Declenchement au depot** — A FAIRE : `depot.py`, borne PDF 4 Mio,
         `zones_de_risque`, claude-security sur l'ensemble de SL4b2.
         - **regles venues de SL4b2e** : codes 3/4 reserves au meme sens pour `sophia-deposer` ;
