@@ -10,7 +10,7 @@ dependencies = []
 
 [project.scripts]
 sophia = "sophia.lanceur:main"
-sophia-deposer = "sophia.depot:point_d_entree"
+sophia-deposer = "sophia.declenchement:point_d_entree"
 sophia-reprendre = "sophia.reprise:point_d_entree"
 
 [build-system]

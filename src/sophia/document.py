@@ -13,10 +13,11 @@ import re
 TAILLE_MAX_DOCUMENT = 10 * 2**20
 # Borne d'un PDF (D17 c), lue par SL4b2 ; la borne du crochet apres l'outil est choisie d'apres elle.
 TAILLE_MAX_PDF = 4 * 2**20
+EXTENSION_PDF = "pdf"
 # Ordre de reconnaissance : la premiere signature qui ouvre le contenu l'emporte ; un
 # contenu sans signature n'est `txt` que s'il est de l'UTF-8 strict.
 SIGNATURES = (
-    (b"%PDF-", "pdf"),
+    (b"%PDF-", EXTENSION_PDF),
     (b"\x89PNG\r\n\x1a\n", "png"),
     (b"\xff\xd8\xff", "jpg"),
 )
@@ -48,6 +49,17 @@ def nom_document(contenu: bytes) -> str | None:
     if extension is None:
         return None
     return f"{hashlib.sha256(contenu).hexdigest()}.{extension}"
+
+
+def pdf_trop_grand(nom: str, taille: int) -> bool:
+    """Vrai si `nom` (forme `NOM_DOCUMENT`) est un PDF de plus de `TAILLE_MAX_PDF`
+    octets.
+
+    Comparaison stricte : un PDF de `TAILLE_MAX_PDF` octets pile passe. Partage par le
+    depot, qui le refuse, et le vidage, qui l'ignore en boite : la meme borne des deux
+    cotes.
+    """
+    return nom.rpartition(".")[2] == EXTENSION_PDF and taille > TAILLE_MAX_PDF
 
 
 def empreinte_descripteur(descripteur: int, maximum: int) -> str:

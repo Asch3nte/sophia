@@ -1,14 +1,20 @@
-"""Depot d'un document dans la boite d'entree, par la personne, hors du modele.
+"""Depot d'un document dans la boite d'entree, hors du modele : la bibliotheque.
 
-`sophia-deposer --repertoire-execution <lecteur> -- <fichier>`, lance sous le compte
-de Sophia. La boite d'entree vit dans le repertoire d'execution du Lecteur, celui que
-le lanceur recoit par `--repertoire-lecteur` (registre V0-2b2b, D5, D14) : c'est lui
-qu'on passe ici, pas celui de Sophia, qui n'a pas de boite. Aucun outil rendu au
-moteur ne le lance : le modele n'a ni Bash ni ecriture (`rendu_claude_code`). Le
-document prend le nom `<sha256>.<extension>`, l'extension deduite du contenu
-(`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la boite, ni sur
-stdout, ni dans les messages d'erreur ; l'echo des arguments d'`argparse` est coupe
-(`_Analyseur.error`).
+La commande `sophia-deposer` est `declenchement` : elle depose par `deposer`, puis
+vide la boite. Ce module n'importe ni le lanceur, ni le Lecteur, ni le vidage
+(`quarantaine` et `lecteur_claude_code` l'importent : un import en retour ferait un
+cycle). Il garde aussi les aides d'argv et de flux des commandes de la personne
+(`_Analyseur`, `_UneFois`, `_flux_perdu`, `_sortir`, `_annoncer`, `_terminer`).
+
+La boite d'entree vit dans le repertoire d'execution du Lecteur (registre V0-2b2b,
+D5, D14) : c'est lui que `deposer` recoit, pas celui de Sophia, qui n'a pas de boite.
+Aucun outil rendu au moteur ne le lance : le modele n'a ni Bash ni ecriture
+(`rendu_claude_code`). Le document prend le nom `<sha256>.<extension>`, l'extension
+deduite du contenu (`document`) ; le nom d'origine n'est ecrit nulle part, ni dans la
+boite, ni sur stdout, ni dans les messages d'erreur ; l'echo des arguments
+d'`argparse` est coupe (`_Analyseur.error`). Un PDF de plus de `TAILLE_MAX_PDF`
+octets est refuse au depot, que le vidage ignorerait en boite
+(`document.pdf_trop_grand`).
 
 Publication : le contenu s'ecrit dans un fichier sans nom (`O_TMPFILE`) du
 repertoire d'execution du Lecteur, donc hors de la boite et invisible tant qu'il
@@ -26,7 +32,7 @@ import os
 import signal
 import stat
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn, TextIO
 
@@ -35,6 +41,7 @@ from sophia.document import (
     TAILLE_MAX_DOCUMENT,
     empreinte_descripteur,
     nom_document,
+    pdf_trop_grand,
 )
 from sophia.lecture import lire_octets_regulier
 from sophia.repertoires import (
@@ -175,7 +182,8 @@ def deposer(source: Path, execution: Path) -> str:
     `execution` est le repertoire d'execution du Lecteur, qui porte la boite.
     Leve `DepotRefuse`, `OSError`, `ValueError` ou `MemoryError`. `source` est lue
     bornee a `TAILLE_MAX_DOCUMENT` (un lien vers un fichier regulier passe : c'est la
-    personne qui la designe).
+    personne qui la designe) ; un PDF de plus de `TAILLE_MAX_PDF` octets est refuse
+    avant toute ouverture de `execution`.
     """
     try:
         contenu = lire_octets_regulier(source, TAILLE_MAX_DOCUMENT)
@@ -186,6 +194,8 @@ def deposer(source: Path, execution: Path) -> str:
     nom = nom_document(contenu)
     if nom is None:
         raise DepotRefuse("type non admis (PDF, PNG, JPEG ou texte UTF-8)")
+    if pdf_trop_grand(nom, len(contenu)):
+        raise DepotRefuse("PDF trop grand (plus de 4 Mio)")
     repertoire = ouvrir_repertoire(execution.resolve(strict=True))
     try:
         boite = ouvrir_repertoire(BOITE_ENTREE, dir_fd=repertoire)
@@ -288,67 +298,8 @@ def _annoncer(nom: str) -> None:
         reste = reste[ecrit:]
 
 
-def _executer(arguments: Sequence[str] | None) -> int:
-    analyseur = _Analyseur(
-        prog="sophia-deposer",
-        description="Depose un document dans la boite d'entree de Sophia.",
-    )
-    analyseur.add_argument(
-        "--repertoire-execution",
-        required=True,
-        action=_UneFois,
-        help="repertoire d'execution du Lecteur, qui porte la boite d'entree",
-    )
-    analyseur.add_argument("fichier", type=Path)
-    options = analyseur.parse_args(arguments)
-    # `Path('')` vaut `Path('.')` : une variable vide designerait le repertoire
-    # courant (passe adverse 2, PA2-3, b1_argv.py « vide= »).
-    if not options.repertoire_execution or not os.path.isabs(
-        options.repertoire_execution
-    ):
-        analyseur.error("repertoire d'execution vide ou relatif")
-    try:
-        nom = deposer(options.fichier, Path(options.repertoire_execution))
-    except DepotRefuse as erreur:
-        message = str(erreur)
-    except OSError as erreur:
-        # Le texte d'une OSError porte le chemin : seul le nom de l'erreur sort.
-        message = f"erreur systeme {errno.errorcode.get(erreur.errno, '?')}"
-    except ValueError, MemoryError, RecursionError, RuntimeError:
-        # RuntimeError : boucle de liens a la resolution, selon la version de Python.
-        message = "refus"
-    else:
-        # Le depot est fait ; seule l'annonce du nom peut echouer (stdout ferme,
-        # rompu, plein, non bloquant plein, SIGINT pendant une ecriture bloquee).
-        try:
-            _annoncer(nom)
-        except BaseException:  # noqa: BLE001 - nom non rendu : code 1, depot fait.
-            return _sortir(
-                "sophia-deposer : sortie standard indisponible, nom non rendu", 1
-            )
-        return 0
-    return _sortir(f"sophia-deposer : {message}", 1)
-
-
-def main(arguments: Sequence[str] | None = None) -> int:
-    """Depose et annonce ; rend 0 (nom ecrit sur le descripteur 1), 1 ou 2.
-
-    Un seul cadre : toute exception, `KeyboardInterrupt` et `SystemExit` compris, sort
-    par `_sortir`. Arguments invalides : 2 ; tout le reste : 1, que le depot soit fait
-    ou non (SIGINT pendant le depot ou l'annonce, passe adverse 3, PA3-2). Ne touche ni
-    aux descripteurs ni aux signaux : un banc l'appelle en processus sans perdre ses
-    flux (PA3-3). La sortie du processus est `point_d_entree`.
-    """
-    try:
-        return _executer(arguments)
-    except _ArgumentsInvalides:
-        return _sortir("sophia-deposer : arguments invalides", 2)
-    except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.
-        return _sortir("sophia-deposer : interrompu", 1)
-
-
-def point_d_entree() -> NoReturn:
-    """Script `sophia-deposer` : `main`, puis sortie par le code qu'il rend, seulement.
+def _terminer(main: Callable[[], int]) -> NoReturn:
+    """Sortie d'une commande de la personne : `main()`, puis son code, seulement.
 
     Une exception qui echappe a `main` (SIGINT arrive entre deux instructions de son
     cadre, ou apres son retour) donne 1. SIGINT est ensuite masque, puis stdout et
@@ -357,12 +308,12 @@ def point_d_entree() -> NoReturn:
     tube rompu, plein ou bloque (sinon 120, PA1-2, ou blocage, PA3-2), et aucun
     nouveau SIGINT ne se leve apres le masque. A quel instant CPython leve un SIGINT
     deja recu au moment du masque : non verifie ; s'il se leve dans le cadre, il est
-    pris. Le code rendu est donc 0, 1 ou 2.
+    pris. Le code rendu est donc celui de `main`, ou 1.
     """
     code = 1
     try:
         try:
-            code = main()
+            code = int(main())
         finally:
             signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
             _flux_perdu(sys.stdout)
@@ -370,7 +321,3 @@ def point_d_entree() -> NoReturn:
     except BaseException:  # noqa: BLE001, S110 - le code est deja 1 ou celui de main.
         pass
     sys.exit(code)
-
-
-if __name__ == "__main__":
-    point_d_entree()

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sophia.disjonction import LancementRefuse, verifier_disjoint
-from sophia.document import NOM_DOCUMENT, TAILLE_MAX_PDF
+from sophia.document import NOM_DOCUMENT, pdf_trop_grand
 from sophia.essais import Issue, arrete_le_vidage
 from sophia.magasin import PublicationRefusee, sortie_presente
 from sophia.quarantaine import (
@@ -61,7 +61,6 @@ from sophia.quarantaine import (
 from sophia.repertoires import BOITE_ENTREE, ouvrir_repertoire
 from sophia.sortie_lecteur import REFERENCE
 
-EXTENSION_PDF = "pdf"
 # Refus de la quarantaine qui disent le document change ou parti depuis son depot
 # (`QuarantaineRefusee`, quarantaine.py:104-109) ; les autres sont une panne.
 _ALTERATIONS_QUARANTAINE = frozenset(
@@ -293,8 +292,7 @@ def _lister(lecteur: Path, bilan: _Bilan) -> list[str] | None:
                 continue
             # Lien ou non regulier : `DOCUMENT_ALTERE` a `commencer_essai`
             # (`quarantaine._document_en_boite`).
-            pdf = nom.rpartition(".")[2] == EXTENSION_PDF
-            if pdf and stat.S_ISREG(etat.st_mode) and etat.st_size > TAILLE_MAX_PDF:
+            if stat.S_ISREG(etat.st_mode) and pdf_trop_grand(nom, etat.st_size):
                 bilan.ignores.append((nom, CodeVidage.PDF_TROP_GRAND))
                 continue
             file.append((etat.st_mtime_ns, nom))
