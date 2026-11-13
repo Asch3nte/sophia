@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@4f9336a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; SL4b2f COMMITE 5e86148 sur v0-2b2b-sl4b2f, non pousse, sans PR, non fusionne, non deploye ; claude-security sur SL4b2 en attente)
+> Mis a jour le 2026-11-13 (main@4f9336a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; SL4b2f COMMITE 5e86148 sur v0-2b2b-sl4b2f, commite, en cours de push/PR, non fusionne, non deploye ; claude-security sur SL4b2 FAIT, 0 finding)
 >
 > Etat present : V0-2b2b SL1 a SL4b2e fusionnes (PR #4 a PR #26 ; derniere : PR #26,
 > merge 2559f9a). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
@@ -35,7 +35,7 @@
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
-    fait sur SL4b1b (2026-11-12), reserve a SL4b2f (en attente, plage a240370..HEAD). Niveau predit du lot 2, budget 3 passes par sous-lot.
+    fait sur SL4b1b (2026-11-12), fait sur SL4b2 entier (2026-11-13, a240370..921d6ba, 0 finding, verified). Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
       (`run_in_background` admis a `false` seul). Entre SL1 et SL4b aucun document
@@ -186,7 +186,7 @@
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
       mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; f commite (5e86148), non pousse, non fusionne. claude-security reserve a SL4b2f, EN ATTENTE (pas lance), qui couvre l'ensemble de SL4b2 (saute
+      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; f commite (5e86148), en cours de push/PR, non fusionne. claude-security FAIT le 2026-11-13 sur l'ensemble de SL4b2 (a240370..921d6ba, 22 commits, 40 fichiers, effort high) : 0 finding, verified (saute
       pour SL4b2a : pas d'entree externe).
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
@@ -247,9 +247,9 @@
           (rl tenu tant que la reprise est arretee) ;
         - **gestes VM non faits** (a la personne) : constat managed (`/etc/claude-code`), geste
           root §3.10, reinstallation sous `/opt`.
-      - **SL4b2f Declenchement au depot** — COMMITE (5e86148, branche `v0-2b2b-sl4b2f`), NON POUSSE,
-        PAS DE PR, NON FUSIONNE, NON DEPLOYE ; **claude-security sur l'ensemble de SL4b2
-        (a240370..HEAD) EN ATTENTE, pas lance**. Rien n'est archive.
+      - **SL4b2f Declenchement au depot** — COMMITE (5e86148, branche `v0-2b2b-sl4b2f`), push/PR
+        EN COURS, NON FUSIONNE, NON DEPLOYE ; **claude-security sur l'ensemble de SL4b2
+        (a240370..921d6ba) FAIT le 2026-11-13 : 0 finding, verified**. Rien n'est archive.
         - **etat** : `src/sophia/declenchement.py` (commande `sophia-deposer`, pyproject :
           `sophia.declenchement:point_d_entree`), borne PDF 4 Mio au depot, `zones_de_risque` (3),
           blocage de SIGTSTP/SIGTTIN/SIGTTOU sous rl (F1-1). Niveau predit 2 (triage diff vide 0,
@@ -271,7 +271,7 @@
           = C2) ; `KeyboardInterrupt` asynchrone P2-1 (y compris Ctrl-Z dans cette fenetre) ;
           messages de `reprise._rendre` sans prefixe ; E3/E5 (C6) ; V8 prolongee (mesure du
           crochet apres deploiement) ; **D2 reste a decider apres deploiement** (mesure du journal VM).
-        - **reste pour clore** : pousser, PR, claude-security (SL4b2), fusion, puis deploiement.
+        - **reste pour clore** : pousser, PR, fusion, puis deploiement.
         - perimetre d'origine : `depot.py`, borne PDF 4 Mio, `zones_de_risque`, claude-security.
         - **regles venues de SL4b2e** : codes 3/4 reserves au meme sens pour `sophia-deposer` ;
           **aucune ecriture sur un flux herite tant que rl est tenu** (le flux du deposant est
@@ -345,7 +345,7 @@
           ou abandonner ;
         - acceptes : retour arriere apres une ligne `autre_document` -> l'ancien code voit
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
-        - claude-security : reserve a SL4b2f.
+        - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
     - **SL5 Lecture des sorties par Sophia** : decision D6 puis garde ; banc FIFO de
       `lire` (CR6, testeur seul). Mesures avant : M7 interactif, M4. Contrainte : `Read`
       => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
