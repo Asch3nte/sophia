@@ -357,6 +357,23 @@ def verifier_repertoire_prive(repertoire: Path, *, interdits: Iterable[Path]) ->
     return resolu
 
 
+def verifier_disjoint(
+    argument: str, repertoire: Path, *, interdits: Iterable[tuple[str, Path]]
+) -> Path:
+    """Rend `repertoire` resolu, ou leve `LancementRefuse`. N'ecrit rien.
+
+    Pour un repertoire qu'un autre module tient a l'ecart de ceux du lancement (la
+    quarantaine du vidage, B9) : il ne recoupe aucun des `interdits` (nom, chemin),
+    resolus ici, ni par le texte resolu (`_exiger_disjoint`), ni sous un autre nom
+    (`_exiger_disjoint_par_identite`, memes limites). Le message porte les chemins.
+    """
+    resolu = _resoudre(repertoire)
+    nommes = tuple((nom, _resoudre(interdit)) for nom, interdit in interdits)
+    _exiger_disjoint(resolu, (interdit for _, interdit in nommes))
+    _exiger_disjoint_par_identite(argument, resolu, nommes)
+    return resolu
+
+
 def preparer_repertoire_prive(repertoire: Path, *, argument: str) -> None:
     """Cree `repertoire` s'il manque, en 0700, puis l'exige prive. Sous le verrou.
 

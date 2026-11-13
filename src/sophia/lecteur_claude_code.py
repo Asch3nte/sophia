@@ -106,6 +106,7 @@ from sophia.magasin import (
     PublicationRefusee,
     publier_sortie,
     ranger_sortie,
+    retirer,
     sortie_presente,
 )
 from sophia.politique import ClasseAction, Motif, Verdict
@@ -128,6 +129,7 @@ from sophia.sortie_claude_code import (
     schema_json_lecteur,
 )
 from sophia.sortie_lecteur import CodeRejet, SortieRejetee
+from sophia.vidage import LectureEchouee
 
 # Le seul fichier de reglages geres que le lanceur compare au rendu.
 CHEMIN_MANAGED = Path("/etc/claude-code/managed-settings.json")
@@ -236,21 +238,26 @@ class LectureRefusee(Exception):
     """Le Lecteur n'a pas ete lance, ou son lancement a ete arrete, ou ce qu'il a
     rendu n'est pas accepte (preuve de crochet, `accepter_sortie`).
 
-    Ne porte que `code` et `detail` : `str()` rend `code`, `args` ne contient rien
-    d'autre que lui. `detail`, pose par `accepter_sortie` seul, est le code ferme de
-    la couche qui refuse (`CodeEnveloppe`, `CodeRejet`, `CodePublication`), jamais
-    le chemin d'un `SortieRejetee` ni un texte. La cause, s'il y en a une, est
-    chainee par `from`, jamais recopiee ; aucune ne vient de stdout ni de stderr du
-    moteur."""
+    Ne porte que `code`, `detail` et `non_retires` : `str()` rend `code`, `args` ne
+    contient rien d'autre que lui. `detail`, pose par `accepter_sortie` seul, est le
+    code ferme de la couche qui refuse (`CodeEnveloppe`, `CodeRejet`,
+    `CodePublication`), jamais le chemin d'un `SortieRejetee` ni un texte.
+    `non_retires`, pose par `accepter_sortie` seul : les references du magasin que
+    cet essai a rangees et qui y restent (`MAGASIN`, et les refus de la
+    publication). La cause, s'il y en a une, est chainee par `from`, jamais
+    recopiee ; aucune ne vient de stdout ni de stderr du moteur."""
 
     def __init__(
         self,
         code: CodeLecture,
         detail: CodeEnveloppe | CodeRejet | CodePublication | None = None,
+        *,
+        non_retires: tuple[str, ...] = (),
     ) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
+        self.non_retires = non_retires
 
     def __str__(self) -> str:
         return str(self.code)
@@ -1102,13 +1109,16 @@ def accepter_sortie(
     chemins ne sont pas revalides ici (`lancer_lecteur` l'a fait).
 
     Orphelins : `sortie_presente` faux n'assure pas que la publication reussira
-    (sorties 0500, disque plein, `EOPNOTSUPP`). Les textes sont alors deja ranges,
-    sous des references que nulle sortie publiee ne designe, et rien ne les retire :
-    chaque nouvel essai du meme document en range d'autres. Ecart documente, non
-    traite (le magasin n'a pas de retrait) : `PUBLICATION` et `SORTIES` apres le
-    rangement laissent des orphelins, comme un `MAGASIN` dont `non_retires` n'est
-    pas vide. `SORTIE_PRESENTE` a la publication (course) et `KeyboardInterrupt` ou
-    `MemoryError` apres le rangement en laissent aussi.
+    (sorties 0500, disque plein, `EOPNOTSUPP`, course). Les textes sont alors deja
+    ranges. Sur un refus `SORTIES` ou `SORTIE_PRESENTE` (course), celles que cet
+    appel a rangees, et elles seules, sont retirees (`magasin.retirer`, retour
+    arriere de l'essai, decision V5 SL4b2d). Un refus `ECRITURE` (0500, disque plein,
+    `EOPNOTSUPP`/sans `O_TMPFILE` donnent tous `ECRITURE`) peut suivre un lien
+    reussi : aucun retrait, toutes en `non_retires`, peut-etre designees par une
+    sortie visible (`_retrait_sur_refus`) ; celles qui restent sont portees par
+    `LectureRefusee.non_retires`, comme celles que `ranger` n'a pas pu retirer sur
+    `MAGASIN`. Restent sans retrait ni signalement : une exception hors refus
+    (`KeyboardInterrupt`, `MemoryError`) apres le rangement, et un arret brutal.
 
     Causes chainees : `PREUVE_JOURNAL` (`_relire_journal` : l'exception du
     journal, qui retient sa fenetre) ; `CHEMINS`, `DOCUMENT_ABSENT` et
@@ -1164,6 +1174,34 @@ def accepter_sortie(
         raise
 
 
+def _retrait_sur_refus(
+    chemins: _Chemins,
+    nom: str,
+    publication: CodePublication,
+    references: Iterable[str],
+) -> tuple[str, ...]:
+    """Le retour arriere des textes ranges par cet appel, apres un refus de publier.
+
+    Retrait (`magasin.retirer`) seulement quand le code prouve qu'aucun lien n'a eu
+    lieu : `SORTIES` (leve par `_ouvrir_sorties`, avant tout lien) et `PRESENTE`
+    (EEXIST de `os.link` : pas de lien). `ECRITURE` est le seul code qui peut suivre
+    un `os.link` reussi (`magasin._lier_sortie` : fermeture ou `fsync(sorties)` en
+    echec, puis `unlink` au mieux, lu magasin.py:430-441) : on ne sait alors pas si
+    la sortie visible designe ces textes, ni si elle est la notre ; aucun retrait,
+    aucune relecture de `sortie_presente` (decision de la personne, passe adverse
+    2/3 SL4b2d : une sortie presente peut etre celle d'un autre), toutes les
+    references rendues comme non retirees, a verifier contre
+    `sorties/<empreinte>.json` avant tout retrait manuel. Residuel accepte :
+    `PRESENTE` apres un lien reel, sur un systeme de fichiers non POSIX (hors
+    deploiement, `sorties` local)."""
+    references = tuple(references)
+    if not references:
+        return ()
+    if publication is CodePublication.ECRITURE:
+        return references
+    return retirer(chemins.magasin, references)
+
+
 def _accepter(
     preparation: PreparationLecteur,
     nom: str,
@@ -1215,6 +1253,8 @@ def _accepter(
     octets = _relire_document(chemins.lecteur, nom)
     refus: CodeLecture | None = None
     rejet: CodeRejet | None = None
+    restes: tuple[str, ...] = ()
+    references: list[str] = []
     try:
         sortie = ranger_sortie(
             brut,
@@ -1222,20 +1262,27 @@ def _accepter(
             document=octets,
             emetteurs=frozenset(),
             comptes=comptes,
+            references=references,
         )
     except SortieRejetee as erreur:
         # Avant tout `except ValueError` : `SortieRejetee` en est une.
         refus, rejet = CodeLecture.SORTIE, erreur.code
-    except MagasinRefuse, OSError:
+    except (MagasinRefuse, OSError) as erreur:
         refus = CodeLecture.MAGASIN
+        # Pose par `ranger` sur l'exception qui le traverse (magasin.py:139-147),
+        # absent si l'echec precede toute creation.
+        restes = tuple(getattr(erreur, "non_retires", ()))
     if refus is not None:
-        raise LectureRefusee(refus, rejet)
+        raise LectureRefusee(refus, rejet, non_retires=restes)
     try:
         publie = publier_sortie(chemins.sorties, nom, sortie)
     except PublicationRefusee as erreur:
         publication = erreur.code
     if publication is not None:
-        raise LectureRefusee(_CODES_PUBLICATION[publication], publication)
+        restes = _retrait_sur_refus(chemins, nom, publication, references)
+        raise LectureRefusee(
+            _CODES_PUBLICATION[publication], publication, non_retires=restes
+        )
     return publie
 
 
@@ -1408,6 +1455,83 @@ def classer_refus(refus: LectureRefusee) -> Issue:
             raise TypeError("SORTIE sans CodeRejet")
         return _ISSUES_SORTIE[detail]
     return _ISSUES[code]
+
+
+def lecture_pour_vidage(
+    preparation: PreparationLecteur,
+    *,
+    comptes: Mapping[str, str] = AUCUN_COMPTE,
+    lire_attributs_journal: LireAttributs = lire_attributs_fd,
+    **lancement: object,
+) -> Callable[[str], str]:
+    """La lecture que `vidage.vider` recoit : pour un nom, `lancer_lecteur` puis
+    `accepter_sortie` sur `preparation`, et le nom publie.
+
+    Une `LectureRefusee` devient `vidage.LectureEchouee` : son issue
+    (`classer_refus`), son code en `verification`, son `detail` et ses
+    `non_retires`. Elle est levee hors de l'`except`, `resultat` (stdout du
+    moteur) et la `LectureRefusee` deliés avant de lever : ni cause ni contexte, la
+    trace n'en retient rien (A2 ; mesure : test_sl4b2d_a2_*). Y reste le cadre de
+    `lire` avec ses variables de fermeture (`comptes`, `preparation`, `lancement`),
+    residuel accepte (SL4b2f). Ce que leve `classer_refus` (`KeyError`,
+    `TypeError`) et toute autre exception remontent telles quelles ; alors les
+    `non_retires` de la `LectureRefusee` sont perdus sans signal (accepte ; atteignable par une
+    interruption pendant `classer_refus`, cf. EXPLOITATION §2.6). `lancement` va
+    a `lancer_lecteur` (ses options nommees), `lire_attributs_journal` aux deux.
+    Aucun appelant automatique."""
+
+    def lire(nom: str) -> str:
+        refus: LectureRefusee | None = None
+        resultat = None
+        try:
+            resultat = lancer_lecteur(
+                preparation,
+                nom,
+                lire_attributs_journal=lire_attributs_journal,
+                **lancement,  # type: ignore[arg-type]
+            )
+            return accepter_sortie(
+                preparation,
+                nom,
+                resultat,
+                comptes=comptes,
+                lire_attributs_journal=lire_attributs_journal,
+            )
+        except LectureRefusee as erreur:
+            refus = erreur
+        except BaseException:
+            # Une exception hors refus : le cadre ne retient plus le stdout du
+            # moteur (A2, meme discipline qu'`accepter_sortie`).
+            del resultat
+            raise
+        # Hors de l'`except` : ni cause ni contexte. `resultat` est delie des la
+        # sortie du `try`, avant `classer_refus` (passe adverse 2/3 SL4b2d, B3) ;
+        # `refus` l'est des que ses valeurs sont copiees.
+        del resultat
+        try:
+            issue = classer_refus(refus)
+            detail = (refus.code, refus.detail, refus.non_retires)
+        finally:
+            del refus
+        raise LectureEchouee(issue, detail[0], detail[1], non_retires=detail[2])
+
+    return lire
+
+
+def lieux_du_vidage(preparation: PreparationLecteur) -> dict[str, Path]:
+    """Les chemins de `preparation`, resolus et verifies par `preparer_lecteur`,
+    sous les noms des arguments de `vidage.vider` (sauf `quarantaine`)."""
+    chemins = preparation.chemins
+    return {
+        "lecteur": chemins.lecteur,
+        "execution": chemins.execution,
+        "magasin": chemins.magasin,
+        "sorties": chemins.sorties,
+        "journal": chemins.journal,
+        "config": chemins.config,
+        "depot": preparation.depot,
+        "home": preparation.home,
+    }
 
 
 # Descripteurs de base du graphe d'une exception : une sous-classe peut redefinir

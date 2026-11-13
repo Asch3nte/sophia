@@ -5096,3 +5096,563 @@ def test_sl4b2b_rc_1_t1_avec_un_read_permis_sans_sortie_est_l_enveloppe(monde):
         CodeEnveloppe.TOURS_EPUISES,
     )
     assert lc.classer_refus(refus) == "document"
+
+
+# --- SL4b2d : P6/V5, retour arriere du rangement ; lecture et lieux du vidage -------
+# Contrat : registre sophia-sl4b2.md, « # SL4b2d Vidage » (V1, V5) : un refus de la
+# publication apres le rangement retire les references de CET essai et rien
+# d'autre ; ce qui ne se retire pas remonte en `non_retires` jusqu'au Rapport.
+
+
+def _texte_etranger(monde) -> str:
+    """Une reference d'un autre essai, deja au magasin : jamais touchee."""
+    reference = mg.nouvelle_reference()
+    fd = os.open(monde.magasin / reference, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    os.write(fd, b"texte d'un autre essai")
+    os.close(fd)
+    return reference
+
+
+def _course_apres_rangement(monde, monkeypatch, nom, course, panne=None):
+    """`ranger_sortie` reel, puis la course qui fait refuser la publication, puis la
+    panne de retrait ; rend la liste des references rangees par cet appel (lue au
+    magasin, pas dans le code)."""
+    reel = lc.ranger_sortie
+    rangees: list[str] = []
+
+    def ranger_puis_course(*a, **kw):
+        avant = set(os.listdir(monde.magasin))
+        sortie = reel(*a, **kw)
+        rangees.extend(sorted(set(os.listdir(monde.magasin)) - avant))
+        assert rangees
+        if course == "presente":
+            (monde.sorties / _publie_attendu(nom)).write_bytes(b'{"autre":1}')
+        else:
+            monde.chmod_temporaire(monde.sorties, 0o750)
+        if panne == "0500":
+            monde.chmod_temporaire(monde.magasin, 0o500)
+        elif panne == "unlink":
+            vrai = os.unlink
+            visee = rangees[0]
+
+            def unlink(chemin, *x, **k):
+                if chemin == visee:
+                    raise OSError(errno.EIO, "retrait simule")
+                return vrai(chemin, *x, **k)
+
+            monkeypatch.setattr(os, "unlink", unlink)
+        elif panne == "fsync":
+            vrai_fsync = os.fsync
+            magasin = os.lstat(monde.magasin)
+
+            def fsync(descripteur):
+                if os.path.samestat(os.fstat(descripteur), magasin):
+                    raise OSError(errno.EIO, "fsync simule")
+                return vrai_fsync(descripteur)
+
+            monkeypatch.setattr(os, "fsync", fsync)
+        return sortie
+
+    monkeypatch.setattr(lc, "ranger_sortie", ranger_puis_course)
+    return rangees
+
+
+@pytest.mark.parametrize(
+    ("course", "code", "detail"),
+    [
+        ("presente", Code.SORTIE_PRESENTE, CodePublication.PRESENTE),
+        ("sorties-ouvertes", Code.SORTIES, CodePublication.SORTIES),
+    ],
+)
+def test_sl4b2d_refus_de_publication_retire_les_textes_de_cet_essai_seulement(
+    monde, monkeypatch, course, code, detail
+):
+    nom, prep, repere = _b2(monde)
+    etranger = _texte_etranger(monde)
+    rangees = _course_apres_rangement(monde, monkeypatch, nom, course)
+    refus = _refus_b2(prep, nom, _resultat_b2(repere), code, detail)
+    assert refus.non_retires == ()
+    assert os.listdir(monde.magasin) == [etranger]
+    assert rangees
+
+
+@pytest.mark.parametrize(
+    ("panne", "restent"),
+    [("0500", "toutes"), ("unlink", "premiere"), ("fsync", "toutes")],
+)
+def test_sl4b2d_retrait_en_echec_designe_les_non_retires(
+    monde, monkeypatch, panne, restent
+):
+    nom, prep, repere = _b2(monde)
+    etranger = _texte_etranger(monde)
+    rangees = _course_apres_rangement(monde, monkeypatch, nom, "presente", panne)
+    refus = _refus_b2(
+        prep, nom, _resultat_b2(repere), Code.SORTIE_PRESENTE, CodePublication.PRESENTE
+    )
+    attendues = set(rangees) if restent == "toutes" else {rangees[0]}
+    assert set(refus.non_retires) == attendues
+    assert len(refus.non_retires) == len(attendues)
+    presents = set(os.listdir(monde.magasin))
+    assert etranger in presents
+    if panne != "fsync":
+        assert presents == {etranger, *attendues}
+    assert refus.args == (Code.SORTIE_PRESENTE,)
+
+
+def _quarantaine_du_vidage(monde) -> Path:
+    quarantaine = monde.racine / "quarantaine"
+    quarantaine.mkdir(mode=0o700)
+    (quarantaine / "essais").mkdir(mode=0o700)
+    return quarantaine
+
+
+def test_sl4b2d_lieux_du_vidage_nomment_les_arguments_de_vider(monde):
+    from sophia import vidage
+
+    monde.magasin.mkdir(mode=0o700)
+    monde.sorties.mkdir(mode=0o700)
+    prep = monde.preparer()
+    lieux = lc.lieux_du_vidage(prep)
+    parametres = inspect.signature(vidage.vider).parameters
+    nommes = {
+        n for n, p in parametres.items() if p.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+    assert set(lieux) == nommes - {"quarantaine", "lire", "maintenant"}
+    attendus = {
+        "lecteur": monde.lecteur,
+        "execution": monde.execution,
+        "magasin": monde.magasin,
+        "sorties": monde.sorties,
+        "journal": monde.journal,
+        "config": monde.config,
+        "depot": monde.depot,
+        "home": monde.home,
+    }
+    assert {k: Path(v).resolve() for k, v in lieux.items()} == {
+        k: v.resolve() for k, v in attendus.items()
+    }
+    lus = []
+    rapport = vidage.vider(
+        prep.verrou,
+        quarantaine=_quarantaine_du_vidage(monde),
+        lire=lus.append,
+        **lieux,
+    )
+    assert rapport == vidage.Rapport()
+    assert lus == []
+
+
+def test_sl4b2d_non_retires_remontent_jusqu_au_rapport_du_vidage(monde, monkeypatch):
+    """De bout en bout : lieux et lecture fabriques par l'adaptateur, le -p remplace
+    par son resultat ; le refus de publication et le retrait en echec arrivent au
+    Rapport, nominatifs."""
+    from sophia import vidage
+    from sophia.essais import Issue
+
+    nom, prep, repere = _b2(monde)
+    rangees = _course_apres_rangement(monde, monkeypatch, nom, "presente", "0500")
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: _resultat_b2(repere))
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    rapport = vidage.vider(
+        prep.verrou,
+        quarantaine=_quarantaine_du_vidage(monde),
+        lire=lire,
+        **lc.lieux_du_vidage(prep),
+    )
+    assert rapport.deja_faits == (nom,)
+    assert rapport.arret is None
+    assert sorted(rapport.non_retires) == sorted((nom, r) for r in rangees)
+    assert Issue.DEJA_FAIT is lc.classer_refus(
+        lc.LectureRefusee(Code.SORTIE_PRESENTE, CodePublication.PRESENTE)
+    )
+
+
+def _echouee(lire, nom):
+    from sophia.vidage import LectureEchouee
+
+    with pytest.raises(LectureEchouee) as info:
+        lire(nom)
+    echec = info.value
+    assert echec.__cause__ is None
+    assert echec.__context__ is None
+    return echec
+
+
+def test_sl4b2d_lecture_pour_vidage_succes_rend_le_nom_publie(monde, monkeypatch):
+    nom, prep, repere = _b2(monde)
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: _resultat_b2(repere))
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    publie = lire(nom)
+    assert publie == _publie_attendu(nom)
+    assert os.listdir(monde.sorties) == [publie]
+
+
+@pytest.mark.parametrize("cas", ["enveloppe", "moteur_code"])
+def test_sl4b2d_lecture_pour_vidage_mappe_le_refus_d_acceptation(
+    monde, monkeypatch, cas
+):
+    nom, prep, repere = _b2(monde)
+    if cas == "enveloppe":
+        resultat = _resultat_b2(repere, stdout=b"pas une enveloppe")
+    else:
+        resultat = _resultat_b2(repere, code=1)
+    with pytest.raises(lc.LectureRefusee) as attendu:
+        _accepter_b2(prep, nom, resultat)
+    attendu = attendu.value
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: resultat)
+    echec = _echouee(
+        lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul), nom
+    )
+    assert echec.issue is lc.classer_refus(attendu)
+    assert echec.verification is attendu.code
+    assert echec.detail is attendu.detail
+    assert echec.non_retires == ()
+    assert echec.args == (echec.issue,)
+
+
+def test_sl4b2d_lecture_pour_vidage_mappe_le_refus_du_lancement(monde, monkeypatch):
+    nom, prep, _ = _b2(monde)
+    reference = mg.nouvelle_reference()
+    refus = lc.LectureRefusee(
+        Code.PUBLICATION, CodePublication.ECRITURE, non_retires=(reference,)
+    )
+
+    def lancer(p, n, **kw):
+        raise refus
+
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    echec = _echouee(lc.lecture_pour_vidage(prep), nom)
+    assert echec.issue is lc.classer_refus(refus)
+    assert echec.verification is Code.PUBLICATION
+    assert echec.detail is CodePublication.ECRITURE
+    assert echec.non_retires == (reference,)
+
+
+def test_sl4b2d_lecture_pour_vidage_laisse_passer_les_autres_exceptions(
+    monde, monkeypatch
+):
+    nom, prep, _ = _b2(monde)
+    origine = RuntimeError("panne du banc")
+
+    def lancer(p, n, **kw):
+        raise origine
+
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    with pytest.raises(RuntimeError) as info:
+        lc.lecture_pour_vidage(prep)(nom)
+    assert info.value is origine
+
+
+def test_sl4b2d_lecture_pour_vidage_un_refus_inclassable_remonte(monde, monkeypatch):
+    """ENVELOPPE sans `CodeEnveloppe` : `classer_refus` leve, rien n'est invente."""
+    from sophia.vidage import LectureEchouee
+
+    nom, prep, _ = _b2(monde)
+
+    def lancer(p, n, **kw):
+        raise lc.LectureRefusee(Code.ENVELOPPE)
+
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    with pytest.raises((TypeError, KeyError)) as info:
+        lc.lecture_pour_vidage(prep)(nom)
+    assert not isinstance(info.value, LectureEchouee)
+
+
+def test_sl4b2d_lecture_pour_vidage_transmet_ses_options(monde, monkeypatch):
+    nom, prep, repere = _b2(monde)
+    vus = {}
+
+    def lancer(p, n, **kw):
+        vus["lancer"] = (p, n, kw)
+        return _resultat_b2(repere)
+
+    reel = lc.accepter_sortie
+
+    def accepter(p, n, r, **kw):
+        vus["accepter"] = kw
+        return reel(p, n, r, **kw)
+
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    monkeypatch.setattr(lc, "accepter_sortie", accepter)
+    comptes = {IBAN_B2: "compte_proprio"}
+    lire = lc.lecture_pour_vidage(
+        prep, comptes=comptes, lire_attributs_journal=_ajout_seul, delai_s=7.5
+    )
+    lire(nom)
+    p, n, kw = vus["lancer"]
+    assert p is prep and n == nom
+    assert kw["lire_attributs_journal"] is _ajout_seul and kw["delai_s"] == 7.5
+    assert vus["accepter"]["lire_attributs_journal"] is _ajout_seul
+    assert vus["accepter"]["comptes"] == comptes
+
+
+# --- SL4b2d, passe adverse 1/3 : A1 (retrait apres un lien reussi), A2 (cadres) ------
+# Contrat : registre sophia-sl4b2.md, « Contrat correctifs passe adverse 1/3 SL4b2d ».
+
+
+def _refs_de(objet):
+    if isinstance(objet, dict):
+        for cle, valeur in objet.items():
+            if cle.startswith("ref_") and isinstance(valeur, str):
+                yield valeur
+            else:
+                yield from _refs_de(valeur)
+    elif isinstance(objet, list):
+        for valeur in objet:
+            yield from _refs_de(valeur)
+
+
+def _espion_presente(monkeypatch):
+    appels = []
+    vrai = lc.sortie_presente
+
+    def espion(*a, **k):
+        appels.append(a)
+        return vrai(*a, **k)
+
+    monkeypatch.setattr(lc, "sortie_presente", espion)
+    return appels
+
+
+def _panne_ecriture(monde, monkeypatch, nom, *, avant_lien, autre=False):
+    """Refus ECRITURE. `avant_lien` : le fsync du temporaire (nlink 0) echoue, aucun
+    lien de notre part (avec `autre`, la sortie d'un AUTRE est publiee juste avant) ;
+    sinon le lien reussit puis le fsync du repertoire des sorties echoue. Le retrait
+    des textes n'est pas en panne : un retrait tente se verrait."""
+    publie = _publie_attendu(nom)
+    sorties = os.lstat(monde.sorties)
+    vrai_fsync = os.fsync
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        if avant_lien:
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
+                if autre:
+                    fd2 = os.open(
+                        monde.sorties / publie,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                        0o400,
+                    )
+                    os.write(fd2, b'{"autre_essai": true, "ref_x": "pas-la-notre"}')
+                    os.close(fd2)
+                raise OSError(errno.ENOSPC, "fsync temporaire simule")
+        elif os.path.samestat(st, sorties):
+            raise OSError(errno.EIO, "fsync sorties simule")
+        return vrai_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    return publie
+
+
+@pytest.mark.parametrize(
+    ("avant_lien", "autre"),
+    [(False, False), (True, False), (True, True)],
+    ids=["apres-lien", "avant-lien", "avant-lien-sortie-d-un-autre"],
+)
+def test_sl4b2d_a1a_refus_ecriture_ne_retire_rien_et_liste_toutes_les_references(
+    monde, monkeypatch, avant_lien, autre
+):
+    """ECRITURE est le seul code qui peut suivre un lien : aucun retrait, aucune
+    relecture de `sortie_presente`, toutes les references de l'essai en `non_retires`."""
+    nom, prep, repere = _b2(monde)
+    avant = set(os.listdir(monde.magasin))
+    appels = _espion_presente(monkeypatch)
+    _panne_ecriture(monde, monkeypatch, nom, avant_lien=avant_lien, autre=autre)
+    refus = _refus_b2(
+        prep, nom, _resultat_b2(repere), Code.PUBLICATION, CodePublication.ECRITURE
+    )
+    monkeypatch.undo()
+    nos_textes = set(os.listdir(monde.magasin)) - avant
+    assert nos_textes
+    assert set(refus.non_retires) == nos_textes
+    assert len(refus.non_retires) == len(nos_textes)
+    assert len(appels) == 1  # le pre-controle seul, jamais apres le refus
+    # Apres-lien : le fsync seul est en panne, donc le rollback du lien reussit et la
+    # sortie n'existe plus ; le contrat n'exige pas qu'elle reste, on n'y lit rien.
+
+
+@pytest.mark.parametrize(
+    "lien_reste", [False, True], ids=["rollback-reussi", "lien-reste"]
+)
+def test_sl4b2d_a1a_vidage_suivant_voit_la_sortie_et_ses_textes_existent(
+    monde, monkeypatch, lien_reste
+):
+    """Rollback reussi : sortie absente, le document est relu au vidage suivant (les
+    textes du premier essai restent, non retires). Lien reste (retrait du lien aussi
+    en panne) : sortie visible, ses textes existent, le suivant ne relit rien."""
+    from sophia import vidage
+
+    nom, prep, repere = _b2(monde)
+    publie = _publie_attendu(nom)
+    lancements = []
+
+    def lancer(p, n, **kw):
+        lancements.append(n)
+        return _resultat_b2(repere)
+
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    quarantaine = _quarantaine_du_vidage(monde)
+    lieux = lc.lieux_du_vidage(prep)
+    avant = set(os.listdir(monde.magasin))
+    _panne_ecriture(monde, monkeypatch, nom, avant_lien=False)
+    if lien_reste:
+        vrai_unlink = os.unlink
+
+        def unlink(chemin, *a, **k):
+            if chemin == publie:
+                raise OSError(errno.EROFS, "retrait de la sortie simule")
+            return vrai_unlink(chemin, *a, **k)
+
+        monkeypatch.setattr(os, "unlink", unlink)
+    premier = vidage.vider(prep.verrou, quarantaine=quarantaine, lire=lire, **lieux)
+    monkeypatch.undo()
+    monkeypatch.setattr(lc, "lancer_lecteur", lancer)
+    magasin = set(os.listdir(monde.magasin))
+    nos_textes = magasin - avant
+    assert nos_textes
+    assert {r[-1] for r in premier.non_retires} == nos_textes
+    assert len(lancements) == 1
+    existe = (monde.sorties / publie).exists()
+    assert existe is lien_reste
+    second = vidage.vider(prep.verrou, quarantaine=quarantaine, lire=lire, **lieux)
+    assert second.non_retires == () or not lien_reste
+    if lien_reste:
+        refs = set(_refs_de(json.loads((monde.sorties / publie).read_text())))
+        assert refs and refs <= magasin
+        assert second.deja_faits_avant == 1
+        assert len(lancements) == 1
+    else:
+        assert second.deja_faits_avant == 0
+        assert len(lancements) == 2
+    assert nos_textes <= set(os.listdir(monde.magasin))
+
+
+def test_sl4b2d_a1c_sortie_absente_retrait_borne_toujours_effectif(monde, monkeypatch):
+    """Aucun lien : la sortie est absente, les textes de cet essai se retirent, pas
+    ceux d'un autre."""
+    nom, prep, repere = _b2(monde)
+    etranger = _texte_etranger(monde)
+    _course_apres_rangement(monde, monkeypatch, nom, "sorties-ouvertes")
+    refus = _refus_b2(
+        prep, nom, _resultat_b2(repere), Code.SORTIES, CodePublication.SORTIES
+    )
+    assert refus.non_retires == ()
+    assert os.listdir(monde.magasin) == [etranger]
+    assert not (monde.sorties / _publie_attendu(nom)).exists()
+
+
+TEMOIN_A2 = "TEXTE-DU-DOCUMENT-TEMOIN-0xC0FFEE"
+
+
+def _leve_de(lire, nom, classe):
+    try:
+        lire(nom)
+    except classe as erreur:
+        return erreur
+    raise AssertionError("aucune exception")
+
+
+def _verifier_cadres(erreur):
+    """Aucun cadre de la chaine (hors le premier, celui de l'appelant) ne porte le
+    stdout du document ni une LectureRefusee ; cause et contexte vides."""
+    assert erreur.__cause__ is None
+    assert erreur.__context__ is None
+    tb = erreur.__traceback__.tb_next
+    vus = 0
+    while tb is not None:
+        for cle, valeur in tb.tb_frame.f_locals.items():
+            assert not isinstance(valeur, lc.LectureRefusee), (
+                tb.tb_frame.f_code.co_name,
+                cle,
+            )
+            assert TEMOIN_A2 not in repr(valeur), (tb.tb_frame.f_code.co_name, cle)
+        vus += 1
+        tb = tb.tb_next
+    assert vus >= 1
+
+
+def test_sl4b2d_a2_trace_de_lecture_echouee_ne_retient_ni_stdout_ni_refus(
+    monde, monkeypatch
+):
+    from sophia.vidage import LectureEchouee
+
+    nom, prep, repere = _b2(monde)
+    sortie = _sortie_b2()
+    sortie["inconnu"] = TEMOIN_A2
+    resultat = _resultat_b2(repere, stdout=_enveloppe_b2(sortie))
+    assert TEMOIN_A2.encode() in resultat.stdout
+    boite = [resultat]
+    del resultat, sortie
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: boite.pop())
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    _verifier_cadres(_leve_de(lire, nom, LectureEchouee))
+
+
+def test_sl4b2d_a2_exception_hors_refus_apres_le_moteur_ne_retient_pas_stdout(
+    monde, monkeypatch
+):
+    nom, prep, repere = _b2(monde)
+    sortie = _sortie_b2()
+    sortie["inconnu"] = TEMOIN_A2
+    boite = [_resultat_b2(repere, stdout=_enveloppe_b2(sortie))]
+    del sortie
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: boite.pop())
+
+    def accepter_qui_echoue(*args, **kw):
+        del args, kw  # le faux ne retient pas lui-meme le resultat
+        raise RuntimeError("panne hors refus")
+
+    monkeypatch.setattr(lc, "accepter_sortie", accepter_qui_echoue)
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    erreur = _leve_de(lire, nom, RuntimeError)
+    tb = erreur.__traceback__.tb_next
+    assert tb is not None
+    while tb is not None:
+        for cle, valeur in tb.tb_frame.f_locals.items():
+            assert not isinstance(valeur, lc.ResultatMoteur), (
+                tb.tb_frame.f_code.co_name,
+                cle,
+            )
+            assert TEMOIN_A2 not in repr(valeur), (tb.tb_frame.f_code.co_name, cle)
+        tb = tb.tb_next
+
+
+@pytest.mark.parametrize("classe", [KeyboardInterrupt, SystemExit])
+def test_sl4b2d_b3_classer_refus_interrompu_ne_retient_ni_resultat_ni_stdout(
+    monde, monkeypatch, classe
+):
+    """Une BaseException levee pendant `classer_refus` : le `ResultatMoteur` et le
+    stdout du document sont deja deliés dans tous les cadres de la trace (et de son
+    contexte). `refus` peut subsister : on n'en dit rien."""
+    nom, prep, repere = _b2(monde)
+    sortie = _sortie_b2()
+    sortie["inconnu"] = TEMOIN_A2
+    boite = [_resultat_b2(repere, stdout=_enveloppe_b2(sortie))]
+    del sortie
+    monkeypatch.setattr(lc, "lancer_lecteur", lambda p, n, **kw: boite.pop())
+
+    def classer(refus):
+        del refus
+        raise classe
+
+    monkeypatch.setattr(lc, "classer_refus", classer)
+    lire = lc.lecture_pour_vidage(prep, lire_attributs_journal=_ajout_seul)
+    erreur = _leve_de(lire, nom, classe)
+    chaine, vues = [], 0
+    courante = erreur
+    while courante is not None and courante not in chaine:
+        chaine.append(courante)
+        courante = courante.__context__ or courante.__cause__
+    for exc in chaine:
+        tb = exc.__traceback__
+        while tb is not None:
+            for cle, valeur in tb.tb_frame.f_locals.items():
+                assert not isinstance(valeur, lc.ResultatMoteur), (
+                    tb.tb_frame.f_code.co_name,
+                    cle,
+                )
+                assert TEMOIN_A2 not in repr(valeur), (tb.tb_frame.f_code.co_name, cle)
+            vues += 1
+            tb = tb.tb_next
+    assert vues >= 1

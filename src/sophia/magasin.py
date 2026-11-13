@@ -22,7 +22,7 @@ import json
 import os
 import secrets
 import stat
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
@@ -210,6 +210,7 @@ def ranger_sortie(
     document: bytes,
     emetteurs: Collection[str] = frozenset(),
     comptes: Mapping[str, str] = AUCUN_COMPTE,
+    references: list[str] | None = None,
 ) -> dict[str, object]:
     """Valide la sortie brute du Lecteur, range ses textes, rend ce que Sophia lira.
 
@@ -219,7 +220,9 @@ def ranger_sortie(
     n'est rendue qu'apres `ranger` : une sortie rendue ne designe que des textes
     ranges. `document` est exige (octets, sinon `SortieRejetee` `ENTREE`) : absent,
     la confrontation au `.txt` serait sautee en silence. Leve `SortieRejetee` (rien
-    n'est ecrit), `MagasinRefuse` ou `OSError`.
+    n'est ecrit), `MagasinRefuse` ou `OSError`. `references`, si fourni, recoit
+    apres `ranger` les references que cet appel a rangees : celles que `retirer`
+    reprend si la sortie n'est pas publiee.
     """
     if type(document) is not bytes:
         raise SortieRejetee(CodeRejet.ENTREE, "$")
@@ -229,7 +232,56 @@ def ranger_sortie(
     )
     verifier_sortie_sophia(sortie, emetteurs=emetteurs, comptes=comptes)
     ranger(magasin, textes)
+    if references is not None:
+        references.extend(textes)
     return sortie
+
+
+def retirer(repertoire: Path, references: Iterable[str]) -> tuple[str, ...]:
+    """Retire du magasin les `references` qu'un meme essai vient d'y ranger, quand
+    sa sortie n'est pas publiee ; rend celles qui restent (vide si aucune).
+
+    Retour arriere de cet essai, pas une suppression au sens du principe 5 de
+    `docs/cadrage.md` (decision V5 de la personne, SL4b2d) : rien d'autre que les
+    `references` n'est touche. Leur grammaire est verifiee avant tout acces au
+    systeme de fichiers (`MagasinRefuse`, rien n'est retire). Le repertoire est
+    ouvert et exige comme par `ranger` ; chaque nom est retire par `unlink` relatif
+    a ce descripteur, qui ne suit pas de lien au dernier composant (unlink(2)), puis
+    le repertoire est synchronise. Une reference deja absente est retiree. Restent :
+    toutes si le repertoire ne s'ouvre pas ou n'est pas prive ; celles dont `unlink`
+    echoue ; et celles retirees si la synchronisation echoue, le retrait n'etant
+    alors pas durable. Aucune `OSError` ne remonte.
+    """
+    demandees = tuple(references)
+    if not all(_reference_valide(reference) for reference in demandees):
+        raise MagasinRefuse("magasin : reference hors grammaire")
+    try:
+        descripteur = ouvrir_repertoire(repertoire)
+    except OSError:
+        return demandees
+    restantes: list[str] = []
+    retirees: list[str] = []
+    try:
+        try:
+            exiger_repertoire_prive(descripteur, LIBELLE, MagasinRefuse)
+        except OSError, MagasinRefuse:
+            return demandees
+        for reference in demandees:
+            try:
+                os.unlink(reference, dir_fd=descripteur)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                restantes.append(reference)
+                continue
+            retirees.append(reference)
+        try:
+            os.fsync(descripteur)
+        except OSError:
+            restantes += retirees
+    finally:
+        _fermer(descripteur)
+    return tuple(r for r in demandees if r in restantes)
 
 
 MODE_SORTIE = 0o400

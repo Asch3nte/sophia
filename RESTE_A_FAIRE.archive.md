@@ -254,3 +254,7 @@
     - **Restes d'ici la fusion** : commit, PR, fusion ; puis archiver cette entree.
     - **Residuels** (rattaches aux sous-lots, voir ci-dessous et « Residuels de SL4b2b ») ;
       decisions du 2026-11-12 : voir « Decisions de la personne ».
+
+### V0-2b2b / SL4b2 — archive le 2026-11-13
+
+- ~~**SL4b2c Essais et quarantaine** : `src/sophia/quarantaine.py` (module neutre ; `ESSAIS_MAX=3`, `commencer_essai`/`solder_essai`/`annuler_essai`/`mettre_en_quarantaine`, `CodeQuarantaine`), compteur par (inode, mtime) hors rl, fiche de codes, `docs/EXPLOITATION.md` §3.10 et §4, `tests/test_quarantaine.py` ; reserve B8 levee (P1) ; decisions P3 a P7, K2/K3, P2-1 ; passes adverses 1/3 et 2/3, mutant R1 tue~~ ✅ **fait** (2026-11-13) — PR #22, merge 8e690c9 (commit 193c9f4) ; **non deploye** sur la VM (main@a0b042d). Residuels acceptes et gestes VM reportes dans le fichier actif (« Residuels de SL4b2c »).
