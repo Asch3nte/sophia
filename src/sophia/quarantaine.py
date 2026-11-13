@@ -314,6 +314,16 @@ def mettre_en_quarantaine(
         _deplacer(lieux, nom, fiche, None)
 
 
+@_borne_l_appelant
+def verifier_lieux(verrou: int, lecteur: Path, quarantaine: Path) -> None:
+    """Exige ce que chaque geste exige avant d'ecrire : `verrou` tenu sur le fichier
+    de verrou de `lecteur`, la boite, la quarantaine et `essais/` presents et
+    prives (`_ouvrir`). N'ecrit rien ; pour l'appelant qui lit la boite avant tout
+    geste (le vidage). Leve `QuarantaineRefusee`."""
+    with _ouvrir(verrou, lecteur, quarantaine):
+        pass
+
+
 def _exiger_nom(nom: str) -> None:
     if type(nom) is not str:
         raise TypeError("nom de document attendu")

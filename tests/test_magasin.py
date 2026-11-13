@@ -1910,3 +1910,129 @@ def test_pub_une_cle_non_str_parmi_des_cles_str_est_refusee(sorties):
 def test_pub_une_cle_str_est_acceptee(sorties):
     assert publier_sortie(sorties, NOM_PUB, {"1": "v"}) == NOM_PUBLIE
     assert (sorties / NOM_PUBLIE).read_bytes() == b'{"1":"v"}'
+
+
+# --- SL4b2d, P6/V5 : retirer, retour arriere borne aux references d'un essai -------
+
+
+def _poser_texte(mag: Path, reference: str, octets: bytes = b"texte") -> None:
+    fd = os.open(mag / reference, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    os.write(fd, octets)
+    os.close(fd)
+
+
+def test_retirer_ne_touche_que_les_references_donnees(mag):
+    a, b, c = refs(3)
+    ranger(mag, {a: "un", b: "deux", c: "trois"})
+    (mag / "notes").write_bytes(b"etranger")
+    assert mg.retirer(mag, [a, b]) == ()
+    assert contenu(mag) == {c, "notes"}
+    assert lire(mag, c) == "trois"
+
+
+def test_retirer_une_reference_absente_vaut_retiree(mag):
+    a, b = refs(2)
+    ranger(mag, {a: "un"})
+    assert mg.retirer(mag, [b, a]) == ()
+    assert contenu(mag) == set()
+
+
+def test_retirer_rien_ne_rend_rien(mag):
+    (a,) = refs(1)
+    ranger(mag, {a: "un"})
+    assert mg.retirer(mag, []) == ()
+    assert contenu(mag) == {a}
+
+
+@pytest.mark.parametrize(
+    "intruse",
+    ["../magasin-voisin", "", "A" * 32, "a" * 31, "a" * 32 + "/", b"a" * 32, None, 7],
+)
+def test_retirer_verifie_la_grammaire_avant_tout_acces(mag, tmp_path, intruse):
+    (a,) = refs(1)
+    ranger(mag, {a: "un"})
+    voisin = tmp_path / "magasin-voisin"
+    voisin.write_bytes(b"voisin")
+    with pytest.raises(MagasinRefuse):
+        mg.retirer(mag, [a, intruse])
+    assert contenu(mag) == {a}
+    assert voisin.read_bytes() == b"voisin"
+
+
+def test_retirer_un_lien_retire_le_lien_pas_sa_cible(mag, tmp_path):
+    (a,) = refs(1)
+    cible = tmp_path / "cible"
+    cible.write_bytes(b"cible")
+    os.symlink(cible, mag / a)
+    assert mg.retirer(mag, [a]) == ()
+    assert contenu(mag) == set()
+    assert cible.read_bytes() == b"cible"
+
+
+def test_retirer_dans_un_magasin_0500_rend_les_restantes_sans_lever(mag):
+    a, b = refs(2)
+    ranger(mag, {a: "un", b: "deux"})
+    mag.chmod(0o500)
+    try:
+        assert mg.retirer(mag, [a, b]) == (a, b)
+    finally:
+        mag.chmod(0o700)
+    assert contenu(mag) == {a, b}
+
+
+def test_retirer_un_unlink_en_echec_ne_rend_que_lui(mag, monkeypatch):
+    a, b, c = refs(3)
+    ranger(mag, {a: "un", b: "deux", c: "trois"})
+    vrai = os.unlink
+
+    def unlink(chemin, *x, **kw):
+        if chemin == b:
+            raise OSError(errno.EIO, "retrait simule")
+        return vrai(chemin, *x, **kw)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    assert mg.retirer(mag, [a, b, c]) == (b,)
+    assert contenu(mag) == {b}
+
+
+def test_retirer_un_fsync_en_echec_rend_aussi_les_retirees(mag, monkeypatch):
+    a, b = refs(2)
+    ranger(mag, {a: "un", b: "deux"})
+    _tracer_fsync(monkeypatch, echec_au=1)
+    assert mg.retirer(mag, [a, b]) == (a, b)
+
+
+@pytest.mark.parametrize("cas", ["absent", "ouvert", "lien"])
+def test_retirer_dans_un_magasin_inutilisable_rend_tout(mag, tmp_path, cas):
+    (a,) = refs(1)
+    ranger(mag, {a: "un"})
+    chemin = mag
+    if cas == "absent":
+        chemin = tmp_path / "absent"
+    elif cas == "ouvert":
+        mag.chmod(0o750)
+    else:
+        chemin = tmp_path / "lien"
+        chemin.symlink_to(mag, target_is_directory=True)
+    try:
+        assert mg.retirer(chemin, [a]) == (a,)
+    finally:
+        mag.chmod(0o700)
+    assert contenu(mag) == {a}
+
+
+def test_ranger_sortie_rend_les_references_rangees_par_cet_appel(mag):
+    deja = refs(1)[0]
+    _poser_texte(mag, deja)
+    references: list[str] = []
+    sortie = mg.ranger_sortie(
+        j(ligne()), magasin=mag, document=DOCUMENT_TXT, references=references
+    )
+    assert references and contenu(mag) == {deja, *references}
+    designees = {
+        v
+        for bloc in (sortie, sortie.get("ligne_bancaire") or {})
+        for k, v in bloc.items()
+        if k.startswith("ref_") and v is not None
+    }
+    assert set(references) == designees
