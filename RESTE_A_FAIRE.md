@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@2559f9a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; prochain lot : SL4b2f, A FAIRE, ses regles venues de e deja dans son entree)
+> Mis a jour le 2026-11-13 (main@4f9336a ; SL4b2b, c, d, d-suite, e fusionnes, non deployes ; SL4b2f COMMITE 5e86148 sur v0-2b2b-sl4b2f, non pousse, sans PR, non fusionne, non deploye ; claude-security sur SL4b2 en attente)
 >
 > Etat present : V0-2b2b SL1 a SL4b2e fusionnes (PR #4 a PR #26 ; derniere : PR #26,
 > merge 2559f9a). SL4b1b (lancement `-p` du Lecteur) entierement livre ; claude-security sur
@@ -10,7 +10,7 @@
 > 1a2c2b4) et SL4b2d-suite (PR #25, 0e10b20 ; module feuille `disjonction.py`, `vidage.py`
 > et `disjonction.py` en `zones_de_risque`) fusionnes, non deployes, puis SL4b2e (PR #26, 1a94fe1,
 > merge 2559f9a ; commande soeur de reprise) fusionne, non deploye ;
-> prochain lot : SL4b2f (A FAIRE).**
+> SL4b2f commite (5e86148, branche `v0-2b2b-sl4b2f`), ni pousse ni fusionne.**
 > Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (SL4b2b, c, d, d-suite fusionnes, non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
@@ -35,7 +35,7 @@
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
-    fait sur SL4b1b (2026-11-12), reserve a SL4b2f. Niveau predit du lot 2, budget 3 passes par sous-lot.
+    fait sur SL4b1b (2026-11-12), reserve a SL4b2f (en attente, plage a240370..HEAD). Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
       (`run_in_background` admis a `false` seul). Entre SL1 et SL4b aucun document
@@ -186,7 +186,7 @@
       2026-11-12 en SL4b2a..f (decide par la personne ; registre `sophia-sl4b2.md`, aucun
       appelant automatique avant SL4b2f). **SL4b2a fusionne** (PR #18, a0b042d), deploye et
       mesure (archive) ; **B1 a B11 decidees le 2026-11-12** ; **b fusionne (PR #20, 052611f,
-      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; prochain lot : f (A FAIRE). claude-security reserve a SL4b2f, qui couvre l'ensemble de SL4b2 (saute
+      non deploye) ; c fusionne (PR #22, 8e690c9, non deploye) ; d fusionne (PR #23, 1a2c2b4, non deploye) ; d-suite fusionne (PR #25, 0e10b20, non deploye)** ; e fusionne (PR #26, 1a94fe1, merge 2559f9a, non deploye) ; f commite (5e86148), non pousse, non fusionne. claude-security reserve a SL4b2f, EN ATTENTE (pas lance), qui couvre l'ensemble de SL4b2 (saute
       pour SL4b2a : pas d'entree externe).
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
@@ -206,7 +206,7 @@
           restant : crochet survivant tenant le verrou du journal > 2 s (echeance de B, compte
           a tort). **Mesure VM proposee** : deux `-p` enchaines, ecart entre le retour de
           `_lancer` et la derniere ligne de la session A ; **V8** (heuristique panne sans
-          ligne) : toujours acceptee jusqu'a SL4b2f ; borne totale du vidage (V3) laissee a f ;
+          ligne) : acceptation PROLONGEE (decision 2026-11-13) jusqu'a la mesure du crochet apres deploiement ; borne totale du vidage (V3) : acceptee a f (voir son entree) ;
         - **B9 par identite** : bancs sautes si les espaces de noms utilisateur sont refuses
           (CI) ; casse sur FS insensible non couverte ;
         - **repris des residuels non traites par ce lot** (SL4b1b2b2 / b1) : N3 (SIGCHLD ignore
@@ -247,8 +247,32 @@
           (rl tenu tant que la reprise est arretee) ;
         - **gestes VM non faits** (a la personne) : constat managed (`/etc/claude-code`), geste
           root §3.10, reinstallation sous `/opt`.
-      - **SL4b2f Declenchement au depot** — A FAIRE : `depot.py`, borne PDF 4 Mio,
-        `zones_de_risque`, claude-security sur l'ensemble de SL4b2.
+      - **SL4b2f Declenchement au depot** — COMMITE (5e86148, branche `v0-2b2b-sl4b2f`), NON POUSSE,
+        PAS DE PR, NON FUSIONNE, NON DEPLOYE ; **claude-security sur l'ensemble de SL4b2
+        (a240370..HEAD) EN ATTENTE, pas lance**. Rien n'est archive.
+        - **etat** : `src/sophia/declenchement.py` (commande `sophia-deposer`, pyproject :
+          `sophia.declenchement:point_d_entree`), borne PDF 4 Mio au depot, `zones_de_risque` (3),
+          blocage de SIGTSTP/SIGTTIN/SIGTTOU sous rl (F1-1). Niveau predit 2 (triage diff vide 0,
+          releve) ; classe la plus grave C2 (F1-1, passe 1, porte aucune) puis C5 (passe 2) : 2
+          passes adverses sur 3, pas de passe 3 ; porte pre-commit PASS (6804 reussis).
+        - **decisions de la personne 2026-11-13** : Q1-Q8 (module `declenchement.py`, 7 options
+          requises, nom puis rapport, annonce en echec -> 1 sans vidage, V8 prolongee, V3 et
+          Ctrl-C/SIGHUP et cadres acceptes, lot unique) ; F1-1 a corriger (fait) ; SIGQUIT accepte.
+        - **ATTENTION, forme de `sophia-deposer` changee** : 7 options requises ; l'ancienne
+          forme -> code 2.
+        - **gestes VM avant deploiement de f (Q9, a la personne)** : geste root §3.10
+          (quarantaine), constat managed, mesure link boite -> quarantaine, reinstallation `/opt` ;
+          f est le premier lot ou chaque depot lance une lecture.
+        - **residuels de f (acceptes ou a mesurer)** : V3 (le deposant attend l'arriere ; enchainer
+          des documents tient `sophia` refuse) ; SIGINT/SIGHUP/SIGQUIT et autres signaux relayes
+          par sudo (SIGTERM, SIGUSR1, SIGALRM) pendant un `-p` comptent un essai ; SIGSTOP (compte
+          sophia/root) ; **gel cgroup v2 a verifier au deploiement** (`/proc/<pid>/cgroup` d'un
+          `sophia-deposer` lance par sudo depuis `systemd-run --user --scope bash` ; si atteignable
+          = C2) ; `KeyboardInterrupt` asynchrone P2-1 (y compris Ctrl-Z dans cette fenetre) ;
+          messages de `reprise._rendre` sans prefixe ; E3/E5 (C6) ; V8 prolongee (mesure du
+          crochet apres deploiement) ; **D2 reste a decider apres deploiement** (mesure du journal VM).
+        - **reste pour clore** : pousser, PR, claude-security (SL4b2), fusion, puis deploiement.
+        - perimetre d'origine : `depot.py`, borne PDF 4 Mio, `zones_de_risque`, claude-security.
         - **regles venues de SL4b2e** : codes 3/4 reserves au meme sens pour `sophia-deposer` ;
           **aucune ecriture sur un flux herite tant que rl est tenu** (le flux du deposant est
           un tiers identifie, C2 : il tiendrait rl et bloquerait `sophia`), et une borne si f
@@ -271,8 +295,8 @@
           vidage reel ;
         - Decisions prises le 2026-11-12 : B10, B11.
         - **D2 (decidee le 2026-11-12, SL4b2b)** : B1 reste strict (`autre_document` seul) ;
-          extension aux autres motifs de refus a **decider a SL4b2f**, apres mesure du journal
-          VM ;
+          extension aux autres motifs de refus : **a decider apres deploiement de f**, apres mesure
+          du journal VM ;
       - **Residuels de SL4b2c** (lot fusionne, PR #22, 8e690c9, non deploye ; registre `sophia-sl4b2.md`) :
         - **acceptes, hors correctif** : TOCTOU stat->unlink (exige les droits du compte) ;
           SIGKILL/`KeyboardInterrupt` entre `commencer_essai` et `solder_essai` : l'essai compte
@@ -290,7 +314,7 @@
           journal tenu > 2 s ; ENOSPC a 0 octet ; erreur interne) : le refus n'ecrit aucune
           ligne, donc `PREUVE_LECTURE` (DOCUMENT) ou, si le moteur finit en
           `tours_epuises`/`sortie_absente` apres un `Read` permis, `ENVELOPPE` (DOCUMENT) :
-          **compte un essai a tort**. **Accepte par la personne jusqu'a SL4b2f** (SL4b2c n'a rien change au code : documente §3.10/§4) ; fermeture
+          **compte un essai a tort**. **Accepte par la personne ; V8 prolongee jusqu'a la mesure du crochet apres deploiement de f** (SL4b2c n'a rien change au code : documente §3.10/§4) ; fermeture
           par confrontation de `permission_denials` de l'enveloppe au journal, **apres** la
           mesure du crochet sur 10 Mio (un hachage > 2 s pourrait sinon faire d'un gros
           document un SYSTEMIQUE perpetuel). Rattache a **SL4b2f** (V8, voir « Residuels de SL4b2d ») ;
@@ -340,7 +364,7 @@
       certain »** (retrait seulement sur `SORTIES`/`PRESENTE` ; `ECRITURE` : aucun retrait,
       toutes les references en `non_retires`). **2026-11-12 (SL4b2b)** : **D1** `TYPE`/
       `CHAMP_MANQUANT`/`CHAMP_INCONNU` -> SYSTEMIQUE ; **D2** pas d'extension de B1 dans
-      SL4b2b, a decider a SL4b2f apres mesure ; repli sans `session_id` : `ENVELOPPE`, journal
+      SL4b2b, a decider apres deploiement de f, apres mesure ; repli sans `session_id` : `ENVELOPPE`, journal
       non lu ; liste blanche K1 videe (tout refus du `Read` attendu = `PREUVE_CROCHET`) ;
       residuel « panne du crochet sans ligne » accepte puis etendu (ENOSPC, chemin par
       l'enveloppe) jusqu'a SL4b2c/f. **2026-11-12 (SL4b2)** : decoupage a..f valide ;
