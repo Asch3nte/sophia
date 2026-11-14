@@ -2,7 +2,8 @@
 
 Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks`,
 en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
-<rep> --principal <agent>`, suivi pour le Lecteur de `--document <nom>`.
+<rep> --principal <agent>`, suivi pour le Lecteur de `--document <nom>`, et sur
+`SessionStart`, au seul principal de Sophia, de `--sorties <rep absolu>`.
 `--principal` est le fil principal attendu du profil, dans `agents.PRINCIPAUX` : le
 seul que le crochet reconnaisse ; absent ou hors ensemble, tout evenement est
 refuse, avec au mieux une ligne d'erreur interne sans principal. Absent, cette ligne
@@ -21,24 +22,51 @@ sortie ne decide rien, les regles du moteur s'appliquent ensuite. Le crochet ne
 rend donc jamais `allow` : il ne peut que restreindre. Ce qu'il ecrit sur stderr est
 fixe, `sophia: refus <motif>`, sans rien de l'entree : stderr revient au modele.
 
+`SessionStart` ne bloque rien et tout ce qui sort sur stdout va au contexte du
+modele (registre sophia-sl5, cadrage SL5b, documentation lue, non mesure ici) : le
+crochet y rend un objet JSON entier (`injection`), ou rien. L'objet tient en
+`select.PIPE_BUF` octets (`_rendre`) et part en un seul `write` bloquant
+(`_ecrire_d_un_coup`) : sur un tube, tout ou rien, meme sous un signal ou une mise a
+mort pendant l'ecriture (mesure : sonde ka1_atomique, registre sophia-sl5). Le
+chemin du moteur n'est pourtant pas un tube : sous Node, `spawn` en stdio `pipe`
+donne au crochet une socket AF_UNIX (mesure : sonde nature.js, registre sophia-sl5 ;
+Bun, le moteur natif installe, non mesure : a mesurer sur la VM). Sur un bout de
+socket neuf, une seule ecriture d'au plus `PIPE_BUF` octets ne bloque pas : l'objet
+part entier (mesure : sonde s1_socket.py). Un prefixe n'y est possible que si le
+bout portait deja des octets non lus, ce que le moteur ne fait pas (mesure Node,
+sonde partage.js : Node ne garde pas le bout de l'enfant) ; sur un fichier regulier,
+un `write` partiel reste possible. Aucune echeance du crochet ne borne cette ecriture,
+a dessein : l'alarme est desarmee avant (`_calculer`), une alarme pendant
+l'ecriture l'interromprait. Elle ne bloque que si le tube a moins de `PIPE_BUF`
+octets libres, jusqu'a ce que le moteur lise ou le tue a son delai
+(`rendu_claude_code.DELAI_CROCHET_S`) ; tue, le crochet ne rend aucun code et
+n'a rien ecrit (mesure, meme sonde, sous SIGTERM). Sinon `main` rend le code 0 et
+rien sur stderr, ce qu'il ne peut garantir que pour ce qu'il execute : un module
+qui ne s'importe pas (trace sur stderr, code 1) lui echappe (non verifie). L'objet
+porte les sorties relues par `sorties.rendre_sorties` derriere `EN_TETE`, ou, a
+l'appelant reconnu seulement, une constante d'echec fermee (`ECHECS_SESSION`).
+
 Frontiere : ces garde-fous protegent contre le modele et contre les tiers ; ils ne
 protegent pas contre du code arbitraire execute sous le compte de Sophia
 (substitution, FUSE, ptrace). Le durcissement de deploiement et un ecrivain separe
 sont hors de ce module.
 """
 
+import json
 import os
 import re
+import select
 import signal
 import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import FrameType
+from types import FrameType, MappingProxyType
 from typing import TextIO
 
 from sophia.agents import (
+    AGENT_PRINCIPAL,
     NOM_AGENT,
     PRINCIPAL_LECTEUR,
     PRINCIPAUX,
@@ -65,6 +93,7 @@ from sophia.journal import (
     empreinte,
     lire_attributs_fd,
 )
+from sophia.magasin import AUCUN_COMPTE
 from sophia.politique import (
     Appelant,
     ClasseAction,
@@ -91,12 +120,14 @@ DEMANDE_PERMISSION = "PermissionRequest"
 APRES_OUTIL = "PostToolUse"
 ECHEC_OUTIL = "PostToolUseFailure"
 CHANGEMENT_CONFIG = "ConfigChange"
+DEBUT_SESSION = "SessionStart"
 EVENEMENTS: Mapping[str, Evenement] = {
     AVANT_OUTIL: Evenement.AVANT_OUTIL,
     DEMANDE_PERMISSION: Evenement.DEMANDE_PERMISSION,
     APRES_OUTIL: Evenement.APRES_OUTIL,
     ECHEC_OUTIL: Evenement.ECHEC_OUTIL,
     CHANGEMENT_CONFIG: Evenement.CHANGEMENT_CONFIG,
+    DEBUT_SESSION: Evenement.DEBUT_SESSION,
 }
 
 TAILLE_MAX_ENTREE = 2**20
@@ -132,6 +163,48 @@ CLES_DELEGUER = frozenset({"description", "prompt", "subagent_type", ARRIERE_PLA
 # jugee a la reception par le contrat de sortie, pas ici (registre V0-2b2b, contrat
 # SL2 point 3).
 
+# Referentiels de la relecture des sorties : les memes que la publication, qui n'en
+# charge aucun (lu le 2026-11-14 : `emetteurs=frozenset()` lecteur_claude_code.py:1283,
+# `comptes` = `AUCUN_COMPTE` magasin.py:47 aux appels lecteur_claude_code.py:1101 et
+# :1484 et reprise.py:281). Une sortie publiee sous ces referentiels se relit donc ;
+# le lot qui en chargera devra changer les deux cotes ensemble (registre sophia-sl5,
+# tranche SF4).
+EMETTEURS_SESSION: frozenset[str] = frozenset()
+COMPTES_SESSION: Mapping[str, str] = AUCUN_COMPTE
+# Premiere ligne du texte injecte, comptee dans la borne de l'objet (`_rendre`,
+# decision Q-C de la personne, 2026-11-14). ASCII fixe.
+EN_TETE = (
+    "Sorties du Lecteur revalidees, une par ligne JSON, plus recentes d'abord ;"
+    " derniere ligne : comptes.\n"
+)
+
+
+def _echec_session(motif: Motif | MotifInterne) -> str:
+    """La constante d'echec de `motif` : une ligne JSON canonique, sans rien recu."""
+    canonique = json.dumps(
+        {"code": motif.value, "sorties": "indisponibles"},
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return canonique + "\n"
+
+
+# Ce qu'injecte un debut de session dont l'appelant est reconnu mais dont les sorties
+# ne se rendent pas (decision Q-A de la personne, 2026-11-14, forme precisee au
+# registre sophia-sl5) : ensemble ferme, une constante par motif.
+ECHECS_SESSION: Mapping[Motif | MotifInterne, str] = MappingProxyType(
+    {
+        motif: _echec_session(motif)
+        for motif in (
+            MotifInterne.SORTIES_REFUSEES,
+            MotifInterne.TROP_ENTREES,
+            MotifInterne.ERREUR_INTERNE,
+            Motif.JOURNAL_INDISPONIBLE,
+        )
+    }
+)
+
 REFUS = "sophia: refus"
 # PermissionRequest n'honore pas le code 2 : le refus passe par la decision JSON.
 REFUS_PERMISSION = (
@@ -155,10 +228,11 @@ def _refus(motif: Motif | MotifInterne | None) -> Issue:
 
 
 def _issue_en_echec(evenement: str, motif: Motif | None = None) -> Issue:
-    """Ce que rend un echec interne : le refus propre a l'evenement."""
+    """Ce que rend un echec interne : le refus propre a l'evenement. `SessionStart`
+    ne bloque rien : rien n'est injecte."""
     if evenement == DEMANDE_PERMISSION:
         return Issue(0, REFUS_PERMISSION, "")
-    if evenement in (APRES_OUTIL, ECHEC_OUTIL):
+    if evenement in (APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION):
         return PERMIS
     return _refus(motif)
 
@@ -243,10 +317,31 @@ def _champ(donnees: Mapping[str, object], cle: str, grammaire: re.Pattern[str]) 
 
 
 def _mode(donnees: Mapping[str, object]) -> str:
+    """Le `permission_mode` recu s'il est connu, son empreinte sinon.
+
+    Un mode non hachable (liste ou objet JSON) leve `TypeError` sur `in MODES`
+    (verifie : `[] in frozenset()` leve). Hors `SessionStart`, la ligne de journal se
+    construit avant toute issue (`_traiter`) : c'est donc l'erreur interne de
+    `traiter`, le refus de l'evenement, jamais un permis pour `PreToolUse`,
+    `PermissionRequest` et `ConfigChange` ; `PostToolUse` et `PostToolUseFailure`
+    rendent `PERMIS` (constat sans effet, lu dans `traiter` et
+    `_issue_en_echec`). Garde laissee telle quelle
+    (registre sophia-sl5, K1) ; `SessionStart` lit le mode par `_mode_session`.
+    """
     if "permission_mode" not in donnees:
         return ABSENT
     mode = donnees["permission_mode"]
     return mode if mode in MODES else f"h:{empreinte(mode)}"
+
+
+def _mode_session(donnees: Mapping[str, object]) -> str:
+    """Comme `_mode`, sans lever : tout ce qui n'est pas une chaine de `MODES`
+    s'empreinte. Sur `SessionStart` le mode ne decide rien : il ne fait ni perdre les
+    sorties ni changer le motif (registre sophia-sl5, K1)."""
+    if "permission_mode" not in donnees:
+        return ABSENT
+    mode = donnees["permission_mode"]
+    return mode if type(mode) is str and mode in MODES else f"h:{empreinte(mode)}"
 
 
 # Verdict, classe et motif d'une ligne : une `Decision`, un constat ou un refus fixe.
@@ -304,7 +399,7 @@ def _journaliser_erreur(
     """
     if evenement not in EVENEMENTS:
         return
-    if evenement in (APRES_OUTIL, ECHEC_OUTIL):
+    if evenement in (APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION):
         verdict, classe = Constat.CONSTATE, SansObjet.SANS_OBJET
     else:
         verdict, classe = Verdict.REFUSE, ClasseAction.INCONNUE
@@ -383,6 +478,7 @@ def traiter(
     journal: Path,
     principal: str,
     document: str | None = None,
+    sorties: Path | None = None,
     agents: Iterable[DefinitionAgent] | None = None,
     lire_attributs: LireAttributs = lire_attributs_fd,
 ) -> Issue:
@@ -416,6 +512,9 @@ def traiter(
     StructuredOutput n'est permis qu'au fil principal qui a un contrat de sortie
     (`politique.decider`) ; son entree n'entre au journal que par son empreinte,
     comme toute autre.
+    SessionStart : voir `_debut_session`. `sorties`, le repertoire absolu des sorties
+    publiees, est exige sur lui, au seul principal de Sophia et sans `document`, et
+    interdit sur tout autre evenement : sinon c'est l'erreur interne.
     """
     try:
         if type(principal) is not str or principal not in PRINCIPAUX:
@@ -426,6 +525,17 @@ def traiter(
             or principal != _LECTEUR
         ):
             raise ValueError("document hors forme, ou hors du Lecteur")
+        if evenement == DEBUT_SESSION:
+            if (
+                not isinstance(sorties, Path)
+                or not sorties.is_absolute()
+                or principal != AGENT_PRINCIPAL
+                or document is not None
+            ):
+                raise ValueError("sorties absentes ou hors forme, ou hors de Sophia")
+            return _debut_session(entree, journal, principal, sorties, lire_attributs)
+        if sorties is not None:
+            raise ValueError("sorties hors de SessionStart")
         return _traiter(
             evenement,
             entree,
@@ -539,6 +649,243 @@ def _traiter(
     return PERMIS
 
 
+def _entree_session(
+    donnees: Mapping[str, object],
+    principal: str,
+    appelant: Appelant,
+    motif: Motif | MotifInterne | None,
+    empreinte_entree: str,
+) -> Entree:
+    """La ligne `DEBUT_SESSION` : ni outil ni identifiant d'appel, et `source` n'y
+    entre pas. `empreinte_entree` : celle du texte injecte, `ABSENT` sur un echec."""
+    return Entree(
+        evenement=Evenement.DEBUT_SESSION,
+        session=_champ(donnees, "session_id", SESSION),
+        principal=principal,
+        appelant=_nom_journal(appelant),
+        outil=ABSENT,
+        classe=SansObjet.SANS_OBJET,
+        verdict=Constat.CONSTATE,
+        motif=motif,
+        mode=_mode_session(donnees),
+        empreinte_entree=empreinte_entree,
+        tool_use_id=ABSENT,
+    )
+
+
+def injection(texte: str) -> str:
+    """La seule chose qu'un debut de session ecrit sur stdout : une ligne, l'objet
+    qui porte `texte` en `additionalContext`, ASCII."""
+    sortie = {
+        "hookSpecificOutput": {
+            "hookEventName": DEBUT_SESSION,
+            "additionalContext": texte,
+        }
+    }
+    return json.dumps(sortie, ensure_ascii=True) + "\n"
+
+
+def _echappee(texte: str) -> int:
+    """La longueur de `texte` une fois dans une chaine JSON ASCII, guillemets exclus.
+
+    L'echappement de `json` est caractere par caractere (`ESCAPE_ASCII`, Lib/json/
+    encoder.py:19 de Python 3.14, lu ; l'equivalent C de `_json`, celui qui sert, non
+    lu) : la longueur d'une concatenation est la somme de celles de ses parties.
+    """
+    return len(json.dumps(texte, ensure_ascii=True)) - 2
+
+
+def _rendre(sorties: Path) -> str:
+    """`EN_TETE` puis les sorties relues de `sorties`, l'objet `injection` du tout
+    tenant en `select.PIPE_BUF` octets (decision (A) de la personne, registre
+    sophia-sl5, 2026-11-14 : un seul `write` atomique sur un tube, `_sortir`).
+
+    Le budget de `rendre_sorties` compte des caracteres bruts ; la borne porte sur
+    l'objet encode, ou `"`, `\\` et le saut de ligne en valent deux, un caractere de
+    controle ou DEL six au plus (`\\t`, `\\r`, `\\b`, `\\f` en valent deux ; six est le
+    maximum, mesure Python 3.14.7 ; `ESCAPE_ASCII`, ci-dessus). Un premier rendu prend toute la
+    place que laisse l'objet de `EN_TETE` seul (`PIPE_BUF - len(injection(EN_TETE))`,
+    3911 caracteres) : c'est la borne si rien ne s'echappait ; un rendu qui tient ne
+    retient donc pas une sortie de plus, l'ecart entre la reserve de la ligne de
+    compte et sa longueur (8 caracteres au plus) etant couvert par l'echappement des
+    guillemets de toute sortie (raisonne, non prouve ailleurs). S'il tient, il est
+    rendu. Sinon, ses
+    lignes sont prises dans l'ordre tant que leur longueur echappee tient avec la
+    longueur echappee de la ligne de comptes maximale (`sorties._ligne_compte` a
+    `MAX_ENTREES` : 39 octets, mesure ; ligne d'entiers, sans controle ni DEL), et un second rendu recoit pour budget leur longueur brute plus cette reserve :
+    `rendre_sorties` en retient exactement ces lignes (`disponible` tombe a zero
+    apres elles, sorties.py `rendre_sorties`, lu), dans le meme ordre si le
+    repertoire n'a pas change entre les deux. Au plus deux rendus, sous l'echeance.
+
+    Un rendu plus long que son budget, ou un objet, mesure exactement, au-dela de
+    `PIPE_BUF` ou non ASCII : `ValueError` (motif `ERREUR_INTERNE`). C'est le cas d'une sortie publiee
+    ou remplacee entre les deux rendus qui s'echappe davantage : residu accepte, la
+    borne ne depend pas de l'ordre des rendus.
+
+    Import ici : seul SessionStart relit les sorties ; une panne de ce module ne
+    touche pas les autres evenements, et reste une exception de ce debut de session.
+    Leve ce que leve `sorties.rendre_sorties`. `sophia.magasin`, lui, s'importe au
+    niveau du module (`COMPTES_SESSION`) : sans cout ni risque nouveau, ses
+    dependances etant deja importees par le crochet (registre sophia-sl5, relecture
+    normale SL5b1 : `-X importtime`, 0,4 ms propre, mesure par le relecteur, non
+    refaite ici).
+    """
+    from sophia import sorties as module_sorties
+
+    def rendu(budget: int) -> str:
+        texte = module_sorties.rendre_sorties(
+            sorties,
+            emetteurs=EMETTEURS_SESSION,
+            comptes=COMPTES_SESSION,
+            budget=budget,
+        )
+        # Defense : un rendu hors de son budget est hors contrat, la borne ne s'y fie pas.
+        if len(texte) > budget:
+            raise ValueError("rendu des sorties hors budget")
+        return EN_TETE + texte
+
+    place = select.PIPE_BUF - len(injection(EN_TETE))
+    texte = rendu(place)
+    if len(injection(texte)) > select.PIPE_BUF:
+        reserve = module_sorties._RESERVE_COMPTE
+        # La ligne de comptes que le second rendu ecrira est au plus la maximale.
+        reste = place - _echappee(
+            module_sorties._ligne_compte(
+                module_sorties.MAX_ENTREES, module_sorties.MAX_ENTREES
+            )
+        )
+        retenu = 0
+        # La derniere ligne est celle des comptes : elle est refaite par le rendu.
+        for ligne in texte[len(EN_TETE) :].splitlines(keepends=True)[:-1]:
+            if _echappee(ligne) > reste:
+                break
+            reste -= _echappee(ligne)
+            retenu += len(ligne)
+        texte = rendu(reserve + retenu)
+    # Defense : la borne de KA1 ne depend pas du seul calcul du budget.
+    if len(injection(texte)) > select.PIPE_BUF or not texte.isascii():
+        raise ValueError("texte des sorties hors borne")
+    return texte
+
+
+def _motif_echec(erreur: Exception) -> MotifInterne:
+    """Le motif d'un rendu des sorties qui a leve `erreur` (registre sophia-sl5, C5).
+
+    Ne leve pas : un module `sorties` qui ne s'importe pas donne `ERREUR_INTERNE`.
+    Toute `OSError` est `SORTIES_REFUSEES` : hors `_rendre`, le `try` de
+    `_debut_session` ne couvre que du calcul pur (`injection`, `_entree_session`,
+    `empreinte`), qui n'ouvre rien ; la seule `OSError` atteignable est donc celle
+    que `rendre_sorties` laisse traverser (registre sophia-sl5, decision D-c).
+    """
+    try:
+        from sophia.sorties import CodeIllisible, SortieIllisible
+    except Exception:  # noqa: BLE001 - l'erreur d'import est celle du rendu.
+        return MotifInterne.ERREUR_INTERNE
+
+    if isinstance(erreur, SortieIllisible):
+        if erreur.code is CodeIllisible.SORTIES:
+            return MotifInterne.SORTIES_REFUSEES
+        if erreur.code is CodeIllisible.TROP_ENTREES:
+            return MotifInterne.TROP_ENTREES
+        return MotifInterne.ERREUR_INTERNE
+    if isinstance(erreur, OSError):
+        return MotifInterne.SORTIES_REFUSEES
+    return MotifInterne.ERREUR_INTERNE
+
+
+def _debut_session(
+    entree: bytes,
+    journal: Path,
+    principal: str,
+    sorties: Path,
+    lire_attributs: LireAttributs,
+) -> Issue:
+    """L'issue d'un SessionStart : toujours le code 0, stderr vide.
+
+    Une entree hors forme (meme controle que les autres evenements) ou un appelant
+    autre que le fil principal attendu (`_appelant`) : la ligne `ENTREE_INVALIDE` ou
+    `APPELANT_INCONNU`, au mieux, et rien sur stdout. Appelant reconnu : les sorties
+    sont rendues (`_rendre`) ; l'objet n'est ecrit que si le journal a pris la ligne,
+    qui porte l'empreinte du texte injecte (`journal.empreinte`). Journal
+    indisponible : la constante `JOURNAL_INDISPONIBLE`, sans ligne sauf residu
+    (ci-dessous). Rendu en echec :
+    la ligne du motif (`_motif_echec`), au mieux, et la constante de ce motif, que
+    la ligne ait ete prise ou non : elle ne porte rien de recu. Ce qui n'est pas une
+    `Exception` (l'alarme de `ECHEANCE_S`, `SystemExit`, `KeyboardInterrupt`)
+    traverse : rien n'est injecte (`main`). Une exception autre que
+    `JournalIndisponible` en ecrivant la ligne suit les echecs de rendu :
+    `ERREUR_INTERNE` et sa constante.
+
+    Une ligne sans motif prouve que le texte s'est rendu et que la ligne s'est
+    ecrite, pas que le modele l'a recu. Residus acceptes (registre sophia-sl5, C5 et
+    K4), ou cette ligne existe sans injection : une echeance entre l'ecriture de la
+    ligne et la sortie ; un `fsync` qui echoue apres un `write` entier
+    (`journal.ecrire` leve alors `JournalIndisponible`, la ligne ecrite : c'est la
+    constante `JOURNAL_INDISPONIBLE` qui sort) ; un `close` qui echoue apres
+    `write` et `fsync` (son `OSError` traverse `journal.ecrire` hors
+    `JournalIndisponible` : la ligne injectee est ecrite, puis la ligne
+    `erreur_interne`, et la constante `ERREUR_INTERNE` sort) ; une sortie sur stdout
+    qui echoue apres la ligne (`main`).
+    """
+    try:
+        donnees = decoder_strict(entree, borne_entree(DEBUT_SESSION))
+    except SortieRejetee:
+        donnees = None
+    if (
+        type(donnees) is not dict
+        or donnees.get("hook_event_name") != DEBUT_SESSION
+        or _cle_de_controle(donnees)
+    ):
+        # Rien de l'entree n'est retenu : elle n'est meme pas un evenement valide.
+        _journaliser(
+            journal,
+            _entree_session(
+                {}, principal, Appelant(None, False), Motif.ENTREE_INVALIDE, ABSENT
+            ),
+            lire_attributs,
+        )
+        return PERMIS
+    appelant = _appelant(donnees, principal)
+    if not appelant.principal:
+        _journaliser(
+            journal,
+            _entree_session(
+                donnees, principal, appelant, Motif.APPELANT_INCONNU, ABSENT
+            ),
+            lire_attributs,
+        )
+        return PERMIS
+    try:
+        texte = _rendre(sorties)
+        sortie = injection(texte)
+        ligne = _entree_session(donnees, principal, appelant, None, empreinte(texte))
+    except Exception as erreur:  # noqa: BLE001 - echec ferme : la constante du motif.
+        motif = _motif_echec(erreur)
+    else:
+        try:
+            prise = _journaliser(journal, ligne, lire_attributs)
+        except Exception:  # noqa: BLE001 - echec ferme : la constante erreur_interne.
+            # `_journaliser` ne rattrape que `JournalIndisponible` ; le reste
+            # (`TypeError` de `ecrire`, ou imprevu) suit les echecs de rendu.
+            motif = MotifInterne.ERREUR_INTERNE
+        else:
+            if prise:
+                return Issue(0, sortie, "")
+            return Issue(0, injection(ECHECS_SESSION[Motif.JOURNAL_INDISPONIBLE]), "")
+    if motif is MotifInterne.ERREUR_INTERNE:
+        _journaliser_erreur(journal, DEBUT_SESSION, principal, lire_attributs)
+    else:
+        try:
+            _journaliser(
+                journal,
+                _entree_session(donnees, principal, appelant, motif, ABSENT),
+                lire_attributs,
+            )
+        except Exception:  # noqa: BLE001, S110 - au mieux : l'issue est deja fixee.
+            pass
+    return Issue(0, injection(ECHECS_SESSION[motif]), "")
+
+
 class _Echeance(BaseException):
     """Levee par l'alarme : `BaseException`, pour traverser les `except Exception`."""
 
@@ -549,14 +896,18 @@ def _alarme(numero: int, cadre: FrameType | None) -> None:
 
 def _arguments(
     argv: Sequence[str],
-) -> tuple[str, Path, Path, str, str | None] | None:
-    """Evenement, execution, journal, principal et document, dans l'ordre rendu ;
-    `None` sinon.
+) -> tuple[str, Path, Path, str, str | None, Path | None] | None:
+    """Evenement, execution, journal, principal, document et sorties, dans l'ordre
+    rendu ; `None` sinon.
 
-    Sept elements, sans document ; ou neuf, `--document <nom>` apres le principal du
-    Lecteur, au nom conforme (`NOM_DOCUMENT`). Toute autre forme, `--document` sur un
-    autre principal, repete ou place ailleurs compris, est `None`. L'appartenance d'un
-    principal a sept elements a `PRINCIPAUX` se juge dans `traiter`.
+    Sept elements, sans document ni sorties, hors `SessionStart` ; ou neuf :
+    `--document <nom>` apres le principal du Lecteur, au nom conforme
+    (`NOM_DOCUMENT`), hors `SessionStart` ; ou, sur `SessionStart` seul,
+    `--sorties <rep>` apres le principal de Sophia, en chemin absolu. Toute autre
+    forme, `SessionStart` sans `--sorties`, `--document` ou `--sorties` sur un autre
+    principal ou un autre evenement, repete ou place ailleurs compris, est `None`.
+    L'appartenance d'un principal a sept elements a `PRINCIPAUX` se juge dans
+    `traiter`.
     """
     if (
         len(argv) not in (7, 9)
@@ -565,15 +916,24 @@ def _arguments(
         or argv[5] != "--principal"
     ):
         return None
+    if argv[0] == DEBUT_SESSION:
+        if (
+            len(argv) != 9
+            or argv[6] != AGENT_PRINCIPAL
+            or argv[7] != "--sorties"
+            or not Path(argv[8]).is_absolute()
+        ):
+            return None
+        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, Path(argv[8])
     if len(argv) == 7:
-        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None
+        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, None
     if (
         argv[6] != _LECTEUR
         or argv[7] != "--document"
         or not NOM_DOCUMENT.fullmatch(argv[8])
     ):
         return None
-    return argv[0], Path(argv[2]), Path(argv[4]), argv[6], argv[8]
+    return argv[0], Path(argv[2]), Path(argv[4]), argv[6], argv[8], None
 
 
 def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
@@ -581,16 +941,52 @@ def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
 
     Seule cette forme exacte nomme un journal sans principal : une session lancee sur
     un `settings.json` d'avant le deploiement. Tout autre argv malforme n'en nomme
-    aucun, et rien ne s'ecrit.
+    aucun, et rien ne s'ecrit. `SessionStart`, rendu apres `--principal`, n'a pas
+    cette forme : il n'en nomme aucun.
     """
-    if len(argv) != 5 or argv[1] != "--execution" or argv[3] != "--journal":
+    if (
+        len(argv) != 5
+        or argv[0] == DEBUT_SESSION
+        or argv[1] != "--execution"
+        or argv[3] != "--journal"
+    ):
         return None
     return Path(argv[4])
 
 
-def _sortir(issue: Issue) -> int:
-    sys.stdout.write(issue.stdout)
-    sys.stdout.flush()
+def _ecrire_d_un_coup(texte: str) -> None:
+    """Ecrit `texte` sur le descripteur 1 en un seul `os.write`, ou leve sans ecrire.
+
+    Invariant KA1 (registre sophia-sl5) : au plus `select.PIPE_BUF` octets ASCII, un
+    seul appel, jamais de seconde ecriture. Longueur et encodage sont verifies avant
+    tout appel systeme ; texte vide : aucun. Le descripteur est remis en mode
+    bloquant juste avant (`set_blocking`) : non bloquant, un tube plein ferait lever
+    `BlockingIOError` (sonde p3_partiel, passe hostile 1/3) ; `set_blocking` qui
+    echoue (descripteur ferme ou invalide) leve avant l'ecriture. Sur un tube, une
+    ecriture bloquante d'au plus `PIPE_BUF` octets est atomique : tout ou rien, meme
+    interrompue par un signal ou une mise a mort (POSIX `write`, non lu ici ; mesure
+    sur Linux, sonde ka1_atomique, registre sophia-sl5). Si `write` rend moins que
+    demande (fichier regulier plein, ou socket dont le bout portait deja des octets non lus : hors chemin du moteur sous Node, sonde s1_socket.py), `OSError` :
+    la part ecrite reste, rien d'autre ne suit. Ce qui leve ici donne l'issue
+    d'echec de `main`.
+    """
+    octets = texte.encode("ascii")
+    if len(octets) > select.PIPE_BUF:
+        raise ValueError("sortie au-dela de PIPE_BUF")
+    if not octets:
+        return
+    os.set_blocking(1, True)
+    if os.write(1, octets) != len(octets):
+        raise OSError("ecriture partielle sur stdout")
+
+
+def _sortir(issue: Issue, *, bloquant: bool = False) -> int:
+    """Ecrit l'issue. `bloquant` (SessionStart) : stdout par `_ecrire_d_un_coup`."""
+    if bloquant:
+        _ecrire_d_un_coup(issue.stdout)
+    else:
+        sys.stdout.write(issue.stdout)
+        sys.stdout.flush()
     if issue.stderr:
         sys.stderr.write(issue.stderr + "\n")
         sys.stderr.flush()
@@ -637,7 +1033,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             if journal_seul is not None:
                 _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
             return _issue_en_echec(argv[0] if argv else "")
-        evenement, execution, journal, principal, document = arguments
+        evenement, execution, journal, principal, document, sorties = arguments
         entree = sys.stdin.buffer.read(borne_entree(evenement) + 1)
         return traiter(
             evenement,
@@ -646,6 +1042,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             journal=journal,
             principal=principal,
             document=document,
+            sorties=sorties,
             lire_attributs=lire_attributs,
         )
     finally:
@@ -664,13 +1061,22 @@ def main(
     leve interrompt l'appel systeme), non mesuree ici. Toute exception, `SystemExit`
     et `KeyboardInterrupt` compris, donne le refus de l'evenement, sans trace : un
     `SystemExit(0)` venu d'un module importe ne vaut pas permis, et son texte ne sort
-    pas. Si la sortie elle-meme echoue, le code est 2 et rien d'autre ne s'ecrit :
+    pas. Si la sortie elle-meme echoue, le code est 2 (0 sur `SessionStart`) et rien
+    d'autre ne s'ecrit :
     sur un tube sans lecteur (stdout ou stderr), les deux descripteurs sont detournes
     vers `os.devnull`, pour que le flush final ne leve pas ; sur un descripteur 1 ou 2
-    ferme au lancement, le flux Python vaut `None` (non verifie ici) et il n'y a rien
+    ferme au lancement, le flux Python vaut `None` (mesure : `python3 -c 'import sys; print(repr(sys.stdout), file=sys.stderr)' >&-` donne
+    `None`, Python 3.14.7) et il n'y a rien
     a detourner. Le code rendu est donc celui de l'issue (0 : permis, constat ou refus
-    en JSON ; 2 : refus), ou 2. `lire_attributs` (lecture reelle de l'attribut
-    append-only du journal) n'a ni option ni variable d'environnement : seul un
+    en JSON ; 2 : refus), ou 2 (0 sur `SessionStart`). `SessionStart`, qui ne bloque
+    rien, rend 0 en toute issue, rien sur stdout sinon l'objet de `injection`, et rien
+    sur stderr : une echeance ou une exception y donne une sortie vide
+    (`_issue_en_echec`). Sur
+    `SessionStart`, l'objet part en un seul `write` bloquant d'au plus `PIPE_BUF`
+    octets (`_ecrire_d_un_coup`) : sur un tube, il arrive entier ou pas du tout,
+    signal et mise a mort compris (sonde ka1_atomique) ; ecriture partielle ou
+    exception : le code 0, rien de plus. `lire_attributs` (lecture reelle de l'attribut append-only du
+    journal) n'a ni option ni variable d'environnement : seul un
     appel en Python le remplace, pour les bancs.
     SIGXFSZ est ignore par CPython au demarrage (mesure le 2026-11-08, Python
     3.14) : un fichier trop grand fait echouer `write`, il ne tue pas.
@@ -684,10 +1090,10 @@ def main(
     except BaseException:  # noqa: BLE001 - echec ferme : refus, sans trace.
         issue = _issue_en_echec(evenement)
     try:
-        return _sortir(issue)
+        return _sortir(issue, bloquant=evenement == DEBUT_SESSION)
     except BaseException:  # noqa: BLE001 - sortie perdue : reste le code de refus.
         _stdout_perdu()
-        return 2
+        return 0 if evenement == DEBUT_SESSION else 2
 
 
 if __name__ == "__main__":

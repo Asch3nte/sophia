@@ -1,12 +1,12 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@0995ff2 ; SL5a fusionne (PR #30), non deploye (pas de branchement moteur) ; prochain lot SL5b, bloque par mesures VM M4/M4bis/M7 ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-14 (main@240be6a ; SL5a fusionne (PR #30), non deploye ; SL5b decoupe : SL5b1 ECRIT sur la branche v0-2b2b-sl5b, portes en cours, NON commite, NON fusionne, inerte ; SL5b2 non commence ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL5a fusionnes (PR #4 a PR #30 ; derniere : PR #30,
 > merge 0995ff2). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
 > claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
 > par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
-> Restent aussi SL5b (bloque par M4/M4bis/M7), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
+> Restent aussi SL5b1 (ecrit, non commite : en attente de commit/PR) puis SL5b2 (session neuve), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -65,8 +65,6 @@
           sortie sans texte se retrouve depuis le journal (49 930 essais, 0,28 s).
           Sans gain aujourd'hui (journal 0600, compte sophia). Correctif possible :
           HMAC a cle hors journal ; a trancher par la personne.
-        - **P3** : M7 non mesure sous `agent: lecteur` (`agent_type` du fil principal) ;
-          une valeur autre ne donne que des refus.
         - `traiter` sans `principal` leve `TypeError` hors du `try` (appel Python
           seulement, `main` protege) ; `_journaliser_erreur` avale toute exception
           (au mieux), couvert par les bancs tant qu'ils restent.
@@ -312,18 +310,51 @@
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
         - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
     - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ; non
-      deploye, pas de branchement moteur) ; **SL5b BLOQUE** (mesures M4/M4bis/M7, a la personne).
-      - **claude-security SL5a : non lance** (fusion sans reponse de la personne) ; a reproposer avec SL5b.
+      deploye, pas de branchement moteur) ; **SL5b decoupe en SL5b1 puis SL5b2** (deux PR, session neuve
+      pour SL5b2 ; decision de la personne du 2026-11-14), branche `v0-2b2b-sl5b`, rien fusionne.
+      - **claude-security SL5a + SL5b1** : non lance (SL5a fusionne sans reponse de la personne) ; a lancer apres commit de SL5b1 (decision Q-E de la personne : sur SL5a+SL5b).
       - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
         `chmod` du compte apres classement -> traverse, rien rendu ; `ref_*` d'un fichier depose
         indiscernables sans MAC ; > 10 000 entrees -> `TROP_ENTREES`, rien rendu ; banc autre
         proprietaire reel exige root (saute sinon).
-      - **SL5b, bloque** par mesures M4 / M4bis / M7 (a la personne, sur la VM ; M4bis =
-        marqueur `additionalContext` `SessionStart`/`UserPromptSubmit` sous Remote Control, sans
-        fichier dans `<config>/projects`). **Contrat reporte** : referentiels charges garantis
-        par l'appelant (SF4) ; comptes a cles non IBAN (P1 c/d) ; uid remappe (userns) -> tout
-        MODE ; cout O(sorties x referentiels) vs delai du hook (P3) ; ligne de journal par
-        injection (Q6) ; `SessionStart` seul (Q3) ; budget 8000 / 10 000 entrees (Q4).
+      - **SL5b1 : ECRIT, non commite, non fusionne** (journal `debut_session` + crochet `SessionStart`).
+        Etat : code et tests ecrits dans l'arbre (`journal.py` : `Evenement.DEBUT_SESSION`,
+        `MOTIFS_DEBUT_SESSION` ; `crochet_claude_code.py` : `DEBUT_SESSION`, `_debut_session` ;
+        `tests/test_crochet_session.py` nouveau) ; 3 passes adverses (relecteur-hostile) closes, derniere
+        classe C5 corrigee (KB1 a KB3), aucune passe de plus ; portes en cours ; en attente de commit/PR.
+        **Inerte** tant que le rendu du profil n'appelle pas le crochet (SL5b2) : aucun effet au deploiement.
+        Niveau predit 2 ; plus grave C3 (echelle C3, C3, C5, remontee a la personne apres la passe 2, decision A).
+      - **SL5b2 : non commence** : rendu du profil `sophia` (`rendu_claude_code.py` : `SessionStart
+        --sorties <abs>`, matcher `*`, sans `onFailure`, Lecteur sans), lanceur `--sorties` (= `chemins.sorties`
+        resolu), `docs/EXPLOITATION.md` et `docs/DOMAINE.md` (D6). A y inscrire : **Q4 revisee** (decision (A)
+        de la personne, 2026-11-14 : objet stdout `SessionStart` borne a `PIPE_BUF`, 4096 octets, en un seul
+        `os.write` ; budget d'injection derive de `PIPE_BUF`, plus 8000 car. ; 10 000 entrees examinees
+        inchange) ; **residus du crochet** (latence bornee seulement par `DELAI_CROCHET_S` si le moteur ne
+        lit pas ; ligne `injecte` sans injection si echeance ou echec stdout apres la ligne ; mort du
+        processus en cours d'ecriture ; `SORTIES_REFUSEES` = toute `OSError` du rendu ; sortie publiee en
+        cours de session vue au prochain `SessionStart` ; `TROP_ENTREES` impose l'archivage) ; **retour arriere
+        de code avant C1** : un journal portant des lignes `debut_session` est altere pour le code d'avant
+        (`verifier_chaine`), C1 doit preceder tout deploiement de C3 ; **`sorties._RESERVE_COMPTE` a exposer**
+        (le crochet lit aujourd'hui ce nom prive, garde par un banc qui fige la relation budget/reserve).
+      - **Mesures VM a faire avant deploiement SL5b2** : nature et partage du fd 1 du crochet sous Bun
+        (sondes `p3/nature.js`, `p3/partage.js`) ; ce que fait le moteur du stdout d'un crochet tue ou
+        expire ; P3 : temps du crochet sur 10 000 sorties, bout en bout (< 1 s garder 2 s, 1-2 s a la
+        personne, > 2 s perte d'injection) ; `/clear` depuis le telephone declenche-t-il `SessionStart`
+        (Q-D) ; `PushNotification` sans `PreToolUse` ; `permission_mode` « auto » contre `MODES_REFUSES`
+        sous le lanceur reel (sinon tout `PreToolUse` de sophia refuse).
+      - **Restes hors lot (inscrits, non traites)** : hors `SessionStart`, un `permission_mode` non
+        hachable n'est refuse que par accident (`TypeError` -> `erreur_interne`), pas explicitement
+        (`entree_invalide`) (a trancher) ; `journal.ecrire` : `OSError` de `close()` apres write+fsync
+        traverse hors `JournalIndisponible` (code anterieur, docstring d'`ecrire` fausse) ; dette
+        mutant-ponctuel : `test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl` rouge dans
+        la copie du mutant, filtre aux fichiers du lot ignore par l'outil (MA/MB/MC verifies a la main).
+      - **Mesures du 2026-11-14 deja faites** (registre, « Mesures du 2026-11-14 ») : M7 interactif
+        (confiance refusee -> aucun crochet ; acceptee -> crochets, `agent_type` = l'agent, sans
+        `agent_id`), M4 (`agent: sophia` sous `--remote-control`), M4bis (`additionalContext`
+        `SessionStart` atteint le modele) ; mecanisme (c) confirme. Non mesure : `additionalContext`
+        > 10 000 car. Contrat reporte, inchange : referentiels charges garantis par l'appelant (SF4,
+        constantes identiques a la publication, banc d'egalite, lot futur) ; comptes a cles non IBAN (P1
+        c/d, clos pour SL5b) ; uid remappe (userns) -> `SORTIES` ; `SessionStart` seul (Q3).
     - **Decisions de la personne** : **2026-11-13 (apres SL4b2d fusionne)** : **pas de relance automatique apres refus `PUBLICATION` repetes** (sinon orphelins `non_retires` sans borne) ; lot SL4b2d-suite (module feuille de disjonction, `vidage.py` en `zones_de_risque`) ecrit, non fusionne. **2026-11-13 (SL4b2d)** : un seul bloc (P6 inclus) ; **V1**
       `vidage.py` neutre (lecture injectee, fabriquee par l'adaptateur) ; **V2** (B9) quarantaine
       disjointe de tout (rl boite, run, magasin, sorties, journal, config, home), par texte
@@ -412,7 +443,7 @@
   code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09) ; lanceur lance une fois en interactif le 2026-11-09 (demarre, journal 0 ligne ; commande dans `docs/EXPLOITATION.md` §2.5) ;
   mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
   `/home/aschnt/projets/registres/sophia-mesures-vm.md`, portees dans
-  `docs/DOMAINE.md`) ; restent M4 et M6-piece jointe, avec la personne (M4 n'attend plus la confiance). **Fait** (constate sur la machine) : VM `sophia` sur le NAS
+  `docs/DOMAINE.md`) ; reste M6-piece jointe, avec la personne (M7 interactif, M4, M4bis faites le 2026-11-14). **Fait** (constate sur la machine) : VM `sophia` sur le NAS
   TrueNAS 25.04 (PowerEdge R340) — Debian 13, 2 vCPU en mode CPU hote (Claude
   Code exige SSE4.2), 4 Go, zvol `tank/vms/sophia` 32 Go, demarrage automatique,
   virtio sur `eno1`, MAC fixee `00:a0:98:53:61:1f`, DHCP 192.168.0.149, rien
@@ -480,7 +511,7 @@
     **renouvelle `.credentials.json` a l'usage** (mesure le 2026-11-09, expiration
     portee au 2026-12-08) ; ne jamais le restaurer depuis une copie ;
   - **mesures avec la personne** (telephone ; protocoles dans le registre de
-    mesures) : M4 (`agent: sophia` sous `--remote-control`, dans un repertoire de test) et M6-piece jointe depuis le telephone (ou atterrit
+    mesures) : M6-piece jointe (M4 fait le 2026-11-14) depuis le telephone (ou atterrit
     le fichier, passe-t-il par `Read`, peut-il atteindre `boite_entree` sans
     `sophia-deposer`). M1, M2, M3, M5, M6-lecture : faites (2026-11-09) ;
     restes non mesures : `CLAUDE.local.md`, `AGENTS.md`, `omitClaudeMd`, session
@@ -538,11 +569,16 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   quelques octets de bytecode, banc deterministe impossible) ; nom ecrit sur un
   fd 1 rouvert par un `open` (aucun tel descripteur aujourd'hui).
 - **Mesures M7 a M11 sur la VM** : faites le 2026-11-09 en `-p` — M7 partielle
-  (principal sans `agent_id`, crochets sans confiance), M11 (contredit
+  (principal sans `agent_id`, crochets sans confiance ; M7 interactif fait le 2026-11-14), M11 (contredit
   l'ensemble ferme : D1 prise, traitee par SL1, fusionne : PR #4), lecture des reglages geres
-  (`disableSideloadFlags`). Restent : M7 en interactif, M8, M9, M10,
+  (`disableSideloadFlags`). Restent : M8, M9, M10,
   `allowManagedModsOnly`, effet de `claude --version` sur le config dir et sa
   duree, `O_RDWR|O_APPEND` sous `chattr +a`. Liste : `docs/EXPLOITATION.md` §5.
+- **Point ouvert PushNotification (mesure du 2026-11-14)** : le telephone affiche « Utilisation de
+  PushNotification » en tete de session Remote Control, alors qu'aucun `PreToolUse`/`PostToolUse` n'a ete
+  journalise de toute la session. Observe, non explique : outil du modele hors crochets, ou mecanisme du
+  moteur ? `PushNotification` est-il dans le `deny` gere (`/etc/claude-code/managed-settings.json`) : non
+  verifie. A determiner par la personne sur la VM.
 - **Canal de validation humaine** : a choisir en V0-8 (invite moteur, canal a
   nous, elicitation MCP ; mesure M10). Jusque-la, toute action a valider est
   refusee (`CanalAbsent`).
@@ -555,7 +591,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
     Correctif : distinguer l'`OSError` de `lstat` (« illisible : <chemin> ») ;
     §3.4 : « root, traversable par le compte, sans ecriture tierce ».
   - **Mesures VM non faites** : forme `sudo -u sophia -i env -C … claude` ; premisse
-    « pas de crochets avant confiance en interactif » (M7 reste) ; cle `projects`
+    « pas de crochets avant confiance en interactif » (mesuree le 2026-11-14) ; cle `projects`
     via lien symbolique.
   - **Contrainte D13** : le moteur exige la cle exacte (sans heritage) pour
     `allow`/`additionalDirectories` du projet, hooks/MCP de frontmatter d'agent et

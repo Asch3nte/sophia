@@ -348,6 +348,18 @@ def _hors_avant_outil(evenement, **champs):
     champs.setdefault("tool_use_id", "toolu_autre")
     if evenement in (Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL):
         return apres(evenement=evenement, **champs)
+    if evenement is Evenement.DEBUT_SESSION:
+        # SL5b C1 : constat sans objet, l'empreinte du texte injecte, ni outil ni
+        # identifiant d'appel (comme le crochet l'ecrit).
+        # SL5b1 K2 : son principal est celui de Sophia (la grammaire refuse tout autre).
+        champs["tool_use_id"] = ABSENT
+        champs.setdefault("principal", "sophia")
+        return apres(
+            evenement=evenement,
+            outil=ABSENT,
+            empreinte_entree=empreinte("texte injecte"),
+            **champs,
+        )
     return ligne(
         evenement=evenement,
         classe=SansObjet.SANS_OBJET,
@@ -378,6 +390,14 @@ def test_preuve_une_ligne_hors_avant_outil_au_principal_faux_est_ignoree(
 ):
     # V2 : un `PostToolUse` sans agent_type s'ecrit a appelant absent (vrai crochet,
     # passe adverse 1/3) ; ces lignes n'entrent pas dans la regle 2.
+    if evenement is Evenement.DEBUT_SESSION and champs.get("principal", "sophia") != (
+        "sophia"
+    ):
+        # K2 : le cas « principal faux » n'est plus constructible pour cet
+        # evenement : c'est un refus a la construction, pas une ligne ignoree.
+        with pytest.raises(ValueError):
+            _hors_avant_outil(evenement, **champs)
+        return
     intruse = _hors_avant_outil(evenement, **champs)
     exiger([lecture(), intruse, sortie()])
     exiger([intruse, lecture(), sortie(), intruse])

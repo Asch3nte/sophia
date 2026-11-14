@@ -2906,7 +2906,13 @@ def _commande_cinq(lieux, evenement, journal=None):
 
 
 def test_les_cinq_evenements_du_banc_sont_ceux_du_crochet():
-    assert set(EVENEMENT_JOURNAL) == set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS)
+    # SL5b C3 : SessionStart s'ajoute aux cinq, sous son propre argv (bancs SL5b1).
+    assert set(EVENEMENT_JOURNAL) == set(TOUS_EVENEMENTS)
+    assert set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS) | {"SessionStart"}
+    assert {k: v.value for k, v in cc.EVENEMENTS.items()} == {
+        **EVENEMENT_JOURNAL,
+        "SessionStart": "debut_session",
+    }
 
 
 @pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
@@ -3811,13 +3817,13 @@ def test_sl4b2a_un_nul_dans_le_nom_du_document_n_est_pas_une_forme_reconnue(lieu
 
 def test_sl4b2a_arguments_rend_le_document_de_l_argv_du_profil(lieux):
     lecteur = _argv_du_profil(lieux, DOC)
-    evenement, execution, journal, principal, document = cc._arguments(lecteur)
-    assert (evenement, principal, document) == (PRE, "lecteur", DOC)
+    evenement, execution, journal, principal, document, sorties = cc._arguments(lecteur)
+    assert (evenement, principal, document, sorties) == (PRE, "lecteur", DOC, None)
     assert (execution, journal) == (lieux["execution"], lieux["journal"])
     sans = cc._arguments(_argv_du_profil(lieux, None))
-    assert sans[3:] == ("lecteur", None)
+    assert sans[3:] == ("lecteur", None, None)
     sophia = cc._arguments(_argv_du_profil(lieux, None, principal="sophia"))
-    assert sophia[3:] == ("sophia", None)
+    assert sophia[3:] == ("sophia", None, None)
 
 
 def test_sl4b2a_traiter_refuse_un_document_mal_forme_ou_pour_sophia(lieux):
@@ -3935,3 +3941,45 @@ def test_sl4b2b_un_refus_autre_document_est_relu_chaine_et_defait_la_preuve(
     with pytest.raises(lc.LectureRefusee) as erreur:
         lc.exiger_preuve_crochet(sans_lecture, session=session, document=document)
     assert erreur.value.code is lc.CodeLecture.PREUVE_AUTRE_DOCUMENT
+
+
+# --- SL5b1 K1 : un permission_mode liste ou objet ne rend rien permissif hors session --
+# Sur SessionStart, le mode ne decide rien (voir test_crochet_session.py) ; ailleurs il
+# reste un refus : le correctif de K1 n'a pas le droit de rendre PERMIS un appel dont le
+# mode n'est pas une chaine.
+
+MODES_NON_CHAINE = [[], {}, [1], {"a": 1}]
+
+
+@pytest.mark.parametrize("mode", MODES_NON_CHAINE, ids=repr)
+def test_sl5b1_k1_un_mode_liste_ou_objet_reste_un_refus_sur_pretooluse(lieux, mode):
+    _permis(_appel(lieux, _deleguer()))  # temoin : l'appel est permis a mode chaine
+    donnees = _deleguer()
+    donnees["permission_mode"] = mode
+    _refuse(_appel(lieux, donnees))
+    assert _journal(lieux)[-1]["verdict"] == "refuse"
+
+
+@pytest.mark.parametrize("mode", MODES_NON_CHAINE, ids=repr)
+def test_sl5b1_k1_un_mode_liste_ou_objet_reste_un_refus_sur_permissionrequest(
+    lieux, mode
+):
+    donnees = {
+        **_deleguer(),
+        "permission_mode": mode,
+        "hook_event_name": "PermissionRequest",
+    }
+    issue = _appel(lieux, donnees, "PermissionRequest")
+    assert issue == Issue(0, REFUS_PERMISSION, "")
+    assert _journal(lieux)[-1]["verdict"] == "refuse"
+
+
+@pytest.mark.parametrize("mode", MODES_NON_CHAINE, ids=repr)
+def test_sl5b1_k1_un_mode_liste_ou_objet_reste_un_refus_sur_configchange(lieux, mode):
+    donnees = {
+        **_deleguer(),
+        "permission_mode": mode,
+        "hook_event_name": "ConfigChange",
+    }
+    _refuse(_appel(lieux, donnees, "ConfigChange"))
+    assert _journal(lieux)[-1]["verdict"] == "refuse"
