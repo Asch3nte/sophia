@@ -339,7 +339,12 @@
         (`entree_invalide`) (a trancher) ; `journal.ecrire` : `OSError` de `close()` apres write+fsync
         traverse hors `JournalIndisponible` (code anterieur, docstring d'`ecrire` fausse) ; dette
         mutant-ponctuel : `test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl` rouge dans
-        la copie du mutant, filtre aux fichiers du lot ignore par l'outil (MA/MB/MC verifies a la main).
+        la copie du mutant, filtre aux fichiers du lot ignore par l'outil (MA/MB/MC verifies a la main) ;
+        **banc instable, aussi en CI** : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`
+        a echoue sur la PR #33 (run 43634072441, 2026-11-14 : `FileNotFoundError` sur `tmp_path/pid.arrets`,
+        « moniteur sans pid »), alors que la PR ne touchait que du Markdown et que le meme code etait vert
+        sur main ; vert a la relance du job. Banc dependant du temps/de la charge (le rouge des copies de
+        mutant en est probablement la meme cause) : a stabiliser dans un lot a part, non commence.
       - **Mesures du 2026-11-14 deja faites** (registre, « Mesures du 2026-11-14 ») : M7 interactif
         (confiance refusee -> aucun crochet ; acceptee -> crochets, `agent_type` = l'agent, sans
         `agent_id`), M4 (`agent: sophia` sous `--remote-control`), M4bis (`additionalContext`
