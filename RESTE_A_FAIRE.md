@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@e3aa897 ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-14 (main@002154b ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL5b2 fusionnes (PR #4 a PR #34 ; derniere : PR #34,
 > merge e3aa897). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
@@ -30,7 +30,7 @@
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
-    fait sur SL4b1b (2026-11-12), fait sur SL4b2 entier (2026-11-13, a240370..921d6ba, 0 finding, verified). Niveau predit du lot 2, budget 3 passes par sous-lot.
+    fait sur SL4b1b (2026-11-12), fait sur SL4b2 entier (2026-11-13, a240370..921d6ba, 0 finding, verified), fait sur SL5 entier (2026-11-14 ; SL5a+b1 : 2f3e937..66d3466 ; SL5b2 : 66ab585..002154b ; 0 finding, verified). Niveau predit du lot 2, budget 3 passes par sous-lot.
     - **Delegation de Sophia, etat present (SL1 livre, PR #4, 9f81ec8)** : la
       delegation est permise vers comptable, operateur, contradicteur seuls
       (`run_in_background` admis a `false` seul). Entre SL1 et SL4b aucun document
@@ -312,14 +312,15 @@
     - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ; non
       deploye, pas de branchement moteur) ; SL5b1 **livre** (PR #32, 66ab585 ; archive ; non deploye,
       inerte) ; SL5b2 **livre** (PR #34, e3aa897 ; archive ; non deploye) ; restes ouverts ci-dessous.
+      claude-security fait sur SL5 entier (2026-11-14 ; SL5a+b1 : 2f3e937..66d3466 ; SL5b2 :
+      66ab585..002154b, relecture ciblee du diff) : 0 finding, verified.
       - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
         `chmod` du compte apres classement -> traverse, rien rendu ; `ref_*` d'un fichier depose
         indiscernables sans MAC ; > 10 000 entrees -> `TROP_ENTREES`, rien rendu ; banc autre
         proprietaire reel exige root (saute sinon).
       - **Restes ouverts de SL5b2** : `crochet_claude_code._rendre` lit encore `sorties._ligne_compte`
         (prive, constat C6 de la relecture) ; `sophia-deposer`
-        depose avant toute admission (documente, `declenchement.py`) ; **claude-security SL5b2 a lancer
-        (non lance)** ; mesures locales de la passe 1 (fd 1 = socket AF_UNIX bloquante ; hook > 10 s :
+        depose avant toute admission (documente, `declenchement.py`) ; mesures locales de la passe 1 (fd 1 = socket AF_UNIX bloquante ; hook > 10 s :
         demarrage retarde, rien injecte) a refaire sur VM sous Remote Control (voir mesures ci-dessous).
       - **Residus du crochet SL5b1** (inscrits dans EXPLOITATION §2.2, ouverts) : latence bornee seulement
         par `DELAI_CROCHET_S` si le moteur ne lit pas ; ligne `injecte` sans injection si echeance ou echec
