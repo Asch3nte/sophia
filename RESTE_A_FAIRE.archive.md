@@ -298,3 +298,7 @@
 ### V0-2b2b SL5 (SL5b2 et point RESERVE_COMPTE) — archive le 2026-11-14
 
 - ~~SL5b2 : rendu `SessionStart --sorties` du profil sophia, lanceur `--sorties`, `sorties.RESERVE_COMPTE` public (point « `_RESERVE_COMPTE` a exposer »), refus de `$` a l admission, EXPLOITATION/DOMAINE (D6, Q4 revisee)~~ ✅ **fait** (2026-11-14) — PR #34, merge e3aa897, commit d62aeba ; non deploye
+
+### V0-2b2b SL5 — Restes ouverts de SL5b2 — archive le 2026-11-14
+
+- ~~**claude-security SL5b2 a lancer (non lance)**~~ ✅ **fait** (2026-11-14) — plage 66ab585..002154b, effort medium, 0 finding, `verified` (rapport CLAUDE-SECURITY-20261114-224007) ; SL5a+SL5b1 aussi fait (2f3e937..66d3466, 0 finding, `verified`).
