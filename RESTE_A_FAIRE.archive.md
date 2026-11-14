@@ -279,3 +279,7 @@
 
 - ~~**D6 tranchee** (personne, 2026-11-13) : poussee par hook `SessionStart`, aucun outil de lecture donne a Sophia ; une sortie revalidee + canonique est une donnee structuree (inscrite `docs/DOMAINE.md`, D6). Decoupage SL5a / SL5b.~~ ✅ **fait** (2026-11-14) — PR #30, merge 0995ff2
 - ~~**SL5a** : `src/sophia/sorties.py` (`lire_sortie`, `lister_sorties`, `rendre_sorties`, avec `verifier_rebatie` de `sortie_lecteur.py`) ; `tests/test_sorties.py`, `tests/aide_echeance.py` ; zone dans `.claude/project.json` ; banc FIFO de `magasin.lire` (CR6). CR6 ramene a fait cote FIFO (orphelins portes par `magasin.retirer`).~~ ✅ **fait** (2026-11-14) — PR #30, merge 0995ff2, commit du lot 4e36a90 ; non deploye (pas de branchement moteur)
+
+### V0-2b2b SL2b (residuels) — archive le 2026-11-14
+
+- ~~**P3** : M7 non mesure sous `agent: lecteur` (`agent_type` du fil principal) ; une valeur autre ne donne que des refus.~~ ✅ **fait** (2026-11-14) — ferme par mesure (M7 interactif sur la VM, registre de mesures) : sous `agent: lecteur`, principal `agent_type` = « lecteur », sans `agent_id`. Mesure, pas fusion.

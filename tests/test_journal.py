@@ -586,13 +586,28 @@ def test_ecrivains_simultanes_en_processus(rep):
 #   - ailleurs : un Verdict ; un motif ssi refuse ; regle_fixe <=> sans_objet ;
 #     demande_permission et changement_config ne sont que des refus ;
 #     regle_fixe seulement sur ces deux evenements ;
-#   - erreur_interne : tous les champs bornes valent « - ».
+#   - erreur_interne : tous les champs bornes valent « - » ;
+#   - debut_session (registre sophia-sl5, SL5b C1) : constate + sans_objet, motif
+#     absent (sorties injectees), entree_invalide, appelant_inconnu, erreur_interne,
+#     sorties_refusees ou trop_entrees ; empreinte d'entree presente si et seulement
+#     si le motif est absent ;
+#   - sorties_refusees et trop_entrees : sur debut_session seul.
 
 APRES = {Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL}
 FIXES = {Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG}
 CLASSES = [*ClasseAction, SansObjet.SANS_OBJET]
 VERDICTS = [*Verdict, Constat.CONSTATE]
 MOTIFS = [None, *Motif, *MotifInterne]
+# Ecrits ici depuis le contrat (C1), pas depuis `journal.MOTIFS_DEBUT_SESSION`.
+MOTIFS_SESSION = {
+    None,
+    Motif.ENTREE_INVALIDE,
+    Motif.APPELANT_INCONNU,
+    MotifInterne.ERREUR_INTERNE,
+    MotifInterne.SORTIES_REFUSEES,
+    MotifInterne.TROP_ENTREES,
+}
+MOTIFS_SORTIES = {MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES}
 BORNES_ABSENTES = {
     "session": ABSENT,
     "appelant": ABSENT,
@@ -603,7 +618,31 @@ BORNES_ABSENTES = {
 }
 
 
-def _attendue(evenement, classe, verdict, motif):
+# SL5b1 K2 : sur `debut_session`, ni outil ni identifiant d'appel, et le principal de
+# Sophia -- sauf `erreur_interne`, ecrite au principal recu. `ecart` nomme le champ
+# que la combinaison pose a une valeur etrangere a ce contrat (None : conforme).
+ECARTS_SESSION = (None, "outil", "tool_use_id", "principal")
+ECART_POSE = {"outil": "Read", "tool_use_id": "toolu_01", "principal": "lecteur"}
+
+
+def _attendue(evenement, classe, verdict, motif, empreinte_presente=True, ecart=None):
+    # `erreur_interne` pose tous les champs bornes a « - », l'empreinte comprise.
+    presente = empreinte_presente and motif is not MotifInterne.ERREUR_INTERNE
+    if evenement is Evenement.DEBUT_SESSION:
+        if ecart == "principal" and motif is not MotifInterne.ERREUR_INTERNE:
+            return False
+        if ecart in ("outil", "tool_use_id"):
+            # Un champ borne etranger : refuse (sauf `erreur_interne`, qui les
+            # reecrit tous a « - » : l'ecart n'y est pas exprimable, voir _champs).
+            return False
+        return (
+            verdict is Constat.CONSTATE
+            and classe is SansObjet.SANS_OBJET
+            and motif in MOTIFS_SESSION
+            and presente == (motif is None)
+        )
+    if motif in MOTIFS_SORTIES:
+        return False
     if evenement in APRES:
         return (
             verdict is Constat.CONSTATE
@@ -622,16 +661,41 @@ def _attendue(evenement, classe, verdict, motif):
 
 
 def _combinaisons():
-    return list(itertools.product(Evenement, CLASSES, VERDICTS, MOTIFS))
+    # L'empreinte, l'outil, l'identifiant d'appel et le principal ne varient que sur
+    # `debut_session`, le seul evenement qui en juge ainsi.
+    # `erreur_interne` pose outil et identifiant a « - » : ces deux ecarts n'y existent pas.
+    return [
+        (evenement, classe, verdict, motif, presente, ecart)
+        for evenement, classe, verdict, motif in itertools.product(
+            Evenement, CLASSES, VERDICTS, MOTIFS
+        )
+        for presente in (
+            (True, False) if evenement is Evenement.DEBUT_SESSION else (True,)
+        )
+        for ecart in (
+            ECARTS_SESSION if evenement is Evenement.DEBUT_SESSION else (None,)
+        )
+        if not (
+            motif is MotifInterne.ERREUR_INTERNE and ecart in ("outil", "tool_use_id")
+        )
+    ]
 
 
-def _champs(evenement, classe, verdict, motif):
+def _champs(evenement, classe, verdict, motif, empreinte_presente=True, ecart=None):
     champs = {
         "evenement": evenement,
         "classe": classe,
         "verdict": verdict,
         "motif": motif,
     }
+    if evenement is Evenement.DEBUT_SESSION:
+        # Une ligne de debut de session conforme : ni outil ni identifiant d'appel.
+        champs["outil"] = ABSENT
+        champs["tool_use_id"] = ABSENT
+    if ecart is not None:
+        champs[ecart] = ECART_POSE[ecart]
+    if not empreinte_presente:
+        champs["empreinte_entree"] = ABSENT
     if motif is MotifInterne.ERREUR_INTERNE:
         champs.update(BORNES_ABSENTES)
     return champs
@@ -643,7 +707,13 @@ def test_les_enumerations_du_journal_ne_recoupent_aucune_valeur_de_la_politique(
     assert not politique & propres
     assert {m.value for m in Constat} == {"constate"}
     assert {m.value for m in SansObjet} == {"sans_objet"}
-    assert {m.value for m in MotifInterne} == {"regle_fixe", "erreur_interne"}
+    assert {m.value for m in MotifInterne} == {
+        "regle_fixe",
+        "erreur_interne",
+        "sorties_refusees",
+        "trop_entrees",
+    }
+    assert Evenement.DEBUT_SESSION.value == "debut_session"
 
 
 def test_toute_combinaison_incoherente_est_refusee_a_la_construction():
@@ -675,13 +745,21 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
     rep, journal_prive
 ):
     ecarts = []
-    for evenement, classe, verdict, motif in _combinaisons():
+    for combinaison in _combinaisons():
+        evenement, classe, verdict, motif, presente, ecart = combinaison
         champs = {
             "evenement": evenement.value,
             "classe": classe.value,
             "verdict": verdict.value,
             "motif": ABSENT if motif is None else motif.value,
         }
+        if evenement is Evenement.DEBUT_SESSION:
+            champs["outil"] = ABSENT
+            champs["tool_use_id"] = ABSENT
+        if ecart is not None:
+            champs[ecart] = ECART_POSE[ecart]
+        if not presente:
+            champs["empreinte_entree"] = ABSENT
         if motif is MotifInterne.ERREUR_INTERNE:
             champs.update(BORNES_ABSENTES)
         fichier = _forger(rep, **champs)
@@ -691,8 +769,8 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
         except JournalAltere as erreur:
             assert erreur.ligne == 1
             acceptee = False
-        if acceptee != _attendue(evenement, classe, verdict, motif):
-            ecarts.append(((evenement, classe, verdict, motif), acceptee))
+        if acceptee != _attendue(*combinaison):
+            ecarts.append((combinaison, acceptee))
         fichier.unlink()
         journal_prive(rep)  # `ecrire` ne cree plus le fichier
     assert ecarts == []
@@ -1206,3 +1284,159 @@ def test_les_deux_grammaires_ne_se_melent_pas(rep):
     # Temoin : les deux lignes d'origine, chacune seule, se relisent.
     assert verifier_chaine(_poser(rep, v2)) == 1
     assert verifier_chaine(_poser(rep, v1)) == 1
+
+
+# --- SL5b1 : la ligne `debut_session` (registre sophia-sl5, SL5b C1) ---------------
+#
+# Bancs ecrits depuis le cadrage SL5b (C1, « Bancs SL5b1 ») et la decision Q-B
+# (option A : pas de nouvelle VERSION). L'oracle exhaustif est `_attendue` plus haut ;
+# ici, les cas nommes qui le gardent lisiblement.
+
+TEXTE_INJECTE = "Sorties du Lecteur...\n" + '{"ecartees":0,"omises":0}\n'
+
+
+def _debut_session(**champs):
+    base = {
+        "evenement": Evenement.DEBUT_SESSION,
+        "outil": ABSENT,
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Constat.CONSTATE,
+        "motif": None,
+        "empreinte_entree": empreinte(TEXTE_INJECTE),
+        "tool_use_id": ABSENT,
+    }
+    base.update(champs)
+    return _entree(**base)
+
+
+def _debuts_coherents():
+    """Une ligne `debut_session` coherente par motif du contrat."""
+    lignes = [_debut_session()]
+    for motif in sorted(MOTIFS_SESSION - {None}, key=lambda m: m.value):
+        champs = {"motif": motif, "empreinte_entree": ABSENT}
+        if motif is MotifInterne.ERREUR_INTERNE:
+            champs.update(BORNES_ABSENTES)
+        lignes.append(_debut_session(**champs))
+    return lignes
+
+
+def test_sl5b1_chaque_ligne_debut_session_coherente_s_ecrit_et_se_relit(rep):
+    lignes = _debuts_coherents()
+    assert len(lignes) == 6
+    # Melees a d'autres familles : la chaine reste verte, ligne a ligne.
+    ecrire(rep, _entree())
+    for entree in lignes:
+        ecrire(rep, entree)
+        ecrire(rep, _entree(tool_use_id="toolu_02"))
+    assert verifier_chaine(rep / FICHIER) == 1 + 2 * len(lignes)
+    relues = [json.loads(x) for x in _lignes(rep)][1::2]
+    assert [x["evenement"] for x in relues] == ["debut_session"] * len(lignes)
+    assert {x["motif"] for x in relues} == {
+        ABSENT,
+        "entree_invalide",
+        "appelant_inconnu",
+        "erreur_interne",
+        "sorties_refusees",
+        "trop_entrees",
+    }
+    assert all(
+        (x["verdict"], x["classe"]) == ("constate", "sans_objet") for x in relues
+    )
+    assert relues[0]["empreinte_entree"] == empreinte(TEXTE_INJECTE)
+
+
+def test_sl5b1_la_relecture_par_repere_rend_les_lignes_debut_session(rep):
+    # C1 [S] : la relecture (relire_depuis) ne bute pas sur debut_session.
+    from sophia.journal import relire_depuis, reperer
+
+    ecrire(rep, _entree())
+    repere = reperer(rep, lire_attributs=avec_append)
+    lignes = _debuts_coherents()
+    for entree in lignes:
+        ecrire(rep, entree)
+    relues = relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append)
+    assert relues == tuple(lignes)
+
+
+@pytest.mark.parametrize(
+    "champs",
+    [
+        {"empreinte_entree": ABSENT},  # injecte sans empreinte
+        {"motif": MotifInterne.SORTIES_REFUSEES},  # echec avec empreinte
+        {"motif": MotifInterne.TROP_ENTREES},
+        {"motif": Motif.ENTREE_INVALIDE},
+        {"motif": Motif.APPELANT_INCONNU},
+        {"motif": Motif.JOURNAL_INDISPONIBLE, "empreinte_entree": ABSENT},
+        {"motif": Motif.ECHEANCE, "empreinte_entree": ABSENT},
+        {"motif": MotifInterne.REGLE_FIXE, "empreinte_entree": ABSENT},
+        {"motif": Motif.MODE_REFUSE, "empreinte_entree": ABSENT},
+        {"verdict": Verdict.PERMIS},
+        {"verdict": Verdict.REFUSE, "motif": Motif.APPELANT_INCONNU,
+         "empreinte_entree": ABSENT},
+        {"classe": ClasseAction.LECTURE},
+        {"classe": ClasseAction.INCONNUE, "motif": MotifInterne.ERREUR_INTERNE,
+         **BORNES_ABSENTES},
+        {"motif": MotifInterne.ERREUR_INTERNE, "empreinte_entree": ABSENT},  # bornes
+    ],
+    ids=lambda c: "-".join(f"{k}={getattr(v, 'value', v)}" for k, v in c.items())[:60],
+)  # fmt: skip
+def test_sl5b1_une_ligne_debut_session_incoherente_est_refusee(champs):
+    with pytest.raises(ValueError):
+        _debut_session(**champs)
+
+
+@pytest.mark.parametrize("motif", sorted(MOTIFS_SORTIES, key=lambda m: m.value))
+@pytest.mark.parametrize(
+    "evenement", [e for e in Evenement if e is not Evenement.DEBUT_SESSION], ids=str
+)
+def test_sl5b1_les_motifs_des_sorties_sont_refuses_hors_debut_session(evenement, motif):
+    # Sous chaque forme qui serait coherente pour un autre motif de l'evenement.
+    formes = [
+        {"verdict": Verdict.REFUSE, "classe": ClasseAction.INCONNUE},
+        {"verdict": Verdict.REFUSE, "classe": SansObjet.SANS_OBJET},
+        {"verdict": Constat.CONSTATE, "classe": SansObjet.SANS_OBJET},
+    ]
+    for forme in formes:
+        for empreinte_entree in (empreinte("x"), ABSENT):
+            with pytest.raises(ValueError):
+                _entree(
+                    evenement=evenement,
+                    motif=motif,
+                    empreinte_entree=empreinte_entree,
+                    **forme,
+                )
+
+
+def test_sl5b1_une_ligne_v1_debut_session_est_une_alteration(rep):
+    # Q-B option A : debut_session n'existait pas en v1 (comme la classe « sortie »).
+    apres_v1 = next(x for x in JOURNAL_V1 if b'"apres_outil"' in x)
+    (forgee,) = _rechainer(
+        [_modifier(apres_v1, evenement="debut_session", outil="-", tool_use_id="-")]
+    )
+    assert _altere(rep, forgee) == 1
+    # Meme ligne en echec : refusee aussi.
+    (echec,) = _rechainer(
+        [
+            _modifier(
+                apres_v1,
+                evenement="debut_session",
+                outil="-",
+                tool_use_id="-",
+                motif="sorties_refusees",
+                empreinte_entree="-",
+            )
+        ]
+    )
+    assert _altere(rep, echec) == 1
+    # Temoin : la ligne v1 d'origine se relit, et debut_session en v2 aussi.
+    assert verifier_chaine(_poser(rep, _rechainer([apres_v1])[0])) == 1
+    _poser(rep, b"")
+    ecrire(rep, _debut_session())
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+@pytest.mark.parametrize("motif", ["sorties_refusees", "trop_entrees"])
+def test_sl5b1_un_motif_des_sorties_forge_sur_un_autre_evenement_est_altere(rep, motif):
+    ecrire(rep, _entree(verdict=Verdict.REFUSE, motif=Motif.HORS_BOITE))
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, motif=motif)) == 1

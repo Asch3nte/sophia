@@ -70,7 +70,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from sophia.agents import NOM_AGENT, PRINCIPAUX
+from sophia.agents import AGENT_PRINCIPAL, NOM_AGENT, PRINCIPAUX
 from sophia.politique import ClasseAction, Motif, Verdict
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict
 
@@ -124,6 +124,9 @@ class Evenement(StrEnum):
     APRES_OUTIL = "apres_outil"
     ECHEC_OUTIL = "echec_outil"
     CHANGEMENT_CONFIG = "changement_config"
+    # Hook `SessionStart` du profil de Sophia : les sorties injectees, ou pourquoi
+    # rien ne l'a ete (registre sophia-sl5, contrat SL5b C1).
+    DEBUT_SESSION = "debut_session"
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -146,14 +149,37 @@ class MotifInterne(StrEnum):
     `REGLE_FIXE` : refus constant du crochet, sans decision (demande de permission,
     changement de configuration). `ERREUR_INTERNE` : la ligne attendue n'a pas pu se
     construire ; la ligne minimale ne porte alors aucune donnee de l'entree.
+    `SORTIES_REFUSEES` et `TROP_ENTREES` : un debut de session dont les sorties n'ont
+    pas pu se rendre : `SORTIES_REFUSEES` pour un repertoire refuse ou toute `OSError`
+    traversante du rendu, listage du repertoire ou sortie classee lisible
+    (descripteurs epuises, bail, module de securite, erreur d'entree-sortie),
+    `TROP_ENTREES` pour un nombre d'entrees depassant la borne (`sorties.CodeIllisible`) ;
+    sur ce seul evenement.
     """
 
     REGLE_FIXE = "regle_fixe"
     ERREUR_INTERNE = "erreur_interne"
+    SORTIES_REFUSEES = "sorties_refusees"
+    TROP_ENTREES = "trop_entrees"
 
 
 APRES_COUP = frozenset({Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL})
 REFUS_FIXES = frozenset({Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG})
+# Motifs d'une ligne `DEBUT_SESSION`, `None` : sorties injectees.
+MOTIFS_DEBUT_SESSION = frozenset(
+    {
+        None,
+        Motif.ENTREE_INVALIDE,
+        Motif.APPELANT_INCONNU,
+        MotifInterne.ERREUR_INTERNE,
+        MotifInterne.SORTIES_REFUSEES,
+        MotifInterne.TROP_ENTREES,
+    }
+)
+# Ce qu'aucun autre evenement ne porte.
+_MOTIFS_SORTIES = frozenset({MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES})
+# Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas (evenement).
+_EVENEMENTS_APRES_V1 = frozenset({Evenement.DEBUT_SESSION})
 
 
 class JournalIndisponible(Exception):
@@ -222,11 +248,31 @@ def _coherente(entree: Entree) -> bool:
     interne. Ailleurs : un `Verdict` ; motif present pour un refus et lui seul ;
     `REGLE_FIXE` seulement sur les refus fixes, et `SANS_OBJET` avec lui seul ; un
     refus fixe n'est jamais qu'un refus. `ERREUR_INTERNE` : tous les champs bornes
-    `ABSENT`.
+    `ABSENT`. Debut de session : `CONSTATE`, `SANS_OBJET`, un motif de
+    `MOTIFS_DEBUT_SESSION`, et une empreinte d'entree (celle du texte injecte) si et
+    seulement si le motif est absent ; ni outil ni identifiant d'appel ; le principal
+    de Sophia, sauf sur `ERREUR_INTERNE`, que le crochet ecrit au principal recu
+    (le crochet de l'adaptateur) ; `SORTIES_REFUSEES` et
+    `TROP_ENTREES` sur lui seul.
     """
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
         getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
     ):
+        return False
+    if entree.evenement is Evenement.DEBUT_SESSION:
+        return (
+            entree.verdict is Constat.CONSTATE
+            and entree.classe is SansObjet.SANS_OBJET
+            and entree.motif in MOTIFS_DEBUT_SESSION
+            and (entree.empreinte_entree != ABSENT) == (entree.motif is None)
+            and entree.outil == ABSENT
+            and entree.tool_use_id == ABSENT
+            and (
+                entree.principal == AGENT_PRINCIPAL
+                or entree.motif is MotifInterne.ERREUR_INTERNE
+            )
+        )
+    if entree.motif in _MOTIFS_SORTIES:
         return False
     if entree.evenement in APRES_COUP:
         return (
@@ -356,7 +402,8 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
 
     Rebatie puis comparee octet a octet : ordre des cles, blancs et valeurs compris.
     Une ligne de `VERSION_SANS_PRINCIPAL` n'a que sa grammaire d'alors : ni la cle
-    `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`).
+    `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`,
+    `_EVENEMENTS_APRES_V1`).
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
@@ -390,7 +437,9 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
         )
     except ValueError, TypeError:
         return None
-    if not attribuee and entree.classe in _CLASSES_APRES_V1:
+    if not attribuee and (
+        entree.classe in _CLASSES_APRES_V1 or entree.evenement in _EVENEMENTS_APRES_V1
+    ):
         return None
     # Une ligne attribuee porte une chaine : `None` ne vaut que pour l'ancienne.
     if attribuee and entree.principal is None:

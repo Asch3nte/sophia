@@ -38,8 +38,8 @@ Les contraintes non negociables, avec leur origine. Un invariant sans son
 Faits de chargement du moteur (Claude Code). M1, M2, M3, M5 et M6 (lecture en
 `-p`) sont mesures sur la VM le 2026-11-09, moteur 2.1.319, compte `sophia`,
 environnement du lanceur reproduit a la main (le lanceur lui-meme n'a pas ete
-lance) : registre `/home/aschnt/projets/registres/sophia-mesures-vm.md`. M4 et
-la piece jointe depuis le telephone (M6) attendent la personne.
+lance) : registre `/home/aschnt/projets/registres/sophia-mesures-vm.md`. M7 interactif, M4 et M4bis : mesures le 2026-11-14 (moteur 2.1.322, haiku, agents de test, registre).
+Seule la piece jointe depuis le telephone (M6) attend la personne.
 
 - `CLAUDE.md` d'un ancetre du repertoire courant est charge. Statut : Mesure
   (2026-11-09, registre de mesures, M1 : marqueur aleatoire cite avec sa source).
@@ -114,8 +114,8 @@ la piece jointe depuis le telephone (M6) attendent la personne.
 Gestes root, procedures et inventaire complet : `docs/EXPLOITATION.md`. Ici,
 seulement ce qui oriente une decision de conception. « Lu » = lu dans le binaire
 2.1.319 sans l'executer : pas une mesure. Mesures du 2026-11-09 (registre de
-mesures, en `-p` seulement) : M7 partielle, M11, lecture des reglages geres ;
-M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
+mesures, en `-p` seulement) : M7 en `-p`, M11, lecture des reglages geres ;
+M8 a M10 restent a faire (`RESTE_A_FAIRE.md`). M7 interactif, M4, M4bis : 2026-11-14.
 
 - **Frontiere de securite** (decision de la personne, 2026-11-09) : les
   garde-fous protegent contre le modele et contre les tiers, **pas** contre du
@@ -150,7 +150,8 @@ M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
   acceptee** (aucune entree `projects` pour le cwd, `hasTrustDialogAccepted`
   jamais pose, `-p` n'en ecrit pas). Statut : Mesure (2026-11-09, registre de
   mesures, M7). En interactif, les hooks ne s'executent pas tant que
-  `hasTrustDialogAccepted` n'est pas pose : Documente, non mesure (M7). Le
+  `hasTrustDialogAccepted` n'est pas pose : Mesure (2026-11-14, registre, M7 interactif : confiance refusee -> aucun crochet ;
+  acceptee -> SessionStart, UserPromptSubmit, Stop, `additionalContext` cite par le modele). Le
   lanceur refuse la session interactive sans ce drapeau pour son repertoire
   d'execution ou l'un de ses ancetres (heritage du moteur : lu dans le binaire
   2.1.321, non mesure ; D13) (V0-2b2b SL4a2, PR #10, 5841117, fusionnee ; EXPLOITATION.md §3.8 c) :
@@ -164,7 +165,9 @@ M8 a M10 et M7 interactif restent a faire (`RESTE_A_FAIRE.md`).
   `--agent`), **jamais d'`agent_id`** ; sous-agents : `agent_type` + `agent_id`
   (17 hex) sur tous leurs evenements, y compris leurs `PreToolUse`/`PostToolUse`.
   Statut : Mesure en `-p` (2026-11-09, registre de mesures, M7) ; sous
-  `--remote-control` : non mesure (M4).
+  `--remote-control` : Mesure (2026-11-14, registre, M4 : `agent_type` « sophia », sans `agent_id` ; M4bis :
+  `additionalContext` de SessionStart et UserPromptSubmit atteint le modele) ; interactif `agent: lecteur` : Mesure
+  (2026-11-14, M7). `additionalContext` > 10 000 car. : non mesure.
 - **Cles de `tool_input` d'`Agent`** : `{description, prompt, run_in_background,
   subagent_type}` ; `run_in_background` present 8 fois sur 8. Le crochet l'admet
   a `false` booleen seul (decision D1, 2026-11-09 ; code fusionne,
