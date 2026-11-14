@@ -52,8 +52,12 @@ TAILLE_MAX_SORTIE = 1029
 # Decision de la personne du 2026-11-13 (Q4) : au-dela, les sorties sont refusees
 # en bloc (`TROP_ENTREES`) plutot que tronquees dans un ordre que le repertoire choisit.
 MAX_ENTREES = 10_000
-# Decision de la personne du 2026-11-13 (Q4), en caracteres : sous le plafond de
-# 10 000 caracteres d'un `additionalContext` (documente, non mesure ; registre SL5).
+# Budget par defaut de `rendre_sorties`, en caracteres : la valeur de la decision Q4
+# de la personne (2026-11-13), sous le plafond de 10 000 caracteres d'un
+# `additionalContext` (documente, non mesure ; registre SL5). Ce n'est plus le budget
+# du crochet `SessionStart` : la decision (A) du 2026-11-14 borne son objet stdout a
+# `select.PIPE_BUF` octets, et il derive ses budgets de cette borne
+# (`crochet_claude_code._rendre`). Reste le defaut d'un appel direct.
 BUDGET_SORTIES = 8000
 LIBELLE_SORTIES = "sorties"
 
@@ -355,7 +359,9 @@ def _ligne_compte(omises: int, ecartees: int) -> str:
 
 
 # Les deux comptes portent sur des entrees examinees : chacun tient en `MAX_ENTREES`.
-_RESERVE_COMPTE = len(_ligne_compte(MAX_ENTREES, MAX_ENTREES))
+# Ce que tout budget de `rendre_sorties` reserve a la ligne de compte : son minimum,
+# et ce dont un appelant qui derive son budget a besoin (`crochet_claude_code._rendre`).
+RESERVE_COMPTE = len(_ligne_compte(MAX_ENTREES, MAX_ENTREES))
 
 
 def rendre_sorties(
@@ -386,10 +392,10 @@ def rendre_sorties(
     bail) ; echec ferme, rien rendu, `filename` reduit au nom ; un `TypeError`
     (`sorties` de mauvais type) aussi. Les referentiels sont copies une fois.
     """
-    if type(budget) is not int or budget < _RESERVE_COMPTE:
+    if type(budget) is not int or budget < RESERVE_COMPTE:
         raise ValueError("budget : entier au moins egal a la ligne de compte attendu")
     emetteurs, comptes = _exiger_referentiels(emetteurs, comptes)
-    disponible = budget - _RESERVE_COMPTE
+    disponible = budget - RESERVE_COMPTE
     lignes: list[str] = []
     omises = 0
     repertoire = _ouvrir_sorties(sorties)

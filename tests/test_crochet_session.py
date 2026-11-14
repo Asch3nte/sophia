@@ -1863,7 +1863,7 @@ def test_sl5b1_ka2_des_lignes_riches_en_caracteres_echappes_tiennent_sous_pipe_b
     compte = '{"ecartees":0,"omises":0}\n'
 
     def faux(sorties, *, budget, **_):
-        n = max(0, (budget - mod_sorties._RESERVE_COMPTE) // len(ligne))
+        n = max(0, (budget - mod_sorties.RESERVE_COMPTE) // len(ligne))
         return ligne * n + compte
 
     monkeypatch.setattr(mod_sorties, "rendre_sorties", faux)
@@ -1883,7 +1883,7 @@ def test_sl5b1_ka2_une_ligne_qui_ne_tient_pas_encodee_ne_depasse_jamais_pipe_buf
     compte = '{"ecartees":0,"omises":0}\n'
 
     def faux(sorties, *, budget, **_):
-        n = max(0, (budget - mod_sorties._RESERVE_COMPTE) // len(ligne))
+        n = max(0, (budget - mod_sorties.RESERVE_COMPTE) // len(ligne))
         return ligne * n + compte
 
     monkeypatch.setattr(mod_sorties, "rendre_sorties", faux)
@@ -1892,7 +1892,7 @@ def test_sl5b1_ka2_une_ligne_qui_ne_tient_pas_encodee_ne_depasse_jamais_pipe_buf
     contexte(issue)
 
 
-# --- KA2 : la relation avec sorties._RESERVE_COMPTE --------------------------------------
+# --- KA2 : la relation avec sorties.RESERVE_COMPTE --------------------------------------
 
 
 def test_sl5b1_ka2_la_reserve_couvre_la_plus_longue_ligne_de_comptes():
@@ -1906,7 +1906,7 @@ def test_sl5b1_ka2_la_reserve_couvre_la_plus_longue_ligne_de_comptes():
         )
         + "\n"
     )
-    assert len(plus_longue) <= mod_sorties._RESERVE_COMPTE
+    assert len(plus_longue) <= mod_sorties.RESERVE_COMPTE
 
 
 @pytest.mark.parametrize("facteur", [1, 2, 5])
@@ -1914,7 +1914,7 @@ def test_sl5b1_ka2_si_la_reserve_change_le_second_rendu_tient_toujours_sous_pipe
     lieux, monkeypatch, facteur
 ):
     monkeypatch.setattr(
-        mod_sorties, "_RESERVE_COMPTE", facteur * mod_sorties._RESERVE_COMPTE
+        mod_sorties, "RESERVE_COMPTE", facteur * mod_sorties.RESERVE_COMPTE
     )
     _referentiels_maximaux(monkeypatch)
     objets = _maximales(40)
@@ -2003,7 +2003,7 @@ def _optimum_et_injectees(rep, lignes, monkeypatch):
             rep,
             emetteurs=cc.EMETTEURS_SESSION,
             comptes=cc.COMPTES_SESSION,
-            budget=mod_sorties._RESERVE_COMPTE + sum(map(len, lignes[:k])),
+            budget=mod_sorties.RESERVE_COMPTE + sum(map(len, lignes[:k])),
         )
         if len(cc.injection(essai)) > select.PIPE_BUF:
             break
@@ -2131,7 +2131,7 @@ def test_sl5b1_kb1_residu_documente_bout_precharge_et_signal_pendant_le_blocage(
 # --- KB2 : cas « 60 sorties -> 7 tiennent » et balayage borne -----------------------------
 
 GRAINE_60_SORTIES = (
-    30  # optimum 7 ; la reserve `place - 2 * _RESERVE_COMPTE` n'en rend que 6
+    30  # optimum 7 ; la reserve `place - 2 * RESERVE_COMPTE` n'en rend que 6
 )
 
 

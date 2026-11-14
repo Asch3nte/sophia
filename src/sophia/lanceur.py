@@ -855,6 +855,9 @@ def commande_crochet() -> tuple[str, ...]:
     """
     if not sys.executable or not os.path.isabs(sys.executable):
         raise LancementRefuse(f"interpreteur introuvable : {sys.executable!r}")
+    # `command` du hook : meme refus que `_exiger_sans_dollar`, sans la valeur.
+    if "$" in sys.executable:
+        raise LancementRefuse("interpreteur : `$` interdit dans le chemin")
     return (sys.executable, "-I", "-m", MODULE_CROCHET)
 
 
@@ -1124,6 +1127,26 @@ class _Chemins:
     sorties: Path
 
 
+def _exiger_sans_dollar(chemins: Iterable[tuple[str, Path]]) -> None:
+    """`LancementRefuse` nommant l'option, jamais la valeur, si l'un des `chemins`,
+    resolu, contient `$`. N'ecrit rien.
+
+    Ce sont les chemins que `rendre_hooks` porte dans les hooks, resolus comme il les
+    recoit : un lien qui mene a un nom en `$` est refuse aussi. Le moteur substitue
+    `${CLAUDE_PROJECT_DIR}` dans `command` et `args` (mesures p3 et q4, registre
+    sophia-sl5, moteur 2.1.322) ; refuser tout `$` en couvre davantage que `${`
+    (q2, meme registre). La garde de `rendre_hooks` reste en filet ; ce refus-ci
+    nomme l'option (decision de la personne, 2026-11-14). A la premiere passe de
+    `_verifier_chemins` il arrive avant tout verrou et toute ecriture ; la
+    revalidation sous verrou (`_revalider_sous_verrou`) l'applique aussi, apres la
+    creation du verrou. L'interpreteur au Lecteur n'est pas ici : `lancer_lecteur`
+    le refuse en `PROFIL`, verrou tenu.
+    """
+    for argument, chemin in chemins:
+        if "$" in str(_resoudre(chemin)):
+            raise LancementRefuse(f"{argument} : `$` interdit dans le chemin")
+
+
 def _verifier_chemins(
     execution: Path,
     lecteur: Path,
@@ -1145,7 +1168,18 @@ def _verifier_chemins(
     d'execution, du magasin et des sorties n'est modifiable que par root ou ce compte
     (`_exiger_parent_sur`) ; celui du journal a sa propre garde
     (`exiger_journal_protege`).
+
+    Avant tout cela, `_exiger_sans_dollar` : les chemins qu'un hook porte ne
+    contiennent pas `$`.
     """
+    _exiger_sans_dollar(
+        (
+            ("--repertoire-execution", execution),
+            ("--repertoire-lecteur", lecteur),
+            ("--journal", journal),
+            ("--sorties", sorties),
+        )
+    )
     meme_execution = verifier_repertoire_execution(
         execution, depot=depot, home=home, contenu=CONTENU_EXECUTION_SOPHIA
     )
@@ -1318,7 +1352,8 @@ def preparer_lancement(
     ni ecrit. Puis le journal est exige tel que root le pose : ni son repertoire ni
     son fichier ne sont crees (`preparer_journal`, `exiger_journal_protege` ;
     `lire_attributs` et `parent_modifiable` remplacables pour les bancs). Les profils
-    nomment les chemins resolus : ils se rendent apres eux. La version du moteur se
+    nomment les chemins resolus : ils se rendent apres eux ; celui de sophia seul
+    porte les sorties (hook `SessionStart`, `rendre_hooks`). La version du moteur se
     lit en dernier, sous le verrou, avec l'environnement et le repertoire de la
     session (`version_moteur`, remplacable pour ne pas lancer le moteur) : profil et
     journal sont alors en place, `--version` ne trouve rien que la session ne
@@ -1348,6 +1383,7 @@ def preparer_lancement(
         commande_crochet=crochet,
         execution=chemins.execution,
         journal=chemins.journal,
+        sorties=chemins.sorties,
     )
     # Sans document : toute lecture est refusee jusqu'a ce que `lancer_lecteur`
     # reecrive le profil pour le document qu'il traite (registre SL4b2, decision A2).

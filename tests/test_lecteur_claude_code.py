@@ -5782,3 +5782,145 @@ def test_sl4b2e_9_verrou_tenu_est_systemique_dans_la_table():
 
     assert lc.classer_refus(lc.LectureRefusee(Code.VERROU_TENU)) is Issue.SYSTEMIQUE
     assert Code.VERROU_TENU is not Code.VERROU
+
+
+# --- SL5b2 R5 : `$` refuse a l'admission du Lecteur ; filet autour du rendu ------
+
+
+def _arbre_lecteur(racine):
+    vu = {}
+    for base, dirs, fichiers in os.walk(racine):
+        for n in dirs + fichiers:
+            p = os.path.join(base, n)
+            s = os.lstat(p)
+            vu[p] = (s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)
+    return vu
+
+
+def _chemin_a_dollar(monde, champ, nom):
+    """Un chemin de plus que le monde pose deja, rendu admissible hors son `$`."""
+    d = monde.srv / nom
+    d.mkdir(mode=0o700)
+    if champ == "journal":
+        fd = os.open(d / "journal.jsonl", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    if champ == "repertoire_lecteur":
+        (d / "boite_entree").mkdir(mode=0o700)
+    return d
+
+
+OPTION_DU_CHAMP = {
+    "journal": "--journal",
+    "execution": "--repertoire-execution",
+    "repertoire_lecteur": "--repertoire-lecteur",
+    "sorties": "--sorties",
+}
+CHAMPS_LECTEUR = ["journal", "execution", "repertoire_lecteur", "sorties"]
+
+
+@pytest.mark.parametrize("champ", CHAMPS_LECTEUR)
+def test_sl5b2_r5_temoin_le_chemin_sans_dollar_est_admis(monde, champ):
+    monde.magasin.mkdir(mode=0o700)
+    monde.sorties.mkdir(mode=0o700)
+    d = _chemin_a_dollar(monde, champ, "sans_dollar")
+    prep = monde.preparer(**{champ: d})
+    os.close(prep.verrou)
+
+
+@pytest.mark.parametrize("champ", CHAMPS_LECTEUR)
+@pytest.mark.parametrize("nom", ["a$b", "${CLAUDE_PROJECT_DIR}"])
+def test_sl5b2_r5_un_dollar_dans_un_chemin_du_lecteur_est_refuse_a_l_admission(
+    monde, champ, nom
+):
+    monde.magasin.mkdir(mode=0o700)
+    monde.sorties.mkdir(mode=0o700)
+    d = _chemin_a_dollar(monde, champ, "dollar" + nom)
+    avant = _arbre_lecteur(monde.racine)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(**{champ: d})
+    option = OPTION_DU_CHAMP[champ]
+    assert refus.value.code is Code.CHEMINS
+    cause = refus.value.__cause__
+    assert cause is not None
+    assert option in str(cause)
+    for texte in (str(refus.value), str(cause)):
+        assert "dollar" + nom not in texte
+        assert str(d) not in texte
+    assert _arbre_lecteur(monde.racine) == avant
+
+
+@pytest.mark.parametrize(
+    "erreur",
+    [
+        lambda: DefinitionInvalide("un chemin refuse par le rendu"),
+        lambda: UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogate"),
+    ],
+    ids=["DefinitionInvalide", "UnicodeEncodeError"],
+)
+def test_sl5b2_r5_filet_un_rendu_qui_leve_une_valueerror_est_refuse_profil(
+    monde, monkeypatch, erreur
+):
+    nom = monde.deposer()
+    prep = monde.preparer()
+
+    def casse(*a, **k):
+        raise erreur()
+
+    monkeypatch.setattr(lc, "rendre_profil", casse)
+    exiger_refus(monde, prep, nom, Code.PROFIL, profil_intact=False)
+    assert monde.versions_lues() == []
+    assert monde.lances() == []
+
+
+def test_sl5b2_r5_vider_rend_un_rapport_et_non_une_exception_sur_un_rendu_refuse(
+    monde, monkeypatch
+):
+    from sophia import vidage
+    from sophia.essais import Issue
+
+    nom, prep, _ = _b2(monde)
+
+    def casse(*a, **k):
+        raise DefinitionInvalide("un chemin refuse par le rendu")
+
+    monkeypatch.setattr(lc, "rendre_profil", casse)
+    # Journal vu protege (lire_attributs, Path -> int) : le refus atteint le rendu.
+    lire = lc.lecture_pour_vidage(
+        prep,
+        lire_attributs_journal=_ajout_seul,
+        lire_attributs=lambda fichier: FS_APPEND_FL,
+        parent_modifiable=lambda parent: False,
+        managed=monde.managed,
+        delai_s=DELAI_LONG,
+    )
+    rapport = vidage.vider(
+        prep.verrou,
+        quarantaine=_quarantaine_du_vidage(monde),
+        lire=lire,
+        **lc.lieux_du_vidage(prep),
+    )
+    assert rapport.arret is not None
+    assert rapport.arret[:3] == (nom, Issue.SYSTEMIQUE, Code.PROFIL)
+
+
+def test_sl5b2_s2_un_interpreteur_a_dollar_est_refuse_profil_sans_moteur(
+    monde, monkeypatch
+):
+    valeur = "/opt/dollar$bin/python"
+    nom = monde.deposer()
+    monde.magasin.mkdir(mode=0o700)
+    monde.sorties.mkdir(mode=0o700)
+    monkeypatch.setattr(sys, "executable", valeur)
+    prep = monde.preparer()
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.lancer(prep, nom)
+    assert refus.value.code is Code.PROFIL
+    cause = refus.value.__cause__
+    assert isinstance(cause, LancementRefuse)
+    assert not isinstance(cause, DefinitionInvalide)
+    assert "interpreteur" in str(cause)
+    for texte in (str(refus.value), str(cause)):
+        assert valeur not in texte
+        assert "dollar$bin" not in texte
+    assert monde.versions_lues() == []
+    assert monde.lances() == []

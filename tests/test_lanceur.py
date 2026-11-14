@@ -81,6 +81,7 @@ def rendre_profil(
     principal=AGENT_PRINCIPAL,
     execution=Path("/srv/sophia/run"),
     journal=Path("/srv/sophia/journal"),
+    sorties=Path("/srv/sophia/sorties"),
 ):
     """Le profil que rendrait le lanceur (celui de Sophia seul, SL2a), avec les
     chemins donnes. Sans chemins, des chemins fixes : suffit a un banc qui ne compare
@@ -91,6 +92,7 @@ def rendre_profil(
         commande_crochet=commande_crochet(),
         execution=execution,
         journal=journal,
+        sorties=sorties if principal == "sophia" else None,
     )
 
 
@@ -231,7 +233,9 @@ class Monde:
 
     def profil(self):
         """Le profil tel que le lanceur l'ecrit pour ce monde."""
-        return rendre_profil(execution=self.execution, journal=self.journal)
+        return rendre_profil(
+            execution=self.execution, journal=self.journal, sorties=self.sorties
+        )
 
     def profil_lecteur(self):
         """Le profil du Lecteur tel que le lanceur l'ecrit dans son execution."""
@@ -1696,7 +1700,9 @@ def test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare(
             monde,
             execution,
             config,
-            rendre_profil(execution=execution, journal=monde.journal),
+            rendre_profil(
+                execution=execution, journal=monde.journal, sorties=monde.sorties
+            ),
         )
 
 
@@ -3383,7 +3389,8 @@ def test_les_reglages_ecrits_portent_les_chemins_resolus_et_la_commande_du_croch
         assert crochet["args"][: len(attendu) - 1] == attendu[1:]
         assert crochet["args"][len(attendu) - 1] == evenement
         # SL2b : le lanceur ecrit le profil sophia, son crochet attend sophia.
-        assert crochet["args"][-6:] == [
+        # SL5b2 : seul SessionStart porte en plus --sorties (resolu).
+        fin = [
             "--execution",
             str(monde.execution),
             "--journal",
@@ -3391,6 +3398,9 @@ def test_les_reglages_ecrits_portent_les_chemins_resolus_et_la_commande_du_croch
             "--principal",
             "sophia",
         ]
+        if evenement == "SessionStart":
+            fin += ["--sorties", str(monde.sorties)]
+        assert crochet["args"][-len(fin) :] == fin
 
 
 def test_main_passe_le_journal_au_lancement_et_le_cree(
@@ -6613,3 +6623,115 @@ def test_sl4b2e_8_seconde_prise_du_meme_processus_epuise_l_attente_puis_refuse(
     finally:
         os.close(premier)
     exiger_libre(enfants, execution)
+
+
+# --- SL5b2 : --sorties du hook SessionStart --------------------------------------
+
+
+def _args_sorties(execution: Path) -> dict[str, list[str]]:
+    """evenement -> arguments `--sorties` du settings ecrit (vide si absent)."""
+    reglages = json.loads((execution / ".claude" / "settings.json").read_text())
+    rendu = {}
+    for evenement, entrees in reglages["hooks"].items():
+        for entree in entrees:
+            for crochet in entree["hooks"]:
+                args = crochet["args"]
+                rendu[evenement] = [
+                    args[i + 1] for i, a in enumerate(args) if a == "--sorties"
+                ]
+    return rendu
+
+
+def test_sl5b2_le_profil_sophia_ecrit_porte_sorties_sur_le_seul_sessionstart(monde):
+    monde.preparer_puis_liberer()
+    rendu = _args_sorties(monde.execution)
+    assert rendu.pop("SessionStart") == [str(monde.sorties)]
+    assert all(v == [] for v in rendu.values()) and rendu
+
+
+def test_sl5b2_le_chemin_rendu_est_le_chemin_resolu_meme_par_un_lien(monde):
+    reel = monde.srv / "reel_sorties"
+    reel.mkdir(mode=0o700)
+    lien = monde.srv / "lien_sorties"
+    lien.symlink_to(reel)
+    monde.preparer_puis_liberer(sorties=lien)
+    (valeur,) = _args_sorties(monde.execution)["SessionStart"]
+    assert valeur == str(reel.resolve())
+    assert valeur != str(lien)
+
+
+def test_sl5b2_le_profil_du_lecteur_ecrit_ne_porte_aucun_sorties_ni_sessionstart(monde):
+    monde.preparer_puis_liberer()
+    reglages = json.loads((monde.lecteur / ".claude" / "settings.json").read_text())
+    assert "SessionStart" not in reglages["hooks"]
+    assert "--sorties" not in json.dumps(reglages)
+
+
+# --- SL5b2 R1 : un `$` dans un chemin rendu dans un hook est refuse --------------
+
+
+# --- SL5b2 R4 : un `$` dans un chemin est refuse A L'ADMISSION (decision 2026-11-14) ---
+# Le refus de rendu (R1) reste en filet (test_rendu_claude_code) ; ici, le lanceur
+# refuse avant le verrou et avant toute ecriture, par son refus type, en nommant
+# l'option (jamais la valeur).
+
+
+def _arbre_du_monde(racine):
+    vu = {}
+    for base, dirs, fichiers in os.walk(racine):
+        for n in dirs + fichiers:
+            p = os.path.join(base, n)
+            s = os.lstat(p)
+            vu[p] = (s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)
+    return vu
+
+
+@pytest.mark.parametrize(
+    "champ", ["sorties", "execution", "journal", "repertoire_lecteur"]
+)
+@pytest.mark.parametrize("valeur", ["a$b", "${CLAUDE_PROJECT_DIR}"])
+def test_sl5b2_r4_un_dollar_dans_un_chemin_est_refuse_a_l_admission(
+    monde, champ, valeur
+):
+    cible = monde.srv / ("dollar" + valeur)
+    if champ == "journal":
+        cible.mkdir(mode=0o700)
+    monde.poser_confiance(None, cible if champ == "execution" else None)
+    avant = _arbre_du_monde(monde.racine)
+    with pytest.raises(LancementRefuse) as info:
+        monde.preparer(confiance=False, **{champ: cible})
+    assert not isinstance(info.value, DefinitionInvalide)
+    message = str(info.value)
+    assert "--" + champ.replace("_", "-") in message or champ in message
+    assert "dollar" + valeur not in message
+    assert str(cible) not in message
+    assert _arbre_du_monde(monde.racine) == avant
+
+
+@pytest.mark.parametrize(
+    "champ", ["sorties", "execution", "journal", "repertoire_lecteur"]
+)
+def test_sl5b2_r4_temoin_le_meme_chemin_sans_dollar_est_admis(monde, champ):
+    cible = monde.srv / "dollar_absent"
+    if champ == "journal":
+        cible.mkdir(mode=0o700)
+    monde.poser_confiance(None, cible if champ == "execution" else None)
+    monde.preparer_puis_liberer(confiance=False, **{champ: cible})
+
+
+def test_sl5b2_s2_un_interpreteur_a_dollar_est_refuse_par_le_lanceur(
+    monde, monkeypatch
+):
+    # Tue le mutant `if "$" in sys.executable:` -> `if False:` : sans ce refus
+    # propre, seul le filet du rendu leve (DefinitionInvalide, hors contrat).
+    valeur = "/opt/dollar$bin/python"
+    monde.poser_confiance()
+    monkeypatch.setattr(sys, "executable", valeur)
+    avant = _arbre_du_monde(monde.racine)
+    with pytest.raises(LancementRefuse) as info:
+        monde.preparer(confiance=False)
+    assert not isinstance(info.value, DefinitionInvalide)
+    assert "interpreteur" in str(info.value)
+    assert valeur not in str(info.value)
+    assert "dollar$bin" not in str(info.value)
+    assert _arbre_du_monde(monde.racine) == avant
