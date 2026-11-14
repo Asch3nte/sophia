@@ -1,12 +1,12 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-13 (main@176fb02 ; SL4b2 a..f TOUS FUSIONNES, b..f non deployes ; prochain lot de code : SL5)
+> Mis a jour le 2026-11-14 (main@2f3e937 ; SL4b2 a..f fusionnes, b..f non deployes ; SL5 decoupe : SL5a ecrit, NON commite, branche `v0-2b2b-sl5` ; SL5b bloque par M4/M4bis/M7 ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL4b2f fusionnes (PR #4 a PR #28 ; derniere : PR #28,
 > merge 176fb02). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
 > claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
 > par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
-> Restent aussi SL5, V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
+> Restent aussi SL5 (SL5a ecrit non commite, SL5b bloque), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -311,11 +311,27 @@
         - acceptes : retour arriere apres une ligne `autre_document` -> l'ancien code voit
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
         - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
-    - **SL5 Lecture des sorties par Sophia** : decision D6 puis garde ; banc FIFO de
-      `lire` (CR6, testeur seul). Mesures avant : M7 interactif, M4. Contrainte : `Read`
-      => `CONTENU_NON_FIABLE` (`CAPACITES_PAR_OUTIL`) -> la regle de deux refuse ; la
-      capacite « lecture de sorties typees » n'est pas cadree, ce n'est pas a
-      l'implementeur de l'inventer.
+    - **SL5 Lecture des sorties par Sophia** : **SL5a ECRIT, NON COMMITE, NON FUSIONNE**
+      (branche `v0-2b2b-sl5`, valide par les portes et 2 passes adverses) ; **SL5b BLOQUE**
+      (mesures M4/M4bis/M7). Rien n'est archive : toute l'entree reste ouverte.
+      - **D6 tranchee** (personne, 2026-11-13) : poussee par hook `SessionStart`, aucun outil
+        de lecture donne a Sophia ; une sortie revalidee + canonique est une donnee structuree
+        (inscrite `docs/DOMAINE.md`, D6). Decoupage SL5a / SL5b.
+      - **SL5a, livre dans l'arbre** : `src/sophia/sorties.py` (`lire_sortie`, `lister_sorties`,
+        `rendre_sorties`, avec `verifier_rebatie` de `sortie_lecteur.py`) ; `tests/test_sorties.py`,
+        `tests/aide_echeance.py` ; zone dans `.claude/project.json` ; banc FIFO de `magasin.lire`
+        (CR6) dans `tests/test_magasin.py`. CR6 ramene a fait cote FIFO (orphelins portes par
+        `magasin.retirer`) : **a archiver seulement au merge**.
+      - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
+        `chmod` du compte apres classement -> traverse, rien rendu ; `ref_*` d'un fichier depose
+        indiscernables sans MAC ; > 10 000 entrees -> `TROP_ENTREES`, rien rendu ; banc autre
+        proprietaire reel exige root (saute sinon).
+      - **SL5b, bloque** par mesures M4 / M4bis / M7 (a la personne, sur la VM ; M4bis =
+        marqueur `additionalContext` `SessionStart`/`UserPromptSubmit` sous Remote Control, sans
+        fichier dans `<config>/projects`). **Contrat reporte** : referentiels charges garantis
+        par l'appelant (SF4) ; comptes a cles non IBAN (P1 c/d) ; uid remappe (userns) -> tout
+        MODE ; cout O(sorties x referentiels) vs delai du hook (P3) ; ligne de journal par
+        injection (Q6) ; `SessionStart` seul (Q3) ; budget 8000 / 10 000 entrees (Q4).
     - **Decisions de la personne** : **2026-11-13 (apres SL4b2d fusionne)** : **pas de relance automatique apres refus `PUBLICATION` repetes** (sinon orphelins `non_retires` sans borne) ; lot SL4b2d-suite (module feuille de disjonction, `vidage.py` en `zones_de_risque`) ecrit, non fusionne. **2026-11-13 (SL4b2d)** : un seul bloc (P6 inclus) ; **V1**
       `vidage.py` neutre (lecture injectee, fabriquee par l'adaptateur) ; **V2** (B9) quarantaine
       disjointe de tout (rl boite, run, magasin, sorties, journal, config, home), par texte
@@ -641,9 +657,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
 - **Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Non commence.
 
+- **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
+- **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Dette : `tests.unites` du manifeste trop large** : `{"src/sophia/": "tests/"}` rattache
   tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
-  (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.
+  (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.
 
 ## Bloque
 
