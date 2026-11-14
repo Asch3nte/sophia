@@ -3660,6 +3660,9 @@ def _argv_du_profil(lieux, document, principal="lecteur", evenement=PRE):
         execution=lieux["execution"],
         journal=lieux["journal"],
         document=document,
+        sorties=(lieux["execution"].parent / "sorties")
+        if principal == "sophia"
+        else None,
     )
     reglages = json.loads(profil.fichiers_execution[".claude/settings.json"])
     ((groupe),) = reglages["hooks"][evenement]

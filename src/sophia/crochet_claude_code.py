@@ -712,7 +712,8 @@ def _rendre(sorties: Path) -> str:
     rendu. Sinon, ses
     lignes sont prises dans l'ordre tant que leur longueur echappee tient avec la
     longueur echappee de la ligne de comptes maximale (`sorties._ligne_compte` a
-    `MAX_ENTREES` : 39 octets, mesure ; ligne d'entiers, sans controle ni DEL), et un second rendu recoit pour budget leur longueur brute plus cette reserve :
+    `MAX_ENTREES` : 39 octets, mesure ; ligne d'entiers, sans controle ni DEL), et un second rendu recoit pour budget leur longueur brute plus
+    `sorties.RESERVE_COMPTE` :
     `rendre_sorties` en retient exactement ces lignes (`disponible` tombe a zero
     apres elles, sorties.py `rendre_sorties`, lu), dans le meme ordre si le
     repertoire n'a pas change entre les deux. Au plus deux rendus, sous l'echeance.
@@ -747,7 +748,7 @@ def _rendre(sorties: Path) -> str:
     place = select.PIPE_BUF - len(injection(EN_TETE))
     texte = rendu(place)
     if len(injection(texte)) > select.PIPE_BUF:
-        reserve = module_sorties._RESERVE_COMPTE
+        reserve = module_sorties.RESERVE_COMPTE
         # La ligne de comptes que le second rendu ecrira est au plus la maximale.
         reste = place - _echappee(
             module_sorties._ligne_compte(

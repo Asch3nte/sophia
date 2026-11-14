@@ -459,7 +459,10 @@ def lancer_lecteur(
             document=nom,
         )
         ecrire_profil_lecteur(chemins.lecteur, profil)
-    except (LancementRefuse, OSError) as erreur:
+    # `ValueError` : `DefinitionInvalide` du rendu (dont sa garde de `$`, en filet
+    # derriere `_verifier_chemins`), `UnicodeEncodeError` d'un chemin non UTF-8
+    # (ecriture en utf-8 strict, `lanceur._remplacer_profil`, lu).
+    except (LancementRefuse, OSError, ValueError) as erreur:
         raise LectureRefusee(CodeLecture.PROFIL) from erreur
     try:
         verifier_version_moteur(

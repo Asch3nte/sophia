@@ -44,6 +44,13 @@ from sophia.sortie_lecteur import SCHEMA_LECTEUR
 COMMANDE = ("/opt/sophia/venv/bin/python", "-I", "-m", "sophia.crochet_claude_code")
 EXECUTION = Path("/srv/sophia/run")
 JOURNAL = Path("/srv/sophia/journal")
+SORTIES = Path("/srv/sophia/sorties")
+
+
+def _sorties_de(principal):
+    """Le profil sophia exige un chemin absolu des sorties ; tout autre principal
+    n'en recoit jamais (SL5b2)."""
+    return SORTIES if principal == "sophia" else None
 
 
 def rendre_profil(agents=None, principal="sophia"):
@@ -53,6 +60,7 @@ def rendre_profil(agents=None, principal="sophia"):
         commande_crochet=COMMANDE,
         execution=EXECUTION,
         journal=JOURNAL,
+        sorties=_sorties_de(principal),
     )
 
 
@@ -62,6 +70,7 @@ def rendre_settings_projet(principal="sophia"):
         commande_crochet=COMMANDE,
         execution=EXECUTION,
         journal=JOURNAL,
+        sorties=_sorties_de(principal),
     )
 
 
@@ -632,6 +641,7 @@ p = rendre_profil(
     commande_crochet=("/opt/x/python", "-I", "-m", "m"),
     execution=Path("/srv/x/run"),
     journal=Path("/srv/x/journal"),
+    sorties=Path("/srv/x/sorties") if sys.argv[1] == "sophia" else None,
 )
 sys.stdout.write(json.dumps([dict(p.fichiers_execution), p.settings_utilisateur]))
 """
@@ -665,6 +675,7 @@ def test_aucun_chemin_ni_horodatage_dans_le_rendu():
     for chemin, texte in rendre_profil().fichiers_execution.items():
         if chemin == ".claude/settings.json":
             texte = texte.replace(str(EXECUTION), "").replace(str(JOURNAL), "")
+            texte = texte.replace(str(SORTIES), "")
             texte = texte.replace(COMMANDE[0], "")
         assert not re.search(r"/home/|/srv/|/tmp/|/opt/|\b20\d\d-\d\d-\d\d", texte)
 
@@ -827,7 +838,11 @@ def hooks_rendus(
     commande=COMMANDE, execution=EXECUTION, journal=JOURNAL, principal="sophia"
 ):
     return rendre_hooks(
-        commande, execution=execution, journal=journal, principal=principal
+        commande,
+        execution=execution,
+        journal=journal,
+        principal=principal,
+        sorties=_sorties_de(principal),
     )
 
 
@@ -839,7 +854,9 @@ def crochet_de(evenement, **kw):
 
 
 def test_les_hooks_couvrent_exactement_les_cinq_evenements():
-    assert sorted(hooks_rendus()) == sorted(EVENEMENTS)
+    # SL5b2 : le Lecteur garde exactement les cinq ; Sophia ajoute SessionStart.
+    assert sorted(hooks_rendus(principal="lecteur")) == sorted(EVENEMENTS)
+    assert sorted(hooks_rendus()) == sorted([*EVENEMENTS, "SessionStart"])
 
 
 @pytest.mark.parametrize("evenement", EVENEMENTS)
@@ -948,7 +965,7 @@ def test_le_hook_ne_passe_pas_les_chemins_par_l_environnement(evenement):
 
 
 def test_un_chemin_a_metacaracteres_reste_un_seul_argument_intact():
-    execution = Path("/srv/a b;rm -rf $HOME/`id`/run")
+    execution = Path("/srv/a b;rm -rf %HOME%/`id`/run")
     journal = Path("/srv/j'\"\n&&x/journal")
     args = crochet_de("PreToolUse", execution=execution, journal=journal)["args"]
     assert args[args.index("--execution") + 1] == str(execution)
@@ -1035,6 +1052,7 @@ def test_les_chemins_et_la_commande_donnes_changent_le_rendu():
         commande_crochet=COMMANDE,
         execution=Path("/srv/autre/run"),
         journal=JOURNAL,
+        sorties=SORTIES,
     )
     assert autre != base and "/srv/autre/run" in autre and "/srv/autre/run" not in base
     autre = rendre_settings_projet_pour(
@@ -1042,6 +1060,7 @@ def test_les_chemins_et_la_commande_donnes_changent_le_rendu():
         commande_crochet=COMMANDE,
         execution=EXECUTION,
         journal=Path("/srv/autre/j"),
+        sorties=SORTIES,
     )
     assert "/srv/autre/j" in autre and "/srv/autre/j" not in base
     autre = rendre_settings_projet_pour(
@@ -1049,6 +1068,7 @@ def test_les_chemins_et_la_commande_donnes_changent_le_rendu():
         commande_crochet=("/usr/bin/python3", *COMMANDE[1:]),
         execution=EXECUTION,
         journal=JOURNAL,
+        sorties=SORTIES,
     )
     assert "/usr/bin/python3" in autre and "/usr/bin/python3" not in base
 
@@ -1478,7 +1498,7 @@ AUTRE_DOC = hashlib.sha256(b"autre").hexdigest() + ".txt"
 def _hooks(principal, document=None):
     return rendre_hooks(
         COMMANDE, execution=EXECUTION, journal=JOURNAL, principal=principal,
-        document=document,
+        document=document, sorties=_sorties_de(principal),
     )  # fmt: skip
 
 
@@ -1510,7 +1530,10 @@ def test_sl4b2a_sans_document_aucun_hook_du_lecteur_ne_porte_le_drapeau():
 def test_sl4b2a_les_hooks_de_sophia_ne_portent_jamais_le_drapeau():
     for evenement, args in _args_par_evenement(_hooks("sophia")).items():
         assert "--document" not in args, evenement
-        assert args[-2:] == ["--principal", "sophia"], evenement
+        if evenement == "SessionStart":  # SL5b2 : --sorties suit le principal
+            assert args[-4:-2] == ["--principal", "sophia"], evenement
+        else:
+            assert args[-2:] == ["--principal", "sophia"], evenement
 
 
 def test_sl4b2a_le_document_ne_change_que_les_args_des_hooks():
@@ -1649,3 +1672,235 @@ def test_sl4b2a_le_deny_du_lecteur_est_le_meme_avec_et_sans_document():
 
     assert deny(DOC) == deny(None)
     assert "allow" not in deny(DOC)
+
+
+# --- SL5b2 : SessionStart du profil sophia, --sorties ----------------------------
+
+import hashlib as _hashlib
+
+from sophia import crochet_claude_code as _cc
+from sophia.rendu_claude_code import DELAI_CROCHET_S
+
+# Empreinte de `rendre_settings_managed()` sur main@b1ba020 (mesuree sur
+# `git show main:src/sophia/rendu_claude_code.py`, identique a l'actuel) : SL5b2 ne
+# doit pas le toucher. Figee plutot que lue dans git : le banc ne depend pas de la
+# presence de la branche main.
+EMPREINTE_MANAGED_MAIN = (
+    "6365e908280935e9a653a30c46cfa9c19259eb86758bef3636bc715d283c56f4"
+)
+DOC_SL5B2 = _hashlib.sha256(b"x").hexdigest() + ".pdf"
+
+
+def _crochets_sophia(**kw):
+    return hooks_rendus(**kw)
+
+
+def _commandes(hooks):
+    for evenement, entrees in hooks.items():
+        for entree in entrees:
+            for crochet in entree["hooks"]:
+                yield evenement, crochet
+
+
+def test_sl5b2_sophia_porte_un_seul_sessionstart_sur_tout_sans_onfailure():
+    entrees = hooks_rendus()["SessionStart"]
+    assert len(entrees) == 1 and entrees[0]["matcher"] == "*"
+    (crochet,) = entrees[0]["hooks"]
+    assert crochet["timeout"] == DELAI_CROCHET_S
+    assert "onFailure" not in crochet
+    assert crochet["command"] == COMMANDE[0]
+
+
+def test_sl5b2_la_commande_sessionstart_se_termine_par_les_neuf_arguments():
+    (crochet,) = hooks_rendus()["SessionStart"][0]["hooks"]
+    assert crochet["args"][: len(COMMANDE) - 1] == list(COMMANDE[1:])
+    assert crochet["args"][len(COMMANDE) - 1 :] == [
+        "SessionStart",
+        "--execution", str(EXECUTION),
+        "--journal", str(JOURNAL),
+        "--principal", "sophia",
+        "--sorties", str(SORTIES),
+    ]  # fmt: skip
+
+
+def test_sl5b2_le_crochet_accepte_l_argv_du_sessionstart_rendu():
+    (crochet,) = hooks_rendus()["SessionStart"][0]["hooks"]
+    argv = crochet["args"][len(COMMANDE) - 1 :]
+    assert _cc._arguments(argv) == (
+        "SessionStart", EXECUTION, JOURNAL, "sophia", None, SORTIES,
+    )  # fmt: skip
+
+
+def test_sl5b2_aucun_autre_hook_ne_porte_sorties():
+    for principal in ("sophia", "lecteur"):
+        for evenement, crochet in _commandes(hooks_rendus(principal=principal)):
+            if principal == "sophia" and evenement == "SessionStart":
+                assert crochet["args"].count("--sorties") == 1
+            else:
+                assert "--sorties" not in crochet["args"], (principal, evenement)
+        reglages = json.loads(
+            rendre_profil(principal=principal).fichiers_execution[
+                ".claude/settings.json"
+            ]
+        )
+        for evenement, crochet in _commandes(reglages["hooks"]):
+            assert ("--sorties" in crochet["args"]) == (
+                principal == "sophia" and evenement == "SessionStart"
+            )
+
+
+def test_sl5b2_le_lecteur_n_a_aucun_sessionstart_meme_reecrit_par_document():
+    assert "SessionStart" not in hooks_rendus(principal="lecteur")
+    avec = rendre_hooks(
+        COMMANDE, execution=EXECUTION, journal=JOURNAL, principal="lecteur",
+        document=DOC_SL5B2,
+    )  # fmt: skip
+    assert "SessionStart" not in avec
+    assert all("--sorties" not in c["args"] for _, c in _commandes(avec))
+
+
+def test_sl5b2_les_reglages_et_le_profil_sophia_portent_le_sessionstart():
+    projet_ = projet()
+    assert projet_["hooks"]["SessionStart"] == hooks_rendus()["SessionStart"]
+    profil = json.loads(rendre_profil().fichiers_execution[".claude/settings.json"])
+    assert profil["hooks"]["SessionStart"] == hooks_rendus()["SessionStart"]
+
+
+@pytest.mark.parametrize("sorties", [None, Path("sorties"), Path("../sorties")])
+def test_sl5b2_sophia_sans_sorties_absolu_est_refuse(sorties):
+    with pytest.raises(DefinitionInvalide):
+        rendre_hooks(
+            COMMANDE, execution=EXECUTION, journal=JOURNAL, principal="sophia",
+            sorties=sorties,
+        )  # fmt: skip
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(
+            principal="sophia", commande_crochet=COMMANDE, execution=EXECUTION,
+            journal=JOURNAL, sorties=sorties,
+        )  # fmt: skip
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(
+            None, principal="sophia", commande_crochet=COMMANDE,
+            execution=EXECUTION, journal=JOURNAL, sorties=sorties,
+        )  # fmt: skip
+
+
+def test_sl5b2_sophia_sans_le_parametre_est_refuse():
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(
+            None, principal="sophia", commande_crochet=COMMANDE,
+            execution=EXECUTION, journal=JOURNAL,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("document", [None, DOC_SL5B2])
+def test_sl5b2_le_lecteur_avec_sorties_est_refuse(document):
+    kw = {
+        "principal": "lecteur",
+        "execution": EXECUTION,
+        "journal": JOURNAL,
+        "document": document,
+        "sorties": SORTIES,
+    }
+    with pytest.raises(DefinitionInvalide):
+        rendre_hooks(COMMANDE, **kw)
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(commande_crochet=COMMANDE, **kw)
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(None, commande_crochet=COMMANDE, **kw)
+
+
+def test_sl5b2_le_lecteur_avec_un_sorties_relatif_est_refuse_aussi():
+    with pytest.raises(DefinitionInvalide):
+        rendre_hooks(
+            COMMANDE, execution=EXECUTION, journal=JOURNAL, principal="lecteur",
+            sorties=Path("sorties"),
+        )  # fmt: skip
+
+
+def test_sl5b2_les_reglages_geres_sont_identiques_octet_pour_octet_a_main():
+    texte = rendre_settings_managed()
+    assert _hashlib.sha256(texte.encode()).hexdigest() == EMPREINTE_MANAGED_MAIN
+    assert "SessionStart" not in texte and "--sorties" not in texte
+
+
+# --- SL5b2 R1 : aucun `$` dans ce qui est rendu dans un hook ----------------------
+
+MARQUE_DOLLAR = "SECRETMARQUE"
+VALEURS_DOLLAR = ["$HOME", "${CLAUDE_PROJECT_DIR}", "a$b", "$"]
+
+
+def _dollar_kw(champ, valeur, principal, document):
+    """Les arguments de `rendre_hooks` avec `valeur` (contenant `$`) dans `champ`."""
+    commande = list(COMMANDE)
+    execution, journal = EXECUTION, JOURNAL
+    sorties = _sorties_de(principal)
+    if champ == "commande0":
+        commande[0] = "/opt/" + MARQUE_DOLLAR + valeur + "/python"
+    elif champ == "commande_autre":
+        commande.append(MARQUE_DOLLAR + valeur)
+    elif champ == "execution":
+        execution = Path("/srv/" + MARQUE_DOLLAR + valeur)
+    elif champ == "journal":
+        journal = Path("/srv/" + MARQUE_DOLLAR + valeur)
+    else:
+        sorties = Path("/srv/" + MARQUE_DOLLAR + valeur)
+    return commande, {
+        "execution": execution,
+        "journal": journal,
+        "principal": principal,
+        "document": document,
+        "sorties": sorties,
+    }
+
+
+_CHAMPS_DOLLAR = ["commande0", "commande_autre", "execution", "journal", "sorties"]
+_CAS_DOLLAR = [
+    ("sophia", None),
+    ("lecteur", None),
+    ("lecteur", DOC_SL5B2),
+]
+
+
+@pytest.mark.parametrize("valeur", VALEURS_DOLLAR)
+@pytest.mark.parametrize("champ", _CHAMPS_DOLLAR)
+@pytest.mark.parametrize(("principal", "document"), _CAS_DOLLAR)
+def test_sl5b2_r1_un_dollar_dans_un_champ_rendu_est_refuse(
+    principal, document, champ, valeur
+):
+    if champ == "sorties" and principal == "lecteur":
+        pytest.skip("le Lecteur refuse deja tout sorties (autre banc)")
+    commande, kw = _dollar_kw(champ, valeur, principal, document)
+    with pytest.raises(DefinitionInvalide) as info:
+        rendre_hooks(commande, **kw)
+    message = str(info.value)
+    # Le message cite le caractere interdit, jamais la valeur fautive.
+    assert MARQUE_DOLLAR not in message
+    assert valeur == "$" or valeur not in message
+
+
+@pytest.mark.parametrize("champ", _CHAMPS_DOLLAR)
+def test_sl5b2_r1_le_refus_du_dollar_traverse_les_reglages_et_le_profil(champ):
+    commande, kw = _dollar_kw(champ, "${CLAUDE_PROJECT_DIR}", "sophia", None)
+    kw.pop("document")
+    with pytest.raises(DefinitionInvalide):
+        rendre_settings_projet_pour(commande_crochet=commande, **kw)
+    with pytest.raises(DefinitionInvalide):
+        rendre_profil_pour(None, commande_crochet=commande, **kw)
+
+
+def test_sl5b2_r1_le_refus_nomme_le_champ_sans_la_valeur():
+    commande, kw = _dollar_kw("journal", "${CLAUDE_PROJECT_DIR}", "sophia", None)
+    with pytest.raises(DefinitionInvalide) as info:
+        rendre_hooks(commande, **kw)
+    message = str(info.value)
+    assert "journal" in message
+    assert "CLAUDE_PROJECT_DIR" not in message and MARQUE_DOLLAR not in message
+
+
+@pytest.mark.parametrize(("principal", "document"), _CAS_DOLLAR)
+def test_sl5b2_r1_sans_dollar_le_rendu_reste_accepte(principal, document):
+    commande, kw = _dollar_kw("journal", "", principal, document)
+    kw["journal"] = JOURNAL
+    commande = list(COMMANDE)
+    assert rendre_hooks(commande, **kw)

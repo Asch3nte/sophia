@@ -1,12 +1,12 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@66ab585 ; SL5b1 fusionne (PR #32), non deploye (inerte) ; prochain lot SL5b2, non commence ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-14 (main@b1ba020 ; SL5b1 livre (PR #32), non deploye (inerte) ; SL5b2 ecrit sur v0-2b2b-sl5b2, non commite, non fusionne ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL5b1 fusionnes (PR #4 a PR #32 ; derniere : PR #32,
 > merge 66ab585). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
 > claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
 > par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
-> Restent aussi SL5b2 (prochain lot, session neuve), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
+> SL5b2 : ecrit sur la branche v0-2b2b-sl5b2, non commite, non fusionne. Restent aussi V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -311,29 +311,42 @@
         - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
     - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ; non
       deploye, pas de branchement moteur) ; SL5b1 **livre** (PR #32, 66ab585 ; archive ; non deploye,
-      inerte) ; **SL5b2 = prochain lot** (session neuve ; decision de la personne du 2026-11-14), non commence.
+      inerte) ; **SL5b2 = en cours** : ecrit sur `v0-2b2b-sl5b2`, non commite, non fusionne (voir ci-dessous).
       - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
         `chmod` du compte apres classement -> traverse, rien rendu ; `ref_*` d'un fichier depose
         indiscernables sans MAC ; > 10 000 entrees -> `TROP_ENTREES`, rien rendu ; banc autre
         proprietaire reel exige root (saute sinon).
-      - **SL5b2 : non commence** : rendu du profil `sophia` (`rendu_claude_code.py` : `SessionStart
-        --sorties <abs>`, matcher `*`, sans `onFailure`, Lecteur sans), lanceur `--sorties` (= `chemins.sorties`
-        resolu), `docs/EXPLOITATION.md` et `docs/DOMAINE.md` (D6). A y inscrire : **Q4 revisee** (decision (A)
-        de la personne, 2026-11-14 : objet stdout `SessionStart` borne a `PIPE_BUF`, 4096 octets, en un seul
-        `os.write` ; budget d'injection derive de `PIPE_BUF`, plus 8000 car. ; 10 000 entrees examinees
-        inchange) ; **residus du crochet** (latence bornee seulement par `DELAI_CROCHET_S` si le moteur ne
-        lit pas ; ligne `injecte` sans injection si echeance ou echec stdout apres la ligne ; mort du
-        processus en cours d'ecriture ; `SORTIES_REFUSEES` = toute `OSError` du rendu ; sortie publiee en
-        cours de session vue au prochain `SessionStart` ; `TROP_ENTREES` impose l'archivage) ; **retour arriere
-        de code avant C1** : un journal portant des lignes `debut_session` est altere pour le code d'avant
-        (`verifier_chaine`), C1 doit preceder tout deploiement de C3 ; **`sorties._RESERVE_COMPTE` a exposer**
-        (le crochet lit aujourd'hui ce nom prive, garde par un banc qui fige la relation budget/reserve).
+      - **SL5b2 : ECRIT sur la branche `v0-2b2b-sl5b2` (depuis b1ba020), NON COMMITE, NON FUSIONNE, non
+        deploye.** Fait dans l'arbre (12 fichiers, `git diff --stat`) : rendu `SessionStart --sorties <abs>`
+        du profil `sophia` (`rendu_claude_code.py`, `DEBUT_SESSION`, matcher `*`, sans `onFailure`, Lecteur
+        sans) ; lanceur `--sorties` (= `chemins.sorties` resolu) ; `sorties.RESERVE_COMPTE` public (le
+        point « `_RESERVE_COMPTE` a exposer » est fait ici, non fusionne) ; `docs/EXPLOITATION.md` et
+        `docs/DOMAINE.md` (D6, budget `PIPE_BUF`, Q4 revisee). Refus de `$` a l'admission (decision de la
+        personne 2026-11-14 apres la passe 2) : lanceur (`_exiger_sans_dollar`, 4 options de chemin),
+        `preparer_lecteur`, interpreteur (`commande_crochet`) ; filet au rendu (`DefinitionInvalide`) ;
+        `lancer_lecteur` convertit `ValueError` en `LectureRefusee(PROFIL)`. Adversaire : 3 passes sur 3,
+        echelle C3 -> C3 -> C5 (budget consomme, aucune 4e passe) ; porte pre-commit finale PASS (7456 reussis,
+        0 echec, apres S1/S2) ; mutants R4/R5 tues, mutant lanceur.py (interpreteur) tue par S2.
+        Pour clore : commit + PR + fusion, puis archiver cette entree (et le point `RESERVE_COMPTE`).
+      - **Restes ouverts de SL5b2** : `crochet_claude_code._rendre` lit encore `sorties._ligne_compte`
+        (prive, constat C6 de la relecture) ; `sophia-deposer`
+        depose avant toute admission (documente, `declenchement.py`) ; **claude-security SL5b2 a lancer
+        apres commit** ; mesures locales de la passe 1 (fd 1 = socket AF_UNIX bloquante ; hook > 10 s :
+        demarrage retarde, rien injecte) a refaire sur VM sous Remote Control (voir mesures ci-dessous).
+      - **Residus du crochet SL5b1** (inscrits dans EXPLOITATION §2.2, ouverts) : latence bornee seulement
+        par `DELAI_CROCHET_S` si le moteur ne lit pas ; ligne `injecte` sans injection si echeance ou echec
+        stdout apres la ligne ; mort du processus en cours d'ecriture ; `SORTIES_REFUSEES` = toute `OSError`
+        du rendu ; sortie publiee en cours de session vue au prochain `SessionStart` ; `TROP_ENTREES`
+        impose l'archivage. **Retour arriere de code avant C1** : un journal portant des lignes
+        `debut_session` est altere pour le code d'avant (`verifier_chaine`) ; C1 doit preceder tout
+        deploiement de C3.
       - **Mesures VM a faire avant deploiement SL5b2** : nature et partage du fd 1 du crochet sous Bun
         (sondes `p3/nature.js`, `p3/partage.js`) ; ce que fait le moteur du stdout d'un crochet tue ou
         expire ; P3 : temps du crochet sur 10 000 sorties, bout en bout (< 1 s garder 2 s, 1-2 s a la
         personne, > 2 s perte d'injection) ; `/clear` depuis le telephone declenche-t-il `SessionStart`
         (Q-D) ; `PushNotification` sans `PreToolUse` ; `permission_mode` « auto » contre `MODES_REFUSES`
-        sous le lanceur reel (sinon tout `PreToolUse` de sophia refuse).
+        sous le lanceur reel (sinon tout `PreToolUse` de sophia refuse) ; mesures locales de la passe 1
+        SL5b2 a refaire sur VM sous Remote Control (fd 1 = socket AF_UNIX bloquante ; hook > 10 s).
       - **Restes hors lot (inscrits, non traites)** : hors `SessionStart`, un `permission_mode` non
         hachable n'est refuse que par accident (`TypeError` -> `erreur_interne`), pas explicitement
         (`entree_invalide`) (a trancher) ; `journal.ecrire` : `OSError` de `close()` apres write+fsync

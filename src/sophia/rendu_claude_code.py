@@ -255,6 +255,14 @@ _EVENEMENTS_CROCHET: Mapping[str, bool] = {
     "PostToolUseFailure": False,
     "ConfigChange": True,
 }
+# Hors de la table : seul le profil sophia le porte (`rendre_hooks`), avec
+# `--sorties`. Sans `onFailure` : `SessionStart` ne bloque rien (documentation,
+# cadrage SL5b du registre sophia-sl5, non verifie ici) ; en echec, le crochet
+# n'ecrit rien ou une constante fermee (`crochet_claude_code._debut_session`).
+# L'`additionalContext` qu'il emet atteint le modele, sous Remote Control comme en
+# interactif apres confiance (mesure M4bis du 2026-11-14, moteur 2.1.322, registre
+# sophia-mesures-vm).
+DEBUT_SESSION = "SessionStart"
 
 
 def rendre_hooks(
@@ -264,13 +272,20 @@ def rendre_hooks(
     journal: Path,
     principal: str,
     document: str | None = None,
+    sorties: Path | None = None,
 ) -> dict[str, object]:
     """Les hooks du crochet, un par evenement, tous sur tout outil (`matcher` « * »).
 
     Forme exec, `command` et `args`, sans shell : le repertoire courant du moteur est
-    le repertoire d'execution, rien n'y est interprete. `commande[0]` doit etre
-    absolu, suivi de `-I` (mode isole), comme `execution` et `journal`, deja resolus par
-    le lanceur ; `principal`, le fil principal attendu du profil, dans `PRINCIPAUX` ;
+    le repertoire d'execution, aucun shell n'interprete rien. Le moteur, lui,
+    substitue `${CLAUDE_PROJECT_DIR}` dans `args` (mesure p3, passe 1 SL5b2) et dans
+    `command` (mesure q4, passe 2), moteur 2.1.322, et ne lance pas un hook hors plugin
+    qui cite `${CLAUDE_PLUGIN_ROOT}` ou `${CLAUDE_PLUGIN_DATA}` (p4, registre
+    sophia-sl5) ; d'ou le refus de tout `$` dans une chaine rendue, `DefinitionInvalide`
+    nommant le champ, pas la valeur. C'est un filet : le lanceur refuse le `$` avant, a
+    l'admission (`lanceur._exiger_sans_dollar`, `commande_crochet`). `commande[0]` doit
+    etre absolu, suivi de `-I` (mode isole), comme `execution` et `journal`, deja
+    resolus par le lanceur ; `principal`, le fil principal attendu du profil, dans `PRINCIPAUX` ;
     sinon `DefinitionInvalide`. Chemins et principal passent par les arguments, pas
     par l'environnement que le moteur transmet : le crochet ne reconnait que ce fil
     principal (`crochet_claude_code._appelant`).
@@ -280,6 +295,13 @@ def rendre_hooks(
     crochet refuse toute lecture. Il n'est admis que pour le Lecteur et au nom
     conforme (`NOM_DOCUMENT`), sinon `DefinitionInvalide`. Fige dans l'argv : le
     crochet ne le relit nulle part ailleurs, un profil se reecrit par document.
+
+    `sorties` : le repertoire des sorties publiees, deja resolu par le lanceur.
+    Exige, absolu, pour le profil sophia, et refuse pour le Lecteur, sinon
+    `DefinitionInvalide`. Il ne passe qu'au hook `DEBUT_SESSION`, ajoute apres ceux de
+    `_EVENEMENTS_CROCHET` pour sophia seul, par `--sorties <rep>` apres
+    `--principal` : la forme a neuf de `SessionStart` que le crochet admet
+    (`crochet_claude_code._arguments`). Aucun autre hook ne le porte.
     """
     commande = tuple(commande)
     if (
@@ -292,6 +314,14 @@ def rendre_hooks(
         or not journal.is_absolute()
     ):
         raise DefinitionInvalide("commande du crochet ou chemins non absolus")
+    for champ, valeur in (
+        *((f"commande[{i}]", partie) for i, partie in enumerate(commande)),
+        ("execution", str(execution)),
+        ("journal", str(journal)),
+        *(() if sorties is None else (("sorties", str(sorties)),)),
+    ):
+        if "$" in valeur:
+            raise DefinitionInvalide(f"`$` interdit dans {champ} du crochet")
     if type(principal) is not str or principal not in PRINCIPAUX:
         raise DefinitionInvalide(f"principal hors ensemble : {principal!r}")
     if document is not None and (
@@ -300,10 +330,15 @@ def rendre_hooks(
         or principal != PRINCIPAL_LECTEUR
     ):
         raise DefinitionInvalide("document hors forme, ou hors du Lecteur")
+    if principal == AGENT_PRINCIPAL:
+        if not isinstance(sorties, Path) or not sorties.is_absolute():
+            raise DefinitionInvalide("sorties exigees, absolues, pour sophia")
+    elif sorties is not None:
+        raise DefinitionInvalide("sorties hors du profil sophia")
     suite = () if document is None else ("--document", document)
-    hooks: dict[str, object] = {}
-    for evenement, ferme in _EVENEMENTS_CROCHET.items():
-        crochet: dict[str, object] = {
+
+    def crochet(evenement: str, *fin: str) -> dict[str, object]:
+        return {
             "type": "command",
             "command": commande[0],
             "args": [
@@ -315,13 +350,24 @@ def rendre_hooks(
                 str(journal),
                 "--principal",
                 principal,
-                *suite,
+                *fin,
             ],
             "timeout": DELAI_CROCHET_S,
         }
+
+    hooks: dict[str, object] = {}
+    for evenement, ferme in _EVENEMENTS_CROCHET.items():
+        rendu = crochet(evenement, *suite)
         if ferme:
-            crochet["onFailure"] = "block"
-        hooks[evenement] = [{"matcher": "*", "hooks": [crochet]}]
+            rendu["onFailure"] = "block"
+        hooks[evenement] = [{"matcher": "*", "hooks": [rendu]}]
+    if sorties is not None:
+        hooks[DEBUT_SESSION] = [
+            {
+                "matcher": "*",
+                "hooks": [crochet(DEBUT_SESSION, "--sorties", str(sorties))],
+            }
+        ]
     return hooks
 
 
@@ -360,10 +406,11 @@ def rendre_settings_projet(
     execution: Path,
     journal: Path,
     document: str | None = None,
+    sorties: Path | None = None,
 ) -> str:
     """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`.
 
-    `document` : voir `rendre_hooks`."""
+    `document` et `sorties` : voir `rendre_hooks`."""
     profil = agents_du_profil(principal, agents)
     return _json(
         {
@@ -376,6 +423,7 @@ def rendre_settings_projet(
                 journal=journal,
                 principal=principal,
                 document=document,
+                sorties=sorties,
             ),
             "permissions": {
                 "blockReadsOutsideWorkingDirectories": True,
@@ -448,14 +496,17 @@ def rendre_profil(
     execution: Path,
     journal: Path,
     document: str | None = None,
+    sorties: Path | None = None,
 ) -> ProfilRendu:
     """Rend le profil de `principal`, deterministe ; refuse un ensemble invalide.
 
     Sans `agents`, les definitions reelles. Seuls `principal` et ce qu'il peut
     commander sont rendus, voir `agents_du_profil` : le profil sophia ne porte pas le
     Lecteur, celui du Lecteur ne porte que lui. Les hooks portent `principal` au
-    crochet, et `document`, le seul document que la session peut lire.
-    `commande_crochet`, `execution`, `journal` et `document` : voir `rendre_hooks`.
+    crochet, et `document`, le seul document que la session peut lire ; celui de
+    sophia porte en plus le hook `SessionStart` et ses `sorties`.
+    `commande_crochet`, `execution`, `journal`, `document` et `sorties` : voir
+    `rendre_hooks`.
     """
     profil = agents_du_profil(principal, agents)
     fichiers = {
@@ -468,5 +519,6 @@ def rendre_profil(
         execution=execution,
         journal=journal,
         document=document,
+        sorties=sorties,
     )
     return ProfilRendu(fichiers, rendre_settings_utilisateur())
