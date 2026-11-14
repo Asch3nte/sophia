@@ -283,3 +283,14 @@
 ### V0-2b2b SL2b (residuels) — archive le 2026-11-14
 
 - ~~**P3** : M7 non mesure sous `agent: lecteur` (`agent_type` du fil principal) ; une valeur autre ne donne que des refus.~~ ✅ **fait** (2026-11-14) — ferme par mesure (M7 interactif sur la VM, registre de mesures) : sous `agent: lecteur`, principal `agent_type` = « lecteur », sans `agent_id`. Mesure, pas fusion.
+
+### V0-2 > V0-2b2b > SL5 — archive le 2026-11-14
+
+- ~~claude-security SL5a + SL5b1~~ ✅ **fait** (2026-11-14) — 0 constat, `verified` (a lancer apres commit de SL5b1, decision Q-E).
+- ~~SL5b1 : ECRIT, non commite, non fusionne (journal `debut_session` + crochet `SessionStart`)~~ ✅ **fait** (2026-11-14) — PR #32, merge 66ab585, commit du lot 66d3466 ; non deploye, inerte tant que le rendu du profil n'appelle pas le crochet (SL5b2). Corps de l'entree d'origine :
+        Etat : code et tests ecrits dans l'arbre (`journal.py` : `Evenement.DEBUT_SESSION`,
+        `MOTIFS_DEBUT_SESSION` ; `crochet_claude_code.py` : `DEBUT_SESSION`, `_debut_session` ;
+        `tests/test_crochet_session.py` nouveau) ; 3 passes adverses (relecteur-hostile) closes, derniere
+        classe C5 corrigee (KB1 a KB3), aucune passe de plus ; portes en cours ; en attente de commit/PR.
+        **Inerte** tant que le rendu du profil n'appelle pas le crochet (SL5b2) : aucun effet au deploiement.
+        Niveau predit 2 ; plus grave C3 (echelle C3, C3, C5, remontee a la personne apres la passe 2, decision A).
