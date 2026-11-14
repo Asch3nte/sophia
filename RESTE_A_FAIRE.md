@@ -1,12 +1,12 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@2f3e937 ; SL4b2 a..f fusionnes, b..f non deployes ; SL5 decoupe : SL5a ecrit, NON commite, branche `v0-2b2b-sl5` ; SL5b bloque par M4/M4bis/M7 ; VM inchangee)
+> Mis a jour le 2026-11-14 (main@0995ff2 ; SL5a fusionne (PR #30), non deploye (pas de branchement moteur) ; prochain lot SL5b, bloque par mesures VM M4/M4bis/M7 ; SL4b2 b..f non deployes ; VM inchangee)
 >
-> Etat present : V0-2b2b SL1 a SL4b2f fusionnes (PR #4 a PR #28 ; derniere : PR #28,
-> merge 176fb02). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
+> Etat present : V0-2b2b SL1 a SL5a fusionnes (PR #4 a PR #30 ; derniere : PR #30,
+> merge 0995ff2). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
 > claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
 > par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
-> Restent aussi SL5 (SL5a ecrit non commite, SL5b bloque), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
+> Restent aussi SL5b (bloque par M4/M4bis/M7), V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
 > **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -26,7 +26,7 @@
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
     ouverts dans « A faire ». V0-2b1 **livre**
-    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite **livre** (PR #25, 0e10b20) ; SL4b2e **livre** (PR #26, 2559f9a) ; restent SL4b2f, SL5 et V0-2c.
+    (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite **livre** (PR #25, 0e10b20) ; SL4b2e **livre** (PR #26, 2559f9a) ; SL4b2f **livre** (PR #28, 176fb02) ; SL5a **livre** (PR #30, 0995ff2) ; restent SL5b et V0-2c.
   - **V0-2b2b Branchement du Lecteur au moteur** — decoupe en six sous-lots
     (avis expert-domaine, registre `/home/aschnt/projets/registres/sophia-v0-2b2b.md`),
     conduits un par session. Ordre : SL1, SL2, SL3, SL4a1, SL4a2, SL4b1a, SL4b1b, SL4b2, SL5. claude-security
@@ -311,17 +311,9 @@
         - acceptes : retour arriere apres une ligne `autre_document` -> l'ancien code voit
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
         - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
-    - **SL5 Lecture des sorties par Sophia** : **SL5a ECRIT, NON COMMITE, NON FUSIONNE**
-      (branche `v0-2b2b-sl5`, valide par les portes et 2 passes adverses) ; **SL5b BLOQUE**
-      (mesures M4/M4bis/M7). Rien n'est archive : toute l'entree reste ouverte.
-      - **D6 tranchee** (personne, 2026-11-13) : poussee par hook `SessionStart`, aucun outil
-        de lecture donne a Sophia ; une sortie revalidee + canonique est une donnee structuree
-        (inscrite `docs/DOMAINE.md`, D6). Decoupage SL5a / SL5b.
-      - **SL5a, livre dans l'arbre** : `src/sophia/sorties.py` (`lire_sortie`, `lister_sorties`,
-        `rendre_sorties`, avec `verifier_rebatie` de `sortie_lecteur.py`) ; `tests/test_sorties.py`,
-        `tests/aide_echeance.py` ; zone dans `.claude/project.json` ; banc FIFO de `magasin.lire`
-        (CR6) dans `tests/test_magasin.py`. CR6 ramene a fait cote FIFO (orphelins portes par
-        `magasin.retirer`) : **a archiver seulement au merge**.
+    - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ; non
+      deploye, pas de branchement moteur) ; **SL5b BLOQUE** (mesures M4/M4bis/M7, a la personne).
+      - **claude-security SL5a : non lance** (fusion sans reponse de la personne) ; a reproposer avec SL5b.
       - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
         `chmod` du compte apres classement -> traverse, rien rendu ; `ref_*` d'un fichier depose
         indiscernables sans MAC ; > 10 000 entrees -> `TROP_ENTREES`, rien rendu ; banc autre
