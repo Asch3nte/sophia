@@ -294,3 +294,7 @@
         classe C5 corrigee (KB1 a KB3), aucune passe de plus ; portes en cours ; en attente de commit/PR.
         **Inerte** tant que le rendu du profil n'appelle pas le crochet (SL5b2) : aucun effet au deploiement.
         Niveau predit 2 ; plus grave C3 (echelle C3, C3, C5, remontee a la personne apres la passe 2, decision A).
+
+### V0-2b2b SL5 (SL5b2 et point RESERVE_COMPTE) — archive le 2026-11-14
+
+- ~~SL5b2 : rendu `SessionStart --sorties` du profil sophia, lanceur `--sorties`, `sorties.RESERVE_COMPTE` public (point « `_RESERVE_COMPTE` a exposer »), refus de `$` a l admission, EXPLOITATION/DOMAINE (D6, Q4 revisee)~~ ✅ **fait** (2026-11-14) — PR #34, merge e3aa897, commit d62aeba ; non deploye
