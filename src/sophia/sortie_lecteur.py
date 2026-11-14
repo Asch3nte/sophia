@@ -298,8 +298,11 @@ SCHEMA_LECTEUR = Objet(
     }
 )
 
-# Ce que Sophia lira : aucun texte, aucun IBAN en clair. Rien ne le valide a la
-# lecture : il est bati par `rebatir_pour_sophia`, pas recu.
+# Ce que Sophia lira : aucun texte, aucun IBAN en clair. Bati par
+# `rebatir_pour_sophia`, il est revalide a la relecture des sorties publiees
+# (`sorties.lire_sortie`, `verifier_sortie_sophia` puis `verifier_rebatie`) : c'est la
+# frontiere de la decision D6 (`docs/DOMAINE.md`). Tout champ texte ajoute ici serait
+# pousse a Sophia.
 LIGNE_BANCAIRE_SORTIE = Objet(
     {
         "date_operation": Champ(DATE),
@@ -533,11 +536,18 @@ def texte_admis(texte: str, maximum: int) -> bool:
     return 1 <= len(texte) <= maximum and all(_caractere_admis(s) for s in texte)
 
 
-def _verifier_coherence(sortie: Mapping[str, object]) -> None:
-    """Un bloc existe si et seulement si `type_document` l'annonce."""
+def _verifier_blocs(sortie: Mapping[str, object]) -> None:
+    """Un bloc existe si et seulement si `type_document` l'annonce. Memes cles dans
+    `SCHEMA_LECTEUR` et `SCHEMA_SORTIE`."""
     for bloc in ("ligne_bancaire", "invitation_agenda"):
         if (sortie[bloc] is not None) != (sortie["type_document"] == bloc):
             raise SortieRejetee(CodeRejet.COHERENCE, f"$.{bloc}")
+
+
+def _verifier_coherence(sortie: Mapping[str, object]) -> None:
+    """Un bloc existe si et seulement si `type_document` l'annonce ; bornes d'une
+    invitation."""
+    _verifier_blocs(sortie)
     invitation = sortie["invitation_agenda"]
     if not isinstance(invitation, dict):
         return
@@ -732,6 +742,42 @@ def verifier_sortie_sophia(
     comptes = _exiger_comptes(comptes)
     _valider_objet(SCHEMA_SORTIE, sortie, "$", {*emetteurs, *comptes.values()})
     _verifier_invitation_sortie(sortie)
+
+
+def verifier_rebatie(sortie: Mapping[str, object]) -> None:
+    """Leve `SortieRejetee` (`COHERENCE`) si `sortie`, deja conforme a `SCHEMA_SORTIE`
+    (`verifier_sortie_sophia`), n'a pas une forme que `rebatir_pour_sophia` produit.
+    Pure.
+
+    Ce que `rebatir_pour_sophia` garantit et que le schema n'exprime pas : blocs
+    coherents avec `type_document` (`valider_sortie`, `_verifier_coherence`) ;
+    anomalies triees (sans doublon : `ListeBornee`) ; `ref_iban_contrepartie` et
+    `compte_contrepartie_id` exclusifs, `iban_inconnu` present si et seulement si
+    `ref_iban_contrepartie` est non nul ; references toutes distinctes. Les
+    identifiants (`emetteur_id`, `organisateur_id`) relevent des referentiels, pas
+    d'ici.
+    """
+    _verifier_blocs(sortie)
+    anomalies = sortie["anomalies"]
+    if anomalies != sorted(anomalies):
+        raise SortieRejetee(CodeRejet.COHERENCE, "$.anomalies")
+    ligne = sortie["ligne_bancaire"]
+    ref_iban = None
+    if isinstance(ligne, Mapping):
+        ref_iban = ligne["ref_iban_contrepartie"]
+        if ref_iban is not None and ligne["compte_contrepartie_id"] is not None:
+            raise SortieRejetee(CodeRejet.COHERENCE, "$.ligne_bancaire")
+    if (IBAN_INCONNU in anomalies) != (ref_iban is not None):
+        raise SortieRejetee(CodeRejet.COHERENCE, "$.anomalies")
+    invitation = sortie["invitation_agenda"]
+    references = [sortie["ref_texte"]]
+    if isinstance(ligne, Mapping):
+        references += [ref_iban, ligne["ref_libelle"]]
+    if isinstance(invitation, Mapping):
+        references += [invitation["ref_titre"], invitation["ref_lieu"]]
+    tirees = [reference for reference in references if reference is not None]
+    if len(set(tirees)) != len(tirees):
+        raise SortieRejetee(CodeRejet.COHERENCE, "$")
 
 
 def rebatir_pour_sophia(

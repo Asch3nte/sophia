@@ -318,7 +318,7 @@ def _nom_publie(nom: object) -> str | None:
     return nom[:LONGUEUR_EMPREINTE] + SUFFIXE_SORTIE
 
 
-def _canonique(sortie: object) -> bytes | None:
+def canonique(sortie: object) -> bytes | None:
     """JSON canonique de `sortie` en octets ASCII, `None` s'il n'est pas serialisable.
 
     Rend `None` plutot que lever, meme motif que `_encoder` : levee dans le `except`,
@@ -460,7 +460,7 @@ def publier_sortie(sorties: Path, nom: str, sortie: Mapping[str, object]) -> str
     retient chemin ni contenu.
     """
     publie = _nom_publie(nom)
-    octets = _canonique(sortie)
+    octets = canonique(sortie)
     if publie is None or octets is None:
         raise PublicationRefusee(CodePublication.ECRITURE)
     descripteur = _ouvrir_sorties(sorties)

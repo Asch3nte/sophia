@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from aide_echeance import echeance
 
 from sophia import magasin as mg
 from sophia import sortie_lecteur as sl
@@ -2036,3 +2037,29 @@ def test_ranger_sortie_rend_les_references_rangees_par_cet_appel(mag):
         if k.startswith("ref_") and v is not None
     }
     assert set(references) == designees
+
+
+# --- SL5a, CR6 : lire sur un FIFO nomme par une reference valide --------------------
+# Contrat : registre sophia-sl5, « Contrat SL5a » (Bancs) et « CR6 ». Une ouverture
+# qui bloque fait rougir le banc (echeance `SIGALRM`), elle ne le suspend pas.
+
+
+@pytest.mark.parametrize("avec_ecrivain", [False, True])
+def test_cr6_lire_refuse_un_fifo_sans_bloquer_avec_ou_sans_ecrivain(mag, avec_ecrivain):
+    (ref,) = refs(1)
+    os.mkfifo(mag / ref, 0o600)
+    avant = sorted(os.listdir("/proc/self/fd"))
+    ecrivain = os.open(mag / ref, os.O_RDWR | os.O_NONBLOCK) if avec_ecrivain else None
+    try:
+        with (
+            echeance(),
+            pytest.raises(MagasinRefuse, match="pas un fichier regulier") as info,
+        ):
+            lire(mag, ref)
+    finally:
+        if ecrivain is not None:
+            os.close(ecrivain)
+    sans_temoin(info.value, TEMOIN)
+    assert info.value.__cause__ is None
+    assert sorted(os.listdir("/proc/self/fd")) == avant
+    assert stat.S_ISFIFO(os.lstat(mag / ref).st_mode)  # rien retire ni remplace
