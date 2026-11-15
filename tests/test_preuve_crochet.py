@@ -360,6 +360,18 @@ def _hors_avant_outil(evenement, **champs):
             empreinte_entree=empreinte("texte injecte"),
             **champs,
         )
+    if evenement is Evenement.ARRET_EN_ERREUR:
+        # V0-2c2 (S2, S3) : constat sans objet, un type d'erreur, ni outil, ni
+        # identifiant d'appel, ni empreinte (comme le crochet l'ecrit). Les deux
+        # profils le portent : le principal n'y est pas contraint.
+        champs["tool_use_id"] = ABSENT
+        champs.setdefault("erreur", "overloaded")
+        return apres(
+            evenement=evenement,
+            outil=ABSENT,
+            empreinte_entree=ABSENT,
+            **champs,
+        )
     return ligne(
         evenement=evenement,
         classe=SansObjet.SANS_OBJET,
@@ -398,6 +410,12 @@ def test_preuve_une_ligne_hors_avant_outil_au_principal_faux_est_ignoree(
         with pytest.raises(ValueError):
             _hors_avant_outil(evenement, **champs)
         return
+    if evenement is Evenement.ARRET_EN_ERREUR and champs.get("principal", "") is None:
+        # V0-2c2 : une ligne v1 (sans principal) ne porte pas de type d'erreur, donc
+        # pas d'arret en erreur : refus a la construction, pas une ligne ignoree.
+        with pytest.raises(ValueError):
+            _hors_avant_outil(evenement, **champs)
+        return
     intruse = _hors_avant_outil(evenement, **champs)
     exiger([lecture(), intruse, sortie()])
     exiger([intruse, lecture(), sortie(), intruse])
@@ -428,6 +446,72 @@ def test_preuve_une_session_sans_avant_outil_est_absente():
         [_hors_avant_outil(e) for e in HORS_AVANT_OUTIL] * 2,
         Code.PREUVE_ABSENTE,
     )
+
+
+# --- V0-2c2 : une ligne `arret_en_erreur` ne prouve rien (registre V0-2c, S5) ------
+
+
+def _arret(**champs):
+    return _hors_avant_outil(Evenement.ARRET_EN_ERREUR, **champs)
+
+
+@pytest.mark.parametrize("principal", ["lecteur", "sophia"])
+def test_c2_des_arrets_en_erreur_seuls_ne_valent_jamais_preuve(principal):
+    # Au principal du Lecteur en fil principal, de la session : toujours absente.
+    arrets = [
+        _arret(principal=principal, erreur=erreur)
+        for erreur in ("rate_limit", "server_error", "hors_liste")
+    ]
+    refuse(arrets, Code.PREUVE_ABSENTE)
+    # Meme posee comme si elle portait les identifiants d'une preuve : ignoree.
+    forgees = [
+        forcer(
+            _arret(principal=principal),
+            outil="Read",
+            tool_use_id="toolu_read_1",
+            empreinte_entree=empreinte({"file_path": DOCUMENT}),
+            verdict=Verdict.PERMIS,
+        ),
+        forcer(
+            _arret(principal=principal),
+            outil="StructuredOutput",
+            tool_use_id="toolu_so_1",
+            verdict=Verdict.PERMIS,
+        ),
+    ]
+    refuse(forgees, Code.PREUVE_ABSENTE)
+
+
+@pytest.mark.parametrize(
+    "champs",
+    [
+        {"principal": "sophia"},
+        {"appelant": ABSENT},
+        {"appelant": "redacteur"},
+        {"appelant": "h:" + "2" * 64},
+        {"principal": "sophia", "appelant": "redacteur"},
+    ],
+    ids=["sophia", "appelant-absent", "sous-agent", "appelant-borne", "deux"],
+)
+def test_c2_un_arret_en_erreur_hors_fil_principal_ne_declenche_pas_preuve_principal(
+    champs,
+):
+    # Une regle 2 qui compterait l'arret refuserait PREUVE_PRINCIPAL : il est ignore.
+    for erreur in ("rate_limit", "hors_liste"):
+        intruse = _arret(erreur=erreur, **champs)
+        exiger([intruse, lecture(), intruse, sortie(), intruse])
+
+
+def test_c2_un_arret_en_erreur_en_entree_invalide_ne_prouve_rien():
+    invalide = _arret(
+        motif=Motif.ENTREE_INVALIDE,
+        erreur=ABSENT,
+        session=ABSENT,
+        appelant=ABSENT,
+        mode=ABSENT,
+    )
+    refuse([invalide], Code.PREUVE_ABSENTE)
+    exiger([invalide, lecture(), sortie()])
 
 
 def test_preuve_une_session_sans_avant_outil_mais_au_principal_faux_est_absente():

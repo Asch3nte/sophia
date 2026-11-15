@@ -67,7 +67,7 @@ from sophia.lanceur import (
     prendre_verrou,
 )
 from sophia.magasin import CodePublication
-from sophia.politique import ClasseAction, Verdict
+from sophia.politique import ClasseAction, Motif, Verdict
 from sophia.rendu_claude_code import (
     rendre_profil,
     rendre_settings_managed,
@@ -3085,6 +3085,157 @@ def test_sl4b1b2a_la_preuve_passe_sur_un_vrai_journal(monde):
     nom = monde.deposer()
     prep = monde.preparer()
     repere = _preuve_ecrite(monde, nom)
+    assert _verifier(monde, prep, repere, nom) is None
+
+
+# --- V0-2c2 S5 : journal v2 ancien, v2 puis v3, et `arret_en_erreur` -------------
+#
+# Contrat S5 (registre V0-2c) : la preuve de crochet lit un journal ecrit avant la
+# version 3 (cle `erreur`), et une fenetre v2 puis v3 ; jamais une v2 apres une v3 ;
+# une ligne `arret_en_erreur` ne vaut jamais preuve de PreToolUse et ne declenche
+# jamais PREUVE_PRINCIPAL. Les lignes v2 sont les v3 ecrites par `journal.ecrire`,
+# ramenees a la grammaire v2 (sans `erreur`, `v` 2) et rechainees sur place.
+
+
+def _v3_en_v2(ligne: bytes) -> bytes:
+    donnees = json.loads(ligne)
+    assert donnees["v"] == 3 and donnees["erreur"] == "-"
+    del donnees["erreur"]
+    donnees["v"] = 2
+    return json.dumps(donnees, separators=(",", ":")).encode()
+
+
+def _ramener_en_v2(monde, rangs):
+    """Ramene en v2 les lignes du journal aux `rangs` (0 = premiere), et rechaine."""
+    fichier = _fichier_journal(monde)
+    prec = journal_module.PREC_INITIAL
+    sorties = []
+    for rang, ligne in enumerate(fichier.read_bytes().splitlines()):
+        if rang in rangs:
+            ligne = _v3_en_v2(ligne)
+        donnees = json.loads(ligne)
+        donnees["prec"] = prec
+        ligne = json.dumps(donnees, separators=(",", ":")).encode()
+        sorties.append(ligne)
+        prec = hashlib.sha256(ligne).hexdigest()
+    fichier.write_bytes(b"".join(x + b"\n" for x in sorties))
+
+
+def _arret_crochet(**champs):
+    """Une ligne `arret_en_erreur` comme le crochet l'ecrit (S2)."""
+    base = {
+        "evenement": journal_module.Evenement.ARRET_EN_ERREUR,
+        "outil": journal_module.ABSENT,
+        "classe": journal_module.SansObjet.SANS_OBJET,
+        "verdict": journal_module.Constat.CONSTATE,
+        "empreinte_entree": journal_module.ABSENT,
+        "tool_use_id": journal_module.ABSENT,
+        "erreur": "overloaded",
+    }
+    base.update(champs)
+    return _ligne_crochet(**base)
+
+
+def _preuve_ecrite_sur_v2(monde, nom, rangs_preuve):
+    """Comme `_preuve_ecrite`, les deux lignes d'avant le repere en v2 (ramenees
+    avant le repere : il tombe sur leur fin) ; puis les lignes de preuve, celles aux
+    `rangs_preuve` (2 : Read, 3 : StructuredOutput) ramenees en v2."""
+    _ecrire_journal(
+        monde,
+        [
+            _ligne_crochet(
+                session="0dd-77",
+                principal="sophia",
+                outil="Agent",
+                classe=ClasseAction.DELEGATION,
+            )
+        ]
+        * 2,
+    )
+    _ramener_en_v2(monde, {0, 1})
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    _ecrire_journal(monde, _lignes_de_preuve(monde, nom))
+    _ramener_en_v2(monde, set(rangs_preuve))
+    return repere
+
+
+def test_c2_s5_la_preuve_passe_sur_un_journal_v2_ancien(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite_sur_v2(monde, nom, {2, 3})
+    assert journal_module.verifier_chaine(_fichier_journal(monde)) == 4
+    assert b'"v":3' not in _fichier_journal(monde).read_bytes()
+    assert _verifier(monde, prep, repere, nom) is None
+
+
+def test_c2_s5_la_preuve_passe_sur_une_fenetre_v2_puis_v3(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    # Les deux lignes d'avant le repere et le Read en v2 ; StructuredOutput en v3.
+    repere = _preuve_ecrite_sur_v2(monde, nom, {2})
+    assert journal_module.verifier_chaine(_fichier_journal(monde)) == 4
+    assert _verifier(monde, prep, repere, nom) is None
+
+
+def test_c2_s5_une_v2_apres_une_v3_dans_la_fenetre_est_preuve_journal(monde):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    # Le Read reste en v3, StructuredOutput passe en v2 apres lui.
+    _ramener_en_v2(monde, {0, 1, 3})
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_JOURNAL)
+
+
+def test_c2_s5_une_fenetre_v2_apres_un_repere_pose_sur_une_v3_est_preuve_journal(
+    monde,
+):
+    # S5 : « une v2 apres une v3 est refusee » ; la v3 est ici la ligne d'avant le
+    # repere, que `verifier_chaine` juge aussi.
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    _ramener_en_v2(monde, {2, 3})
+    with pytest.raises(journal_module.JournalAltere):
+        journal_module.verifier_chaine(_fichier_journal(monde))
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_JOURNAL)
+
+
+@pytest.mark.parametrize("principal", ["lecteur", "sophia"])
+def test_c2_s5_des_arrets_en_erreur_seuls_ne_valent_pas_preuve(monde, principal):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = journal_module.reperer(monde.journal, lire_attributs=_ajout_seul)
+    _ecrire_journal(
+        monde,
+        [
+            _arret_crochet(principal=principal, erreur=erreur)
+            for erreur in ("rate_limit", "hors_liste", "server_error")
+        ],
+    )
+    _refus_preuve(monde, prep, repere, nom, Code.PREUVE_ABSENTE)
+
+
+@pytest.mark.parametrize(
+    "champs",
+    [
+        {"principal": "sophia"},
+        {"appelant": journal_module.ABSENT},
+        {"appelant": "redacteur"},
+        {
+            "motif": Motif.ENTREE_INVALIDE,
+            "erreur": journal_module.ABSENT,
+            "session": journal_module.ABSENT,
+            "appelant": journal_module.ABSENT,
+            "mode": journal_module.ABSENT,
+        },
+    ],
+    ids=["sophia", "appelant-absent", "sous-agent", "entree-invalide"],
+)
+def test_c2_s5_un_arret_en_erreur_ne_declenche_jamais_preuve_principal(monde, champs):
+    nom = monde.deposer()
+    prep = monde.preparer()
+    repere = _preuve_ecrite(monde, nom)
+    _ecrire_journal(monde, [_arret_crochet(**champs)])
     assert _verifier(monde, prep, repere, nom) is None
 
 

@@ -263,6 +263,14 @@ _EVENEMENTS_CROCHET: Mapping[str, bool] = {
 # interactif apres confiance (mesure M4bis du 2026-11-14, moteur 2.1.322, registre
 # sophia-mesures-vm).
 DEBUT_SESSION = "SessionStart"
+# Hors de la table aussi : les deux profils le portent, sans `matcher` ni
+# `onFailure`. `StopFailure` remplace `Stop` sur une erreur de l'API, ne bloque rien,
+# et son `matcher` filtrerait le type d'erreur (selon le cadrage expert du registre
+# V0-2c, non verifie ici) : sans lui, tout type est journalise, la liste
+# fermee est celle du crochet (`crochet_claude_code.ERREURS_ARRET`). Que le moteur
+# 2.1.322 accepte un groupe sans `matcher` et y declenche le hook est a mesurer
+# (M-S1).
+ARRET_EN_ERREUR = "StopFailure"
 
 
 def rendre_hooks(
@@ -274,7 +282,7 @@ def rendre_hooks(
     document: str | None = None,
     sorties: Path | None = None,
 ) -> dict[str, object]:
-    """Les hooks du crochet, un par evenement, tous sur tout outil (`matcher` « * »).
+    """Les hooks du crochet, un par evenement, sur tout outil (`matcher` « * »).
 
     Forme exec, `command` et `args`, sans shell : le repertoire courant du moteur est
     le repertoire d'execution, aucun shell n'interprete rien. Le moteur, lui,
@@ -302,6 +310,9 @@ def rendre_hooks(
     `_EVENEMENTS_CROCHET` pour sophia seul, par `--sorties <rep>` apres
     `--principal` : la forme a neuf de `SessionStart` que le crochet admet
     (`crochet_claude_code._arguments`). Aucun autre hook ne le porte.
+
+    `ARRET_EN_ERREUR` (`StopFailure`) suit, sur les deux profils, de meme forme que
+    ceux de la table (`document` compris), sans `onFailure` et sans `matcher`.
     """
     commande = tuple(commande)
     if (
@@ -361,6 +372,7 @@ def rendre_hooks(
         if ferme:
             rendu["onFailure"] = "block"
         hooks[evenement] = [{"matcher": "*", "hooks": [rendu]}]
+    hooks[ARRET_EN_ERREUR] = [{"hooks": [crochet(ARRET_EN_ERREUR, *suite)]}]
     if sorties is not None:
         hooks[DEBUT_SESSION] = [
             {

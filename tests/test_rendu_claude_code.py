@@ -853,10 +853,15 @@ def crochet_de(evenement, **kw):
     return crochet
 
 
-def test_les_hooks_couvrent_exactement_les_cinq_evenements():
-    # SL5b2 : le Lecteur garde exactement les cinq ; Sophia ajoute SessionStart.
-    assert sorted(hooks_rendus(principal="lecteur")) == sorted(EVENEMENTS)
-    assert sorted(hooks_rendus()) == sorted([*EVENEMENTS, "SessionStart"])
+def test_les_hooks_couvrent_exactement_leurs_evenements():
+    # SL5b2 : Sophia ajoute SessionStart. V0-2c2 (S1) : les deux profils ajoutent
+    # StopFailure aux cinq de la table ; le Lecteur n'a rien d'autre.
+    assert sorted(hooks_rendus(principal="lecteur")) == sorted(
+        [*EVENEMENTS, "StopFailure"]
+    )
+    assert sorted(hooks_rendus()) == sorted(
+        [*EVENEMENTS, "StopFailure", "SessionStart"]
+    )
 
 
 @pytest.mark.parametrize("evenement", EVENEMENTS)
@@ -1904,3 +1909,114 @@ def test_sl5b2_r1_sans_dollar_le_rendu_reste_accepte(principal, document):
     kw["journal"] = JOURNAL
     commande = list(COMMANDE)
     assert rendre_hooks(commande, **kw)
+
+
+# --- V0-2c2 S1 : StopFailure sur les deux profils ----------------------------------
+#
+# Contrat S1 (registre V0-2c) : les deux profils rendus portent un hook StopFailure de
+# meme forme que les autres crochets (exec habituelle : command + args, sans shell),
+# sans onFailure, delai DELAI_CROCHET_S, sans `$`, et sans matcher (D-c2-4 :
+# StopFailure ne porte pas d'outil ; son matcher filtrerait le type d'erreur).
+
+ARRET = "StopFailure"
+_PROFILS_ARRET = [("sophia", None), ("lecteur", None), ("lecteur", DOC_SL5B2)]
+
+
+def _groupe_arret(principal, document=None):
+    hooks = rendre_hooks(
+        COMMANDE, execution=EXECUTION, journal=JOURNAL, principal=principal,
+        document=document, sorties=_sorties_de(principal),
+    )  # fmt: skip
+    (groupe,) = hooks[ARRET]
+    return hooks, groupe
+
+
+@pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)
+def test_c2_s1_un_seul_groupe_stopfailure_sans_matcher_un_seul_hook(
+    principal, document
+):
+    _, groupe = _groupe_arret(principal, document)
+    # Ni `matcher` (meme « * »), ni autre cle que la liste des hooks.
+    assert set(groupe) == {"hooks"}
+    assert len(groupe["hooks"]) == 1
+
+
+@pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)
+def test_c2_s1_le_hook_stopfailure_a_la_forme_des_autres_crochets(principal, document):
+    hooks, groupe = _groupe_arret(principal, document)
+    (crochet,) = groupe["hooks"]
+    assert crochet["type"] == "command"
+    assert crochet["command"] == COMMANDE[0]
+    assert type(crochet["timeout"]) is int and crochet["timeout"] == DELAI_CROCHET_S
+    assert "onFailure" not in crochet
+    assert "shell" not in crochet
+    # La forme d'un crochet de la table sans onFailure (PostToolUse), evenement change.
+    (temoin,) = hooks["PostToolUse"][0]["hooks"]
+    args = list(temoin["args"])
+    args[args.index("PostToolUse")] = ARRET
+    assert crochet == {**temoin, "args": args}
+
+
+@pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)
+def test_c2_s1_les_args_stopfailure_sont_exactement_la_forme_que_le_crochet_lit(
+    principal, document
+):
+    _, groupe = _groupe_arret(principal, document)
+    (crochet,) = groupe["hooks"]
+    fin = [] if document is None else ["--document", document]
+    attendus = [
+        "-I", "-m", "sophia.crochet_claude_code", ARRET,
+        "--execution", str(EXECUTION), "--journal", str(JOURNAL),
+        "--principal", principal, *fin,
+    ]  # fmt: skip
+    assert crochet["args"] == attendus
+    assert "--sorties" not in crochet["args"]
+    argv = crochet["args"][len(COMMANDE) - 1 :]
+    assert _cc._arguments(argv) == (
+        ARRET, EXECUTION, JOURNAL, principal, document, None,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)
+def test_c2_s1_aucun_dollar_dans_le_hook_stopfailure(principal, document):
+    _, groupe = _groupe_arret(principal, document)
+    texte = json.dumps(groupe)
+    assert "$" not in texte
+
+
+@pytest.mark.parametrize("valeur", VALEURS_DOLLAR)
+@pytest.mark.parametrize(
+    "champ", ["commande0", "commande_autre", "execution", "journal"]
+)
+@pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)
+def test_c2_s1_un_dollar_refuse_aussi_le_rendu_qui_porte_stopfailure(
+    principal, document, champ, valeur
+):
+    # Le hook StopFailure partage la commande et les chemins des autres : un `$`
+    # dans l'un refuse tout le rendu, jamais un StopFailure seul qui le porterait.
+    commande, kw = _dollar_kw(champ, valeur, principal, document)
+    with pytest.raises(DefinitionInvalide):
+        rendre_hooks(commande, **kw)
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+def test_c2_s1_les_reglages_et_le_profil_rendus_portent_stopfailure(principal):
+    attendu = hooks_rendus(principal=principal)[ARRET]
+    projet = json.loads(rendre_settings_projet(principal))["hooks"]
+    profil = json.loads(
+        rendre_profil(principal=principal).fichiers_execution[".claude/settings.json"]
+    )["hooks"]
+    assert projet[ARRET] == profil[ARRET] == attendu
+    (crochet,) = attendu[0]["hooks"]
+    assert crochet["args"][crochet["args"].index("--principal") + 1] == principal
+
+
+def test_c2_s1_les_hooks_existants_sont_inchanges_par_stopfailure():
+    # Les cinq de la table gardent leur matcher « * » et leur onFailure.
+    for principal in ("sophia", "lecteur"):
+        hooks = hooks_rendus(principal=principal)
+        for evenement in EVENEMENTS:
+            (groupe,) = hooks[evenement]
+            assert groupe["matcher"] == "*"
+            (crochet,) = groupe["hooks"]
+            assert (crochet.get("onFailure") == "block") == (evenement in FERMES)

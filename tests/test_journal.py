@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +38,8 @@ from sophia.journal import (
     borner,
     empreinte,
     lire_attributs_fd,
+    relire_depuis,
+    reperer,
     verifier_chaine,
 )
 from sophia.journal import ecrire as ecrire_reel
@@ -577,6 +580,78 @@ def test_ecrivains_simultanes_en_processus(rep):
     assert stat.S_IMODE((rep / FICHIER).stat().st_mode) == 0o600
 
 
+# V0-2c2 : des lignes `arret_en_erreur` s'intercalent entre les `avant_outil` des
+# autres ecrivains. Elles n'ont ni identifiant d'appel ni empreinte : chacune se
+# reconnait a sa session, propre a l'ecrivain et au rang.
+ECRIVAIN_ARRET = """
+import sys
+from pathlib import Path
+from sophia.journal import FS_APPEND_FL, Constat, Entree, Evenement, SansObjet, ecrire
+
+numero = int(sys.argv[2])
+sys.stdout.write("pret\\n")
+sys.stdout.flush()
+sys.stdin.read()
+for i in range(int(sys.argv[3])):
+    ecrire(Path(sys.argv[1]), Entree(
+        evenement=Evenement.ARRET_EN_ERREUR, session=f"a{numero:03x}-{i:03x}",
+        principal="sophia", appelant="principal", outil="-",
+        classe=SansObjet.SANS_OBJET, verdict=Constat.CONSTATE, motif=None,
+        mode="dontAsk", empreinte_entree="-", tool_use_id="-", erreur="overloaded",
+    ), lire_attributs=lambda descripteur: FS_APPEND_FL)
+"""
+ECRIVAINS_MELES = 20
+
+
+def test_c2_ecrivains_simultanes_avec_des_arrets_en_erreur(rep):
+    processus = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                ECRIVAIN_ARRET if n % 2 else ECRIVAIN,
+                str(rep),
+                str(n),
+                str(PAR_ECRIVAIN),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for n in range(ECRIVAINS_MELES)
+    ]
+    try:
+        for p in processus:
+            assert p.stdout.readline() == b"pret\n"
+        for p in processus:
+            p.stdin.close()
+        for p in processus:
+            _, erreur = p.communicate(timeout=60)
+            assert p.returncode == 0, erreur.decode(errors="replace")[-400:]
+    finally:
+        for p in processus:
+            if p.poll() is None:
+                p.kill()
+    total = ECRIVAINS_MELES * PAR_ECRIVAIN
+    assert verifier_chaine(rep / FICHIER) == total
+    lignes = [json.loads(x) for x in _lignes(rep)]
+    assert len(lignes) == total
+    arrets = [x for x in lignes if x["evenement"] == "arret_en_erreur"]
+    autres = [x for x in lignes if x["evenement"] != "arret_en_erreur"]
+    assert {x["session"] for x in arrets} == {
+        f"a{n:03x}-{i:03x}"
+        for n in range(1, ECRIVAINS_MELES, 2)
+        for i in range(PAR_ECRIVAIN)
+    }
+    assert all(x["erreur"] == "overloaded" and x["v"] == 3 for x in arrets)
+    assert {x["tool_use_id"] for x in autres} == {
+        f"toolu_{n}_{i}"
+        for n in range(0, ECRIVAINS_MELES, 2)
+        for i in range(PAR_ECRIVAIN)
+    }
+    assert all(x["erreur"] == "-" for x in autres)
+
+
 # --- Constat, sans objet, motif interne : la coherence des lignes -------------
 #
 # Le contrat (registre V0-2a, « Contrat du journal etendu »), ecrit ici comme un
@@ -592,6 +667,12 @@ def test_ecrivains_simultanes_en_processus(rep):
 #     sorties_refusees ou trop_entrees ; empreinte d'entree presente si et seulement
 #     si le motif est absent ;
 #   - sorties_refusees et trop_entrees : sur debut_session seul.
+#   - arret_en_erreur (registre V0-2c, contrats S2/S4, decision Q3, motif
+#     `entree_invalide` retenu par l'orchestrateur) : constate + sans_objet, motif
+#     absent, entree_invalide ou erreur_interne ; un type d'`erreur` si et seulement
+#     si le motif est absent ; ni outil, ni identifiant d'appel, ni empreinte
+#     d'entree (S3 : toute empreinte couvrirait les textes libres) ;
+#   - `erreur` vaut « - » sur tout autre evenement.
 
 APRES = {Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL}
 FIXES = {Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG}
@@ -623,11 +704,37 @@ BORNES_ABSENTES = {
 # que la combinaison pose a une valeur etrangere a ce contrat (None : conforme).
 ECARTS_SESSION = (None, "outil", "tool_use_id", "principal")
 ECART_POSE = {"outil": "Read", "tool_use_id": "toolu_01", "principal": "lecteur"}
+# V0-2c2 : sur `arret_en_erreur`, ni outil ni identifiant d'appel (le principal n'y
+# est pas contraint : les deux profils portent le hook).
+ECARTS_ARRET = (None, "outil", "tool_use_id")
+# Un type d'erreur de la liste du cadrage : la grammaire du journal l'admet.
+TYPE_ERREUR = "rate_limit"
+ERREURS_POSEES = (ABSENT, TYPE_ERREUR)
 
 
-def _attendue(evenement, classe, verdict, motif, empreinte_presente=True, ecart=None):
+def _attendue(
+    evenement,
+    classe,
+    verdict,
+    motif,
+    empreinte_presente=True,
+    ecart=None,
+    erreur=ABSENT,
+):
     # `erreur_interne` pose tous les champs bornes a « - », l'empreinte comprise.
     presente = empreinte_presente and motif is not MotifInterne.ERREUR_INTERNE
+    if evenement is Evenement.ARRET_EN_ERREUR:
+        if ecart in ("outil", "tool_use_id"):
+            return False
+        return (
+            verdict is Constat.CONSTATE
+            and classe is SansObjet.SANS_OBJET
+            and motif in (None, Motif.ENTREE_INVALIDE, MotifInterne.ERREUR_INTERNE)
+            and not presente
+            and (erreur != ABSENT) == (motif is None)
+        )
+    if erreur != ABSENT:
+        return False
     if evenement is Evenement.DEBUT_SESSION:
         if ecart == "principal" and motif is not MotifInterne.ERREUR_INTERNE:
             return False
@@ -660,36 +767,50 @@ def _attendue(evenement, classe, verdict, motif, empreinte_presente=True, ecart=
     return motif is not MotifInterne.REGLE_FIXE
 
 
+_A_ECARTS = {
+    Evenement.DEBUT_SESSION: ECARTS_SESSION,
+    Evenement.ARRET_EN_ERREUR: ECARTS_ARRET,
+}
+
+
 def _combinaisons():
     # L'empreinte, l'outil, l'identifiant d'appel et le principal ne varient que sur
-    # `debut_session`, le seul evenement qui en juge ainsi.
+    # `debut_session` et `arret_en_erreur`, les seuls evenements qui en jugent ainsi.
     # `erreur_interne` pose outil et identifiant a « - » : ces deux ecarts n'y existent pas.
+    # Le type d'`erreur` varie sur tout evenement : hors `arret_en_erreur`, il est refuse.
     return [
-        (evenement, classe, verdict, motif, presente, ecart)
+        (evenement, classe, verdict, motif, presente, ecart, erreur)
         for evenement, classe, verdict, motif in itertools.product(
             Evenement, CLASSES, VERDICTS, MOTIFS
         )
-        for presente in (
-            (True, False) if evenement is Evenement.DEBUT_SESSION else (True,)
-        )
-        for ecart in (
-            ECARTS_SESSION if evenement is Evenement.DEBUT_SESSION else (None,)
-        )
+        for presente in ((True, False) if evenement in _A_ECARTS else (True,))
+        for ecart in _A_ECARTS.get(evenement, (None,))
+        for erreur in ERREURS_POSEES
         if not (
             motif is MotifInterne.ERREUR_INTERNE and ecart in ("outil", "tool_use_id")
         )
     ]
 
 
-def _champs(evenement, classe, verdict, motif, empreinte_presente=True, ecart=None):
+def _champs(
+    evenement,
+    classe,
+    verdict,
+    motif,
+    empreinte_presente=True,
+    ecart=None,
+    erreur=ABSENT,
+):
     champs = {
         "evenement": evenement,
         "classe": classe,
         "verdict": verdict,
         "motif": motif,
+        "erreur": erreur,
     }
-    if evenement is Evenement.DEBUT_SESSION:
-        # Une ligne de debut de session conforme : ni outil ni identifiant d'appel.
+    if evenement in _A_ECARTS:
+        # Une ligne de debut de session ou d'arret en erreur conforme : ni outil ni
+        # identifiant d'appel.
         champs["outil"] = ABSENT
         champs["tool_use_id"] = ABSENT
     if ecart is not None:
@@ -746,14 +867,15 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
 ):
     ecarts = []
     for combinaison in _combinaisons():
-        evenement, classe, verdict, motif, presente, ecart = combinaison
+        evenement, classe, verdict, motif, presente, ecart, erreur = combinaison
         champs = {
             "evenement": evenement.value,
             "classe": classe.value,
             "verdict": verdict.value,
             "motif": ABSENT if motif is None else motif.value,
+            "erreur": erreur,
         }
-        if evenement is Evenement.DEBUT_SESSION:
+        if evenement in _A_ECARTS:
             champs["outil"] = ABSENT
             champs["tool_use_id"] = ABSENT
         if ecart is not None:
@@ -1091,6 +1213,23 @@ CLES_V2 = (
     "v", "t", "evenement", "session", "principal", "appelant", "outil", "classe",
     "verdict", "motif", "mode", "empreinte_entree", "tool_use_id", "prec",
 )  # fmt: skip
+# V0-2c2 (decision Q3) : `erreur` apres `motif`, quinze cles.
+CLES_V3 = (
+    "v", "t", "evenement", "session", "principal", "appelant", "outil", "classe",
+    "verdict", "motif", "erreur", "mode", "empreinte_entree", "tool_use_id", "prec",
+)  # fmt: skip
+
+
+# V0-2c2 : lignes v2 ecrites par `journal.ecrire` de main@eb83f7e (avant la cle
+# `erreur`), une par famille : delegation, refus d'un sous-agent, sortie, constat,
+# entree invalide apres coup, regle fixe, debut de session et son refus, erreur
+# interne sans principal. Produites une fois par ce code-la et figees : la grammaire
+# v2 se juge sur ce qu'elle a vraiment ecrit, pas sur ce qu'en pense le code d'aujourd'hui.
+JOURNAL_V2 = tuple(
+    (Path(__file__).parent / "donnees" / "journal_v2.jsonl")
+    .read_bytes()
+    .splitlines(keepends=True)
+)
 
 
 def _sha(ligne):
@@ -1120,7 +1259,8 @@ def test_un_journal_v1_reel_reste_relisible(rep):
     assert verifier_chaine(_poser(rep, b"".join(JOURNAL_V1))) == len(JOURNAL_V1)
 
 
-def test_ecrire_sur_un_journal_v1_chaine_une_ligne_v2(rep):
+def test_ecrire_sur_un_journal_v1_chaine_une_ligne_de_la_version_courante(rep):
+    # V0-2c2 : la version courante est 3 (cle `erreur`, « - » hors arret en erreur).
     _poser(rep, b"".join(JOURNAL_V1))
     ecrire(rep, _entree(principal="lecteur"))
     ecrire(rep, _entree(principal="sophia"))
@@ -1129,17 +1269,26 @@ def test_ecrire_sur_un_journal_v1_chaine_une_ligne_v2(rep):
     assert verifier_chaine(rep / FICHIER) == len(JOURNAL_V1) + 2
     premiere, seconde = (json.loads(x) for x in lignes[len(JOURNAL_V1) :])
     assert premiere["prec"] == _sha(JOURNAL_V1[-1])
-    assert (premiere["v"], premiere["principal"]) == (2, "lecteur")
-    assert (seconde["v"], seconde["principal"]) == (2, "sophia")
+    assert (premiere["v"], premiere["principal"], premiere["erreur"]) == (
+        3,
+        "lecteur",
+        "-",
+    )
+    assert (seconde["v"], seconde["principal"], seconde["erreur"]) == (3, "sophia", "-")
 
 
 @pytest.mark.parametrize("principal", ["sophia", "lecteur"])
-def test_une_ligne_v2_porte_le_principal(rep, principal):
+def test_une_ligne_ecrite_porte_le_principal(rep, principal):
+    # V0-2c2 : ce qui s'ecrit est de version 3, ses quinze cles dans l'ordre.
     ecrire(rep, _entree(principal=principal))
     (ligne,) = _lignes(rep)
     donnees = json.loads(ligne)
-    assert tuple(donnees) == CLES_V2
-    assert (donnees["v"], donnees["principal"]) == (2, principal)
+    assert tuple(donnees) == CLES_V3
+    assert (donnees["v"], donnees["principal"], donnees["erreur"]) == (
+        3,
+        principal,
+        "-",
+    )
     assert donnees["appelant"] == APPELANT_PRINCIPAL
     assert verifier_chaine(rep / FICHIER) == 1
 
@@ -1156,10 +1305,11 @@ def test_la_ligne_d_erreur_interne_sans_principal_valide_porte_un_tiret(rep):
         ),
     )
     (ligne,) = [json.loads(x) for x in _lignes(rep)]
-    assert (ligne["v"], ligne["principal"], ligne["motif"]) == (
-        2,
+    assert (ligne["v"], ligne["principal"], ligne["motif"], ligne["erreur"]) == (
+        3,
         "-",
         "erreur_interne",
+        "-",
     )
     assert verifier_chaine(rep / FICHIER) == 1
 
@@ -1239,13 +1389,34 @@ def test_une_ligne_v1_de_classe_sortie_est_une_alteration(rep):
     assert verifier_chaine(rep / FICHIER) == 1
 
 
-@pytest.mark.parametrize("v", [True, False, 0, 3, -1, "2", "1", 2.0, 1.0, None, [2]])
-def test_une_version_hors_des_deux_est_une_alteration(rep, v):
+@pytest.mark.parametrize(
+    "v", [True, False, 0, 4, -1, "3", "2", "1", 3.0, 2.0, 1.0, None, [3]], ids=repr
+)
+def test_une_version_hors_des_trois_est_une_alteration(rep, v):
+    # V0-2c2 : trois versions se relisent (1, 2, 3) ; 3 n'est plus hors grammaire.
     ecrire(rep, _entree(principal="sophia"))
     (ligne,) = _lignes(rep)
     assert _altere(rep, _modifier(ligne, v=v)) == 1
     (ancienne,) = _rechainer([JOURNAL_V1[0]])
     assert _altere(rep, _modifier(ancienne, v=v)) == 1
+    (v2,) = _rechainer([JOURNAL_V2[0]])
+    assert _altere(rep, _modifier(v2, v=v)) == 1
+
+
+@pytest.mark.parametrize(
+    ("origine", "v"), [("v1", 2), ("v1", 3), ("v2", 1), ("v2", 3), ("v3", 1), ("v3", 2)]
+)
+def test_une_ligne_qui_change_de_version_sans_changer_de_cles_est_une_alteration(
+    rep, origine, v
+):
+    # Chaque version a ses cles : le numero seul ne fait pas passer une ligne.
+    ecrire(rep, _entree(principal="sophia"))
+    (v3,) = _lignes(rep)
+    (v1,) = _rechainer([JOURNAL_V1[0]])
+    (v2,) = _rechainer([JOURNAL_V2[0]])
+    ligne = {"v1": v1, "v2": v2, "v3": v3}[origine]
+    assert verifier_chaine(_poser(rep, ligne)) == 1  # temoin
+    assert _altere(rep, _modifier(ligne, v=v)) == 1
 
 
 def _sans_cle(ligne, cle):
@@ -1440,3 +1611,368 @@ def test_sl5b1_un_motif_des_sorties_forge_sur_un_autre_evenement_est_altere(rep,
     ecrire(rep, _entree(verdict=Verdict.REFUSE, motif=Motif.HORS_BOITE))
     (ligne,) = _lignes(rep)
     assert _altere(rep, _modifier(ligne, motif=motif)) == 1
+
+
+# --- V0-2c2 : la ligne `arret_en_erreur` et la version 3 (registre V0-2c) -----------
+#
+# Bancs ecrits depuis les contrats S2, S4, S5 et la decision Q3 (journal seul, nouvel
+# evenement, type d'erreur en liste fermee, montee de version) : la version 3 ajoute
+# la cle `erreur` apres `motif` ; les lignes v1 et v2 se relisent et se chainent,
+# jamais apres une ligne plus recente ; une v2 ne porte jamais `arret_en_erreur`.
+# La liste fermee des douze types vit dans l'adaptateur (decision D-c2-2) : le
+# journal n'en tient que la grammaire ; les bancs de la liste sont ceux du crochet.
+
+ERREURS_DU_CADRAGE = (
+    "rate_limit",
+    "overloaded",
+    "authentication_failed",
+    "oauth_org_not_allowed",
+    "account_on_hold",
+    "billing_error",
+    "invalid_request",
+    "model_not_found",
+    "server_error",
+    "max_output_tokens",
+    "cloud_credential_error",
+    "unknown",
+)
+
+
+def _arret(**champs):
+    """Une ligne `arret_en_erreur` comme le crochet l'ecrit pour une entree valide."""
+    base = {
+        "evenement": Evenement.ARRET_EN_ERREUR,
+        "outil": ABSENT,
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Constat.CONSTATE,
+        "motif": None,
+        "empreinte_entree": ABSENT,
+        "tool_use_id": ABSENT,
+        "erreur": TYPE_ERREUR,
+    }
+    base.update(champs)
+    return _entree(**base)
+
+
+def test_c2_les_lignes_v2_figees_sont_bien_de_la_grammaire_v2():
+    assert len(JOURNAL_V2) == 9
+    for ligne in JOURNAL_V2:
+        donnees = json.loads(ligne)
+        assert tuple(donnees) == CLES_V2
+        assert donnees["v"] == 2
+
+
+def test_c2_un_journal_v2_reel_reste_relisible(rep):
+    assert verifier_chaine(_poser(rep, b"".join(JOURNAL_V2))) == len(JOURNAL_V2)
+
+
+def test_c2_ecrire_sur_un_journal_v2_chaine_une_ligne_v3(rep):
+    _poser(rep, b"".join(JOURNAL_V2))
+    ecrire(rep, _entree())
+    ecrire(rep, _arret())
+    lignes = _lignes(rep)
+    assert lignes[: len(JOURNAL_V2)] == list(JOURNAL_V2)
+    assert verifier_chaine(rep / FICHIER) == len(JOURNAL_V2) + 2
+    premiere, seconde = (json.loads(x) for x in lignes[len(JOURNAL_V2) :])
+    assert premiere["prec"] == _sha(JOURNAL_V2[-1])
+    assert tuple(premiere) == tuple(seconde) == CLES_V3
+    assert (premiere["v"], premiere["erreur"]) == (3, "-")
+    assert (seconde["v"], seconde["evenement"], seconde["erreur"]) == (
+        3,
+        "arret_en_erreur",
+        TYPE_ERREUR,
+    )
+
+
+def test_c2_un_journal_v1_puis_v2_puis_v3_se_chaine(rep):
+    _poser(rep, b"".join(_rechainer([*JOURNAL_V1, *JOURNAL_V2])))
+    ecrire(rep, _arret())
+    assert verifier_chaine(rep / FICHIER) == len(JOURNAL_V1) + len(JOURNAL_V2) + 1
+
+
+@pytest.mark.parametrize("ancienne", ["v1", "v2"])
+def test_c2_une_ligne_ancienne_apres_une_ligne_v3_est_une_alteration(rep, ancienne):
+    ecrire(rep, _entree())
+    (v3,) = _lignes(rep)
+    source = JOURNAL_V1[0] if ancienne == "v1" else JOURNAL_V2[0]
+    vieille = _modifier(source, prec=_sha(v3))
+    assert _altere(rep, v3 + vieille) == 2
+    # Temoin : la meme ligne ancienne, avant la v3, se relit.
+    assert verifier_chaine(_poser(rep, b"".join(_rechainer([source, v3])))) == 2
+
+
+def test_c2_une_v2_apres_une_v3_reste_vue_meme_si_l_on_ecrit_ensuite(rep):
+    ecrire(rep, _arret())
+    (v3,) = _lignes(rep)
+    _poser(rep, v3 + _modifier(JOURNAL_V2[0], prec=_sha(v3)))
+    ecrire(rep, _entree())
+    with pytest.raises(JournalAltere) as exc:
+        verifier_chaine(rep / FICHIER)
+    assert exc.value.ligne == 2
+
+
+def _ligne_v2_d_arret():
+    """La premiere ligne v2 figee, devenue un arret en erreur conforme en tout sauf
+    la version : constat sans objet, ni outil, ni identifiant, ni empreinte."""
+    (ligne,) = _rechainer(
+        [
+            _modifier(
+                JOURNAL_V2[0],
+                evenement="arret_en_erreur",
+                outil="-",
+                classe="sans_objet",
+                verdict="constate",
+                empreinte_entree="-",
+                tool_use_id="-",
+            )
+        ]
+    )
+    return ligne
+
+
+def test_c2_une_ligne_v2_ne_porte_jamais_arret_en_erreur(rep):
+    assert _altere(rep, _ligne_v2_d_arret()) == 1
+    # Ni avec un motif (la forme d'une entree invalide), ni apres une ligne v2 valide.
+    invalide = _modifier(_ligne_v2_d_arret(), motif="entree_invalide")
+    assert _altere(rep, b"".join(_rechainer([invalide]))) == 1
+    suite = _rechainer([JOURNAL_V2[0], _ligne_v2_d_arret()])
+    assert _altere(rep, b"".join(suite)) == 2
+
+
+def test_c2_une_entree_d_arret_sans_cle_erreur_ne_se_construit_pas():
+    # `erreur=None` est la ligne v2 relue : un arret n'en a pas.
+    with pytest.raises(ValueError):
+        _arret(erreur=None)
+    with pytest.raises(ValueError):
+        _arret(erreur=None, motif=Motif.ENTREE_INVALIDE)
+    # Une ligne v1 (sans principal) ne porte pas de type d'erreur.
+    with pytest.raises(ValueError):
+        _arret(principal=None)
+
+
+def test_c2_une_ligne_v1_ne_porte_jamais_arret_en_erreur(rep):
+    # La forme d'une entree invalide, seule admissible sans type d'erreur.
+    (forgee,) = _rechainer(
+        [
+            _modifier(
+                JOURNAL_V1[5],
+                evenement="arret_en_erreur",
+                classe="sans_objet",
+                verdict="constate",
+            )
+        ]
+    )
+    assert _altere(rep, forgee) == 1
+    (temoin,) = _rechainer([JOURNAL_V1[5]])
+    assert verifier_chaine(_poser(rep, temoin)) == 1
+
+
+def _v3_en_v2(ligne):
+    """`ligne` v3 sans sa cle `erreur`, en version 2."""
+    donnees = json.loads(ligne)
+    del donnees["erreur"]
+    donnees["v"] = 2
+    return json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
+
+
+def test_c2_les_grammaires_v2_et_v3_ne_se_melent_pas(rep):
+    ecrire(rep, _entree())
+    (v3,) = _lignes(rep)
+    (v2,) = _rechainer([JOURNAL_V2[0]])
+    donnees = json.loads(v3)
+    deplacee = {k: val for k, val in donnees.items() if k != "erreur"}
+    deplacee["erreur"] = "-"
+    cas = {
+        "v3_sans_erreur": _sans_cle(v3, "erreur"),
+        "v3_erreur_nulle": _modifier(v3, erreur=None),
+        "v3_erreur_en_fin": json.dumps(deplacee, separators=(",", ":")).encode()
+        + b"\n",
+        "v3_erreur_vide": _modifier(v3, erreur=""),
+        "v3_erreur_nombre": _modifier(v3, erreur=0),
+        "v2_avec_erreur": _modifier(v2, erreur="-"),
+        "v2_avec_erreur_nulle": _modifier(v2, erreur=None),
+    }
+    for nom, ligne in cas.items():
+        assert _altere(rep, ligne) == 1, nom
+    # Temoins : les deux lignes d'origine, et la v3 ramenee en v2 a ses cles.
+    assert verifier_chaine(_poser(rep, v3)) == 1
+    assert verifier_chaine(_poser(rep, v2)) == 1
+    assert verifier_chaine(_poser(rep, _v3_en_v2(v3))) == 1
+
+
+def test_c2_ecrire_refuse_une_entree_sans_erreur_sans_rien_ouvrir(tmp_path):
+    appels = []
+
+    def espion(descripteur):
+        appels.append(descripteur)
+        return FS_APPEND_FL
+
+    absent = tmp_path / "absent"
+    # TypeError, et non JournalIndisponible : la v2 se relit, elle ne s'ecrit plus.
+    with pytest.raises(TypeError):
+        ecrire_reel(absent, _entree(erreur=None), lire_attributs=espion)
+    assert appels == []
+    assert not absent.exists()
+
+
+@pytest.mark.parametrize("erreur", [*ERREURS_DU_CADRAGE, "hors_liste"])
+def test_c2_chaque_type_d_erreur_s_ecrit_et_se_relit(rep, erreur):
+    entree = _arret(erreur=erreur)
+    repere = reperer(rep, lire_attributs=avec_append)
+    ecrire(rep, entree)
+    (ligne,) = [json.loads(x) for x in _lignes(rep)]
+    assert tuple(ligne) == CLES_V3
+    assert (ligne["v"], ligne["evenement"], ligne["erreur"], ligne["motif"]) == (
+        3,
+        "arret_en_erreur",
+        erreur,
+        "-",
+    )
+    assert (ligne["outil"], ligne["tool_use_id"], ligne["empreinte_entree"]) == (
+        "-",
+        "-",
+        "-",
+    )
+    assert verifier_chaine(rep / FICHIER) == 1
+    (relue,) = relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append)
+    assert relue == entree
+
+
+@pytest.mark.parametrize("principal", ["sophia", "lecteur"])
+@pytest.mark.parametrize(
+    "motif", [Motif.ENTREE_INVALIDE, MotifInterne.ERREUR_INTERNE], ids=str
+)
+def test_c2_l_arret_en_entree_invalide_ou_en_erreur_interne_porte_un_tiret(
+    rep, principal, motif
+):
+    champs = {"principal": principal, "motif": motif, "erreur": ABSENT}
+    champs.update(
+        {k: ABSENT for k in ("session", "appelant", "mode")}
+        if motif is Motif.ENTREE_INVALIDE
+        else BORNES_ABSENTES
+    )
+    ecrire(rep, _arret(**champs))
+    (ligne,) = [json.loads(x) for x in _lignes(rep)]
+    assert (ligne["motif"], ligne["erreur"], ligne["principal"]) == (
+        motif.value,
+        "-",
+        principal,
+    )
+    assert verifier_chaine(rep / FICHIER) == 1
+    # Un type d'erreur en plus du motif est incoherent.
+    with pytest.raises(ValueError):
+        _arret(**{**champs, "erreur": TYPE_ERREUR})
+
+
+ERREURS_HORS_GRAMMAIRE = [
+    "",
+    "Rate_limit",
+    "RATE_LIMIT",
+    "1rate",
+    "_rate",
+    "rate-limit",
+    "rate limit",
+    "rate_limit ",
+    "rate_limit\n",
+    "rate|limit",
+    "a" * 33,
+    "échec",
+    "rate_lımit",
+    "h:" + "0" * 64,
+    "-x",
+]
+
+
+@pytest.mark.parametrize("erreur", ERREURS_HORS_GRAMMAIRE, ids=ascii)
+def test_c2_un_type_d_erreur_hors_grammaire_est_refuse(rep, erreur):
+    with pytest.raises(ValueError):
+        _arret(erreur=erreur)
+    ecrire(rep, _arret())
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, erreur=erreur)) == 1
+
+
+@pytest.mark.parametrize(
+    "erreur", [1, 1.5, True, b"rate_limit", ["rate_limit"]], ids=repr
+)
+def test_c2_un_type_d_erreur_non_texte_est_refuse(rep, erreur):
+    with pytest.raises((ValueError, TypeError)):
+        _arret(erreur=erreur)
+    if not isinstance(erreur, bytes):
+        ecrire(rep, _arret())
+        (ligne,) = _lignes(rep)
+        assert _altere(rep, _modifier(ligne, erreur=erreur)) == 1
+
+
+def test_c2_la_grammaire_admet_un_type_hors_de_la_liste_du_cadrage():
+    # D-c2-2 : le journal tient la grammaire, pas la liste (comme `mode`).
+    for erreur in ("a", "a" * 32, "futur_type_1"):
+        assert _arret(erreur=erreur).erreur == erreur
+
+
+@pytest.mark.parametrize(
+    "evenement",
+    [e for e in Evenement if e is not Evenement.ARRET_EN_ERREUR],
+    ids=str,
+)
+def test_c2_un_type_d_erreur_hors_arret_en_erreur_est_refuse(rep, evenement):
+    # Sous la forme coherente de chaque evenement, seule `erreur` change.
+    formes = {
+        Evenement.AVANT_OUTIL: {},
+        Evenement.DEMANDE_PERMISSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.CHANGEMENT_CONFIG: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.APRES_OUTIL: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+        },
+        Evenement.ECHEC_OUTIL: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+        },
+        Evenement.DEBUT_SESSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+        },
+    }
+    champs = {"evenement": evenement, **formes[evenement]}
+    ecrire(rep, _entree(**champs))  # temoin : coherente a « - »
+    (ligne,) = _lignes(rep)
+    for erreur in (TYPE_ERREUR, "hors_liste"):
+        with pytest.raises(ValueError):
+            _entree(**champs, erreur=erreur)
+        assert _altere(rep, _modifier(ligne, erreur=erreur)) == 1
+
+
+def test_c2_une_ligne_d_arret_coherente_de_chaque_forme_se_chaine(rep):
+    formes = [
+        _arret(),
+        _arret(principal="lecteur", erreur="overloaded"),
+        _arret(appelant="redacteur", mode="h:" + "1" * 64),
+        _arret(
+            motif=Motif.ENTREE_INVALIDE,
+            erreur=ABSENT,
+            session=ABSENT,
+            appelant=ABSENT,
+            mode=ABSENT,
+        ),
+        _arret(
+            principal=ABSENT,
+            motif=MotifInterne.ERREUR_INTERNE,
+            erreur=ABSENT,
+            **BORNES_ABSENTES,
+        ),
+    ]
+    for entree in formes:
+        ecrire(rep, entree)
+    ecrire(rep, _entree())
+    assert verifier_chaine(rep / FICHIER) == len(formes) + 1

@@ -586,7 +586,8 @@ def test_main_le_principal_lecteur_lit_un_document_conforme(
         ligne["appelant"],
         ligne["classe"],
         ligne["verdict"],
-    ) == (2, "lecteur", "principal", "lecture", "permis")
+        ligne["erreur"],
+    ) == (3, "lecteur", "principal", "lecture", "permis", "-")
     _sans_trace(lieux, chemin)
 
 

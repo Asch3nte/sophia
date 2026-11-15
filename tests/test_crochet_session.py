@@ -626,6 +626,8 @@ AUTRES = [
     "PostToolUse",
     "PostToolUseFailure",
     "ConfigChange",
+    # V0-2c2 : StopFailure ne bloque rien ; `--sorties` le rend malforme.
+    "StopFailure",
 ]
 
 
@@ -650,7 +652,7 @@ def test_sl5b1_sorties_sur_un_autre_evenement_refuse_comme_un_argv_malforme(
         if evenement == "PermissionRequest":
             assert (fini.returncode, fini.stdout.decode()) == (0, cc.REFUS_PERMISSION)
             assert fini.stderr == b""
-        elif evenement in ("PostToolUse", "PostToolUseFailure"):
+        elif evenement in ("PostToolUse", "PostToolUseFailure", "StopFailure"):
             assert (fini.returncode, fini.stdout) == (0, b"")
         else:
             # --sorties sur PreToolUse (et ConfigChange) : code 2, le refus.
