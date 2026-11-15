@@ -306,3 +306,7 @@
 ### V0-2c Connexion longue duree et alertes (c1 code) — archive le 2026-11-15
 
 - ~~**c1 Jeton** : fait sur la branche (077918a, `src/sophia/jeton.py`, Lecteur, EXPLOITATION §3.11) ; J7 strict garde (config dir remplace -> tous les `-p` suivants refuses `JETON`, repli Q2 inclus).~~ ✅ **fait** (2026-11-15) — PR #37 fusionnee, merge 2c9daa1
+
+### V0-2c Connexion longue duree et alertes (c2) — archive le 2026-11-15
+
+- ~~**c2 StopFailure** : code fait (hook `StopFailure` -> journal seul, nouvel evenement `arret_en_erreur` (cle `erreur`), journal v3 ; commit e1f00fa), relectures closes (passe adverse 1/3, C4 max), PR #38 fusionnee (merge cb4b8cd dans main).~~ ✅ **fait** (2026-11-15) — PR #38, cb4b8cd
