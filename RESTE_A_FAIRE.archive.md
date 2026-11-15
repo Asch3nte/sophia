@@ -302,3 +302,7 @@
 ### V0-2b2b SL5 — Restes ouverts de SL5b2 — archive le 2026-11-14
 
 - ~~**claude-security SL5b2 a lancer (non lance)**~~ ✅ **fait** (2026-11-14) — plage 66ab585..002154b, effort medium, 0 finding, `verified` (rapport CLAUDE-SECURITY-20261114-224007) ; SL5a+SL5b1 aussi fait (2f3e937..66d3466, 0 finding, `verified`).
+
+### V0-2c Connexion longue duree et alertes (c1 code) — archive le 2026-11-15
+
+- ~~**c1 Jeton** : fait sur la branche (077918a, `src/sophia/jeton.py`, Lecteur, EXPLOITATION §3.11) ; J7 strict garde (config dir remplace -> tous les `-p` suivants refuses `JETON`, repli Q2 inclus).~~ ✅ **fait** (2026-11-15) — PR #37 fusionnee, merge 2c9daa1

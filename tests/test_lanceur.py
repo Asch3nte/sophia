@@ -6735,3 +6735,54 @@ def test_sl5b2_s2_un_interpreteur_a_dollar_est_refuse_par_le_lanceur(
     assert valeur not in str(info.value)
     assert "dollar$bin" not in str(info.value)
     assert _arbre_du_monde(monde.racine) == avant
+
+
+# --- V0-2c1 (J1, J2) : la session de Sophia ne recoit jamais de jeton ------------------
+# Registre V0-2c, decision Q1 : le jeton du config dir va au Lecteur `-p` seul.
+
+_JETON_V0_2C1 = "sk-ant-oat01-SENTINELLE-SOPHIA-4e8a"
+_VARIABLES_AUTH_V0_2C1 = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+)
+
+
+def _poser_jeton_v0_2c1(config: Path) -> None:
+    for p in reversed([p for p in (config, *config.parents) if not p.exists()]):
+        p.mkdir(mode=0o700)
+    fichier = config / ".sophia-jeton"
+    fichier.write_text(_JETON_V0_2C1 + "\n")
+    fichier.chmod(0o600)
+
+
+@pytest.mark.parametrize("variable", _VARIABLES_AUTH_V0_2C1)
+def test_jeton_v0_2c1_variable_d_auth_recue_hors_de_l_environnement(monde, variable):
+    env = construire_environnement({variable: "TEMOIN"}, monde.config)
+    assert variable not in env
+    assert "TEMOIN" not in env.values()
+
+
+@pytest.mark.parametrize("present", [True, False], ids=["fichier", "sans_fichier"])
+def test_jeton_v0_2c1_la_session_de_sophia_ne_recoit_ni_jeton_ni_auth_recue(
+    monde, faux_moteur, monkeypatch, present
+):
+    for v in _VARIABLES_AUTH_V0_2C1:
+        monkeypatch.setenv(v, "RECUE")
+    base = {**monde.base, **{v: "RECUE" for v in _VARIABLES_AUTH_V0_2C1}}
+    if present:
+        _poser_jeton_v0_2c1(monde.config)
+    lancement = monde.preparer(base=base)
+    with pytest.raises(Exec):
+        executer(lancement)
+    ((_, _, env),) = faux_moteur["exec"]
+    for vu in (env, dict(lancement.environnement)):
+        assert not set(_VARIABLES_AUTH_V0_2C1) & set(vu)
+        assert not any(n.startswith("CLAUDE_CODE_USE_") for n in vu)
+        assert "RECUE" not in vu.values()
+        assert _JETON_V0_2C1 not in vu.values()
+    assert _JETON_V0_2C1 not in repr(lancement)
