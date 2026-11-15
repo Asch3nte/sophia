@@ -2,11 +2,12 @@
 
 Tout se passe sous `tmp_path` avec un depot et un home factices. N'appelle jamais
 le vrai `claude` : le PATH donne au lanceur ne contient que le faux, ecrit par le banc.
-`os.chdir` et `os.execvpe` sont remplaces, sauf les vrais `exec` de bout en bout, qui
+`os.fchdir` et `os.execvpe` sont remplaces, sauf les vrais `exec` de bout en bout, qui
 ne visent que des programmes ecrits par le banc, sous un PATH sans entree reelle.
 """
 
 import contextlib
+import dataclasses
 import errno
 import fcntl
 import hashlib
@@ -41,6 +42,7 @@ from sophia.lanceur import (
     FS_APPEND_FL,
     FS_IOC_GETFLAGS,
     LancementRefuse,
+    RepertoireRemplace,
     commande_crochet,
     construire_commande,
     construire_environnement,
@@ -229,6 +231,7 @@ class Monde:
             **args,
         )
         self.verrous.append((lancement.verrou, os.fstat(lancement.verrou)))
+        self.verrous.append((lancement.ancre, os.fstat(lancement.ancre)))
         return lancement
 
     def profil(self):
@@ -246,6 +249,7 @@ class Monde:
     def preparer_puis_liberer(self, **kw):
         """Un lancement complet dont la session est aussitot finie."""
         lancement = self.preparer(**kw)
+        os.close(lancement.ancre)
         os.close(lancement.verrou)
         return lancement
 
@@ -906,25 +910,43 @@ class Exec(Exception):
 
 @pytest.fixture
 def faux_moteur(monkeypatch):
-    appels = {"chdir": [], "exec": []}
+    """`exec` et changement de repertoire remplaces. Un vrai `fchdir` deplacerait le
+    repertoire courant du processus pytest : le faux releve seulement ce que designe
+    le descripteur recu (identite, heritabilite). `chdir` par chemin est releve pour
+    qu'un banc exige qu'il n'ait pas servi (F1.a)."""
+    appels = {"chdir": [], "fchdir": [], "exec": []}
 
     def chdir(chemin):
-        appels["chdir"].append(Path(chemin))
+        appels["chdir"].append(chemin)
+
+    def fchdir(fd):
+        appels["fchdir"].append((os.fstat(fd), os.get_inheritable(fd)))
 
     def execvpe(fichier, args, env):
         appels["exec"].append((fichier, args, env))
         raise Exec
 
     monkeypatch.setattr(os, "chdir", chdir)
+    monkeypatch.setattr(os, "fchdir", fchdir)
     monkeypatch.setattr(os, "execvpe", execvpe)
     return appels
+
+
+def exiger_place_dans(appels, repertoire: Path) -> None:
+    """Un seul `fchdir`, sur un descripteur non heritable de `repertoire` ; aucun
+    `chdir`."""
+    assert appels["chdir"] == []
+    ((etat, heritable),) = appels["fchdir"]
+    assert stat.S_ISDIR(etat.st_mode)
+    assert os.path.samestat(etat, os.stat(repertoire, follow_symlinks=False))
+    assert heritable is False
 
 
 def test_executer_se_place_dans_le_repertoire_puis_cede_a_claude(monde, faux_moteur):
     lancement = monde.preparer()
     with pytest.raises(Exec):
         executer(lancement)
-    assert faux_moteur["chdir"] == [monde.execution]
+    exiger_place_dans(faux_moteur, monde.execution)
     ((fichier, args, env),) = faux_moteur["exec"]
     assert fichier == str(monde.moteur)
     assert args == [str(monde.moteur)]
@@ -938,7 +960,7 @@ def test_executer_ne_lance_rien_si_le_changement_de_repertoire_echoue(
     lancement = monde.preparer()
     execs = []
     monkeypatch.setattr(
-        os, "chdir", lambda p: (_ for _ in ()).throw(FileNotFoundError(p))
+        os, "fchdir", lambda fd: (_ for _ in ()).throw(FileNotFoundError(fd))
     )
     monkeypatch.setattr(os, "execvpe", lambda *a: execs.append(a))
     with pytest.raises(OSError):
@@ -970,7 +992,7 @@ def depot_et_home_factices(monde, monkeypatch):
 def test_main_prepare_puis_cede_a_claude(monde, faux_moteur, depot_et_home_factices):
     with pytest.raises(Exec):
         main(arguments(monde))
-    assert faux_moteur["chdir"] == [monde.execution]
+    exiger_place_dans(faux_moteur, monde.execution)
     assert faux_moteur["exec"][0][0] == str(monde.moteur)
     assert (monde.execution / ".claude" / "settings.json").is_file()
 
@@ -1012,6 +1034,7 @@ def test_main_refuse_un_depot_en_rendant_1_sur_stderr_sans_executer(
     assert code == 1
     assert faux_moteur["exec"] == []
     assert faux_moteur["chdir"] == []
+    assert faux_moteur["fchdir"] == []
     assert capsys.readouterr().err.startswith("sophia")
     assert not (monde.depot / "run").exists()
 
@@ -1032,7 +1055,7 @@ def test_main_rend_1_sur_une_erreur_systeme_sans_trace(
     def echec(*a):
         raise FileNotFoundError(2, "claude introuvable")
 
-    monkeypatch.setattr(os, "chdir", lambda p: None)
+    monkeypatch.setattr(os, "fchdir", lambda fd: None)
     monkeypatch.setattr(os, "execvpe", echec)
     assert main(arguments(monde)) == 1
     assert "sophia" in capsys.readouterr().err
@@ -1865,6 +1888,7 @@ import sys
 import time
 from pathlib import Path
 from sophia.lanceur import Lancement, executer, prendre_verrou
+from sophia.repertoires import ouvrir_repertoire
 repertoire = Path(sys.argv[1])
 fd = prendre_verrou(repertoire)
 executer(
@@ -1873,6 +1897,7 @@ executer(
         commande=(sys.executable, sys.argv[2], str(fd)),
         environnement={"PATH": ""},
         verrou=fd,
+        ancre=ouvrir_repertoire(repertoire),
     )
 )
 """
@@ -1977,6 +2002,7 @@ def test_le_lancement_reussi_garde_le_verrou_pris(monde):
     with pytest.raises(LancementRefuse):
         monde.preparer()
     assert os.fstat(lancement.verrou).st_ino == (monde.execution / VERROU).stat().st_ino
+    os.close(lancement.ancre)
     os.close(lancement.verrou)
     monde.preparer_puis_liberer()
 
@@ -1998,6 +2024,7 @@ def test_une_session_tenue_ici_refuse_un_autre_processus(monde, enfants):
     second = enfants(TENIR, monde.execution)
     assert second.ligne() == "refuse"
     assert second.proc.wait(DELAI) == 3
+    os.close(lancement.ancre)
     os.close(lancement.verrou)
     exiger_libre(enfants, monde.execution)
 
@@ -2123,10 +2150,10 @@ def echec_os(*a):
     raise OSError(errno.ENOENT, "panne injectee")
 
 
-@pytest.mark.parametrize("appel", ["chdir", "execvpe"])
+@pytest.mark.parametrize("appel", ["fchdir", "execvpe"])
 def test_le_verrou_est_ferme_si_exec_n_a_pas_lieu(monde, enfants, monkeypatch, appel):
     lancement = monde.preparer()
-    monkeypatch.setattr(os, "chdir", (lambda p: None))
+    monkeypatch.setattr(os, "fchdir", (lambda fd: None))
     monkeypatch.setattr(os, "execvpe", echec_os)
     monkeypatch.setattr(os, appel, echec_os)
     with pytest.raises(OSError):
@@ -2137,7 +2164,7 @@ def test_le_verrou_est_ferme_si_exec_n_a_pas_lieu(monde, enfants, monkeypatch, a
 def test_main_ne_fuit_pas_le_verrou_si_exec_echoue(
     monde, enfants, monkeypatch, depot_et_home_factices, capsys
 ):
-    monkeypatch.setattr(os, "chdir", (lambda p: None))
+    monkeypatch.setattr(os, "fchdir", (lambda fd: None))
     monkeypatch.setattr(os, "execvpe", echec_os)
     ouverts = descripteurs_ouverts()
     assert main(arguments(monde)) == 1
@@ -2914,6 +2941,7 @@ try:
 except lanceur.LancementRefuse:
     print("refuse", len(os.listdir("/proc/self/fd")), flush=True)
 else:
+    os.close(lancement.ancre)
     os.close(lancement.verrou)
     print("accepte", len(os.listdir("/proc/self/fd")), flush=True)
 """
@@ -4913,12 +4941,22 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
 
 
 def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
-    ouverts = descripteurs_ouverts()
+    """Depuis V0-2c3, le repertoire d'execution ancre reste ouvert aussi (F1.f) : les
+    descripteurs nouveaux sont exactement le verrou de Sophia et l'ancre."""
+    ouverts = fds_ouverts()
     lancement = monde.preparer()
-    assert descripteurs_ouverts() == ouverts + 1
+    assert len(fds_ouverts()) == len(ouverts) + 2
+    assert lancement.verrou != lancement.ancre
+    assert os.path.samestat(
+        os.fstat(lancement.verrou), (monde.execution / VERROU).stat()
+    )
+    assert os.path.samestat(os.fstat(lancement.ancre), monde.execution.stat())
     exiger_libre(enfants, monde.lecteur)
     exiger_tenu(enfants, monde.execution)
+    avant_fermeture = descripteurs_ouverts()
+    os.close(lancement.ancre)
     os.close(lancement.verrou)
+    assert descripteurs_ouverts() == avant_fermeture - 2
     exiger_libre(enfants, monde.execution)
 
 
@@ -4978,6 +5016,7 @@ def test_sl4a1_un_echec_a_chaque_etape_ne_lance_rien_et_libere_les_deux_verrous(
     assert main(arguments(monde)) == 1
     assert faux_moteur["exec"] == []
     assert faux_moteur["chdir"] == []
+    assert faux_moteur["fchdir"] == []
     assert descripteurs_ouverts() == ouverts
     exiger_libre(enfants, monde.execution)
     exiger_libre(enfants, monde.lecteur)
@@ -6786,3 +6825,850 @@ def test_jeton_v0_2c1_la_session_de_sophia_ne_recoit_ni_jeton_ni_auth_recue(
         assert "RECUE" not in vu.values()
         assert _JETON_V0_2C1 not in vu.values()
     assert _JETON_V0_2C1 not in repr(lancement)
+
+
+# --- V0-2c3 : contrat F1 (fenetre), `executer` se place par `fchdir` --------------
+#
+# Registre sophia-v0-2c, « Contrat F1 (fenetre) ». Le repertoire d'execution est ancre
+# sous les verrous, juste apres la revalidation ; tout ce qui change ensuite le
+# repertoire designe par le chemin, ou le fichier de verrou qu'il contient, est un
+# refus avant `exec`. Les echanges ci-dessous agissent comme le ferait un compte qui
+# ecrit dans le parent : renommer, recreer, poser un lien, supprimer.
+
+
+def _f1_ancien(monde) -> Path:
+    return monde.srv / "run-ancien"
+
+
+def _f1_recree_par_copie(monde):
+    """Renomme puis recree au meme chemin, contenu copie : `.sophia-verrou` y est un
+    fichier neuf, vide."""
+    monde.execution.rename(_f1_ancien(monde))
+    shutil.copytree(_f1_ancien(monde), monde.execution, symlinks=True)
+    assert (monde.execution / VERROU).read_bytes() == b""
+
+
+def _f1_recree_avec_le_verrou_tenu(monde):
+    """Recree au meme chemin, et y deplace le fichier de verrou tenu lui-meme."""
+    monde.execution.rename(_f1_ancien(monde))
+    shutil.copytree(
+        _f1_ancien(monde),
+        monde.execution,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(VERROU),
+    )
+    os.rename(_f1_ancien(monde) / VERROU, monde.execution / VERROU)
+
+
+def _f1_recree_avec_lien_dur(monde):
+    """Recree au meme chemin, avec un lien dur vers le verrou tenu."""
+    monde.execution.rename(_f1_ancien(monde))
+    shutil.copytree(
+        _f1_ancien(monde),
+        monde.execution,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(VERROU),
+    )
+    os.link(_f1_ancien(monde) / VERROU, monde.execution / VERROU)
+
+
+def _f1_lien_vers_l_original(monde):
+    monde.execution.rename(_f1_ancien(monde))
+    monde.execution.symlink_to(_f1_ancien(monde))
+
+
+def _f1_lien_ailleurs(monde):
+    ailleurs = monde.srv / "ailleurs"
+    shutil.copytree(monde.execution, ailleurs, symlinks=True)
+    monde.execution.rename(_f1_ancien(monde))
+    monde.execution.symlink_to(ailleurs)
+
+
+def _f1_supprime(monde):
+    shutil.rmtree(monde.execution)
+
+
+def _f1_verrou_remplace(monde):
+    """Meme repertoire (meme dev/ino), autre fichier sous le meme nom : le cas qu'une
+    identite de repertoire seule ne voit pas."""
+    (monde.execution / VERROU).unlink()
+    (monde.execution / VERROU).write_bytes(b"")
+
+
+def _f1_verrou_absent(monde):
+    (monde.execution / VERROU).unlink()
+
+
+def _f1_verrou_en_lien(monde):
+    """Le nom du verrou devient un lien vers le fichier tenu : sans suivre de lien,
+    ce n'est plus lui."""
+    os.rename(monde.execution / VERROU, monde.execution / "verrou-ancien")
+    os.symlink("verrou-ancien", monde.execution / VERROU)
+
+
+F1_ECHANGES_REPERTOIRE = {
+    "recree_par_copie": _f1_recree_par_copie,
+    "recree_avec_le_verrou_tenu": _f1_recree_avec_le_verrou_tenu,
+    "recree_avec_lien_dur": _f1_recree_avec_lien_dur,
+    "lien_vers_l_original": _f1_lien_vers_l_original,
+    "lien_ailleurs": _f1_lien_ailleurs,
+    "supprime": _f1_supprime,
+}
+F1_ECHANGES_VERROU = {
+    "verrou_remplace": _f1_verrou_remplace,
+    "verrou_absent": _f1_verrou_absent,
+    "verrou_en_lien": _f1_verrou_en_lien,
+}
+F1_ECHANGES = {**F1_ECHANGES_REPERTOIRE, **F1_ECHANGES_VERROU}
+
+
+def _f1_renomme_puis_remis(monde):
+    monde.execution.rename(_f1_ancien(monde))
+    _f1_ancien(monde).rename(monde.execution)
+
+
+def exiger_refus_de_fenetre(
+    erreur: BaseException, repertoire: Path, *, verrou: bool
+) -> None:
+    """F1.d : refus type, la cause d'une OSError sans son `filename` brut ni son
+    `[Errno n]`. Le libelle depend du cas, exige exactement : `verrou=False` (le
+    repertoire est remplace ou supprime) « repertoire d'execution remplace :
+    <chemin> » ; `verrou=True` (repertoire inchange, `.sophia-verrou` absent, remplace
+    ou en lien) « verrou du repertoire d'execution absent ou remplace : <chemin> »."""
+    assert isinstance(erreur, RepertoireRemplace)
+    assert isinstance(erreur, LancementRefuse)
+    message = str(erreur)
+    if verrou:
+        attendu = f"verrou du repertoire d'execution absent ou remplace : {repertoire}"
+    else:
+        attendu = f"repertoire d'execution remplace : {repertoire}"
+    assert message.startswith(attendu), message
+    assert "Errno" not in message
+    assert VERROU not in message
+    if erreur.__cause__ is not None:
+        assert isinstance(erreur.__cause__, OSError)
+        assert str(erreur.__cause__) not in message
+
+
+def exiger_rien_lance(faux_moteur) -> None:
+    assert faux_moteur["exec"] == []
+    assert faux_moteur["fchdir"] == []
+    assert faux_moteur["chdir"] == []
+
+
+@pytest.mark.parametrize("echange", list(F1_ECHANGES))
+def test_f1_c3_echange_apres_preparer_refuse_avant_exec(monde, faux_moteur, echange):
+    """B2 / B4 : entre `preparer_lancement` et `executer`."""
+    courant = os.getcwd()
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    F1_ECHANGES[echange](monde)
+    with pytest.raises(LancementRefuse) as info:
+        executer(lancement)
+    exiger_refus_de_fenetre(
+        info.value, monde.execution, verrou=echange in F1_ECHANGES_VERROU
+    )
+    exiger_rien_lance(faux_moteur)
+    assert os.getcwd() == courant
+    assert fds_ouverts() == ouverts
+
+
+@pytest.mark.parametrize(
+    "echange",
+    ["recree_par_copie", "lien_vers_l_original", "supprime", "verrou_remplace"],
+)
+def test_f1_c3_echange_apres_preparer_via_main_rend_1_sur_stderr(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, capsys, echange
+):
+    reel = lanceur.preparer_lancement
+
+    def preparer(*a, **kw):
+        lancement = reel(*a, **kw)
+        F1_ECHANGES[echange](monde)
+        return lancement
+
+    monkeypatch.setattr(lanceur, "preparer_lancement", preparer)
+    courant = os.getcwd()
+    ouverts = fds_ouverts()
+    assert main(arguments(monde)) == 1
+    err = capsys.readouterr().err
+    if echange in F1_ECHANGES_VERROU:
+        attendu = (
+            f"verrou du repertoire d'execution absent ou remplace : {monde.execution}"
+        )
+    else:
+        attendu = f"repertoire d'execution remplace : {monde.execution}"
+    assert err.startswith(f"sophia : {attendu}")
+    assert "Traceback" not in err
+    assert "Errno" not in err
+    exiger_rien_lance(faux_moteur)
+    assert os.getcwd() == courant
+    assert fds_ouverts() == ouverts
+
+
+def test_f1_c3_renomme_puis_remis_apres_preparer_passe(monde, faux_moteur):
+    """Le meme repertoire, remis a sa place : voulu (F1.d)."""
+    lancement = monde.preparer()
+    _f1_renomme_puis_remis(monde)
+    with pytest.raises(Exec):
+        executer(lancement)
+    exiger_place_dans(faux_moteur, monde.execution)
+
+
+@pytest.mark.parametrize("etape", ["ecrire_profil", "version_moteur"])
+@pytest.mark.parametrize(
+    "echange",
+    [
+        "recree_par_copie",
+        "recree_avec_le_verrou_tenu",
+        "recree_avec_lien_dur",
+        "lien_vers_l_original",
+        "lien_ailleurs",
+        "verrou_remplace",
+    ],
+)
+def test_f1_c3_echange_pendant_les_profils_ou_la_version_refuse_avant_exec(
+    monde, faux_moteur, monkeypatch, etape, echange
+):
+    """B3 (CR-c3-4) : l'echange a lieu sous les verrous, au moment ou le profil de
+    Sophia s'ecrit ou dans le `--version` du moteur, et reste en place. Prouve que
+    l'ancre est prise avant ces etapes (`recree_avec_le_verrou_tenu` : une ancre prise
+    apres contiendrait le fichier tenu et passerait) et que le lancement est refuse
+    avant `exec` ; le refus peut venir de `executer`. Ne prouve rien de la fenetre
+    entre la revalidation et la designation : voir
+    `test_f1_c3_echange_a_la_fin_de_la_revalidation_refuse_avant_les_profils`."""
+    if etape == "ecrire_profil":
+        reel = lanceur.ecrire_profil
+        faits = []
+
+        def ecrire(*a, **kw):
+            if not faits:
+                faits.append(echange)
+                F1_ECHANGES[echange](monde)
+            return reel(*a, **kw)
+
+        monkeypatch.setattr(lanceur, "ecrire_profil", ecrire)
+        kw = {}
+    else:
+
+        def version(commande, environnement, execution):
+            F1_ECHANGES[echange](monde)
+            return VERSION_VALIDE
+
+        kw = {"version_moteur": version}
+    courant = os.getcwd()
+    ouverts = fds_ouverts()
+    with pytest.raises(LancementRefuse) as info:
+        executer(monde.preparer(**kw))
+    assert "Errno" not in str(info.value)
+    exiger_rien_lance(faux_moteur)
+    assert os.getcwd() == courant
+    assert fds_ouverts() == ouverts
+
+
+@pytest.mark.parametrize("etape", ["ecrire_profil", "version_moteur"])
+def test_f1_c3_renomme_puis_remis_dans_la_fenetre_passe(
+    monde, faux_moteur, monkeypatch, etape
+):
+    """Temoin de B3 : sans changement d'identite, le banc d'echange accepte."""
+    if etape == "ecrire_profil":
+        reel = lanceur.ecrire_profil
+
+        def ecrire(*a, **kw):
+            _f1_renomme_puis_remis(monde)
+            return reel(*a, **kw)
+
+        monkeypatch.setattr(lanceur, "ecrire_profil", ecrire)
+        kw = {}
+    else:
+
+        def version(commande, environnement, execution):
+            _f1_renomme_puis_remis(monde)
+            return VERSION_VALIDE
+
+        kw = {"version_moteur": version}
+    with pytest.raises(Exec):
+        executer(monde.preparer(**kw))
+    exiger_place_dans(faux_moteur, monde.execution)
+
+
+@pytest.mark.parametrize("appel", ["fchdir", "set_inheritable", "execvpe"])
+@pytest.mark.parametrize(
+    "erreur",
+    [OSError(errno.EIO, "panne du banc"), KeyboardInterrupt()],
+    ids=["oserror", "interruption"],
+)
+def test_f1_c3_panne_dans_executer_ne_laisse_aucun_descripteur(
+    monde, faux_moteur, enfants, monkeypatch, appel, erreur
+):
+    """B5 / F1.e : l'echec remonte tel quel, ni l'ancre ni le verrou ne restent."""
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    reel = getattr(os, appel)
+
+    def panne(*a, **kw):
+        raise erreur
+
+    monkeypatch.setattr(os, appel, panne)
+    with pytest.raises(type(erreur)) as info:
+        executer(lancement)
+    monkeypatch.setattr(os, appel, reel)
+    assert info.value is erreur
+    if appel != "execvpe":
+        assert faux_moteur["exec"] == []
+    assert fds_ouverts() == ouverts
+    exiger_libre(enfants, monde.execution)
+
+
+def _f1_ouvertures_d_un_lancement(monde, monkeypatch) -> list[Path]:
+    """Chemins passes a `ouvrir_repertoire` du lanceur, dans l'ordre, preparation et
+    `executer` compris, sur un lancement sain."""
+    reel = lanceur.ouvrir_repertoire
+    vus = []
+
+    def relever(nom, *a, **kw):
+        vus.append(Path(nom))
+        return reel(nom, *a, **kw)
+
+    monkeypatch.setattr(lanceur, "ouvrir_repertoire", relever)
+    with pytest.raises(Exec):
+        executer(monde.preparer())
+    monkeypatch.setattr(lanceur, "ouvrir_repertoire", reel)
+    return vus
+
+
+# SF-c3-3 : les causes qui disent que le chemin ne designe plus un repertoire.
+F1_ERRNOS_REMPLACE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE)
+F1_ERRNOS_ILLISIBLE = (errno.EACCES, errno.EMFILE, errno.EIO)
+F1_NOM_SECRET = "/nom/secret-du-banc"
+
+
+def exiger_illisible(erreur: BaseException, repertoire: Path, cause) -> None:
+    """SF-c3-3 : refus « illisible », qui n'est pas « remplace » ; cause enveloppee,
+    message sans `[Errno n]` ni `filename` de l'erreur."""
+    assert isinstance(erreur, LancementRefuse)
+    assert not isinstance(erreur, RepertoireRemplace)
+    message = str(erreur)
+    assert message.startswith(f"repertoire d'execution illisible : {repertoire} (")
+    assert erreur.__cause__ is cause
+    assert "Errno" not in message
+    assert F1_NOM_SECRET not in message
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [*F1_ERRNOS_REMPLACE, *F1_ERRNOS_ILLISIBLE, "interruption"],
+    ids=[
+        *(errno.errorcode[e] for e in F1_ERRNOS_REMPLACE + F1_ERRNOS_ILLISIBLE),
+        "interruption",
+    ],
+)
+def test_f1_c3_chaque_ouverture_de_repertoire_qui_leve_ne_laisse_rien(
+    monde, faux_moteur, enfants, monkeypatch, cause
+):
+    """B5 / F1.d-e / SF-c3-3 : la k-ieme ouverture de repertoire du lancement echoue,
+    pour chaque k. Sur le repertoire d'execution (ancrage, puis designation apres la
+    revalidation et avant `fchdir`, Q6) : ENOENT/ENOTDIR/ELOOP/ESTALE -> refus
+    « remplace » ; EACCES/EMFILE/EIO -> refus « illisible », qui n'est pas
+    « remplace ». Ailleurs : un refus qui n'est pas « remplace ». Une interruption
+    remonte telle quelle. Jamais d'`exec`, jamais de descripteur restant."""
+    # Le premier lancement cree magasin et sorties ; les suivants les ouvrent des la
+    # premiere passe : la suite des ouvertures se releve sur un monde deja lance.
+    _f1_ouvertures_d_un_lancement(monde, monkeypatch)
+    ouvertures = _f1_ouvertures_d_un_lancement(monde, monkeypatch)
+    faux_moteur["exec"].clear()
+    faux_moteur["fchdir"].clear()
+    # Q6 : l'ancrage, la designation apres la revalidation, celle d'`executer`.
+    assert ouvertures.count(monde.execution) == 3
+    reel = lanceur.ouvrir_repertoire
+    for rang, chemin in enumerate(ouvertures):
+        if cause == "interruption":
+            erreur = KeyboardInterrupt()
+        else:
+            erreur = OSError(cause, os.strerror(cause), F1_NOM_SECRET)
+        vus = []
+
+        def ouvrir(nom, *a, _rang=rang, _vus=vus, _erreur=erreur, **kw):
+            _vus.append(nom)
+            if len(_vus) - 1 == _rang:
+                raise _erreur
+            return reel(nom, *a, **kw)
+
+        monkeypatch.setattr(lanceur, "ouvrir_repertoire", ouvrir)
+        ouverts = fds_ouverts()
+        with pytest.raises((LancementRefuse, KeyboardInterrupt)) as info:
+            executer(monde.preparer())
+        monkeypatch.setattr(lanceur, "ouvrir_repertoire", reel)
+        if cause == "interruption":
+            assert info.value is erreur, rang
+        elif chemin != monde.execution:
+            assert isinstance(info.value, LancementRefuse), rang
+            assert not isinstance(info.value, RepertoireRemplace), rang
+            assert info.value.__cause__ is erreur, rang
+            assert "Errno" not in str(info.value), rang
+        elif cause in F1_ERRNOS_REMPLACE:
+            exiger_refus_de_fenetre(info.value, monde.execution, verrou=False)
+            assert info.value.__cause__ is erreur, rang
+            assert F1_NOM_SECRET not in str(info.value), rang
+        else:
+            exiger_illisible(info.value, monde.execution, erreur)
+        exiger_rien_lance(faux_moteur)
+        assert fds_ouverts() == ouverts, rang
+        exiger_libre(enfants, monde.execution)
+        exiger_libre(enfants, monde.lecteur)
+
+
+@pytest.mark.parametrize("etape", ["profil_sophia", "profil_lecteur", "version"])
+def test_f1_c3_interruption_apres_l_ancrage_ferme_l_ancre(
+    monde, faux_moteur, enfants, monkeypatch, etape
+):
+    """F1.e : `BaseException` sous les verrous, apres l'ancrage, dans
+    `preparer_lancement` : rien ne reste ouvert."""
+    echouer_etape(monkeypatch, etape, KeyboardInterrupt())
+    ouverts = fds_ouverts()
+    with pytest.raises(KeyboardInterrupt):
+        monde.preparer()
+    assert fds_ouverts() == ouverts
+    exiger_rien_lance(faux_moteur)
+    exiger_libre(enfants, monde.execution)
+    exiger_libre(enfants, monde.lecteur)
+
+
+def test_f1_c3_ordre_fchdir_puis_heritage_du_seul_verrou_puis_exec(monde, monkeypatch):
+    """F1.e / F1.g : `fchdir` sur le repertoire, puis le verrou seul rendu heritable,
+    puis `exec`. Aucun `chdir` par chemin."""
+    lancement = monde.preparer()
+    verrou = os.fstat(lancement.verrou)
+    ordre = []
+
+    def chdir(chemin):
+        ordre.append(("chdir", chemin))
+
+    def fchdir(fd):
+        ordre.append(("fchdir", os.fstat(fd)))
+
+    def set_inheritable(fd, valeur):
+        ordre.append(("set_inheritable", os.fstat(fd), valeur))
+
+    def execvpe(fichier, args, env):
+        ordre.append(("execvpe", fichier))
+        raise Exec
+
+    monkeypatch.setattr(os, "chdir", chdir)
+    monkeypatch.setattr(os, "fchdir", fchdir)
+    monkeypatch.setattr(os, "set_inheritable", set_inheritable)
+    monkeypatch.setattr(os, "execvpe", execvpe)
+    with pytest.raises(Exec):
+        executer(lancement)
+    assert [o[0] for o in ordre] == ["fchdir", "set_inheritable", "execvpe"]
+    assert os.path.samestat(ordre[0][1], monde.execution.stat())
+    assert os.path.samestat(ordre[1][1], verrou)
+    assert ordre[1][2] is True
+    assert ordre[2][1] == str(monde.moteur)
+
+
+def test_f1_c3_lancement_fige_porte_un_descripteur_d_ancre(monde):
+    """F1.f : `Lancement` reste fige ; l'ancre est un descripteur du repertoire."""
+    lancement = monde.preparer()
+    assert isinstance(lancement.ancre, int)
+    assert os.path.samestat(os.fstat(lancement.ancre), monde.execution.stat())
+    assert os.get_inheritable(lancement.ancre) is False
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        lancement.ancre = lancement.verrou  # type: ignore[misc]
+
+
+# B1 : un vrai `exec`. Le moteur est un programme Python ecrit par le banc (chemin
+# absolu de l'interpreteur en premiere ligne, PATH limite a son repertoire) : il
+# releve son repertoire courant et ses descripteurs, puis attend.
+MOTEUR_F1 = """
+import json, os, sys
+if sys.argv[1:] == ["--version"]:
+    print(VERSION, flush=True)
+    sys.exit(0)
+fds = {}
+for nom in os.listdir("/proc/self/fd"):
+    try:
+        etat = os.fstat(int(nom))
+    except OSError:
+        continue
+    fds[nom] = [etat.st_dev, etat.st_ino]
+point = os.stat(".")
+print(json.dumps({"cwd": os.getcwd(), "point": [point.st_dev, point.st_ino],
+                  "fds": fds}), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_f1_c3_vrai_exec_dans_le_repertoire_ancre_avec_le_seul_verrou(
+    monde, enfants, tmp_path
+):
+    monde.poser_confiance()
+    outils = tmp_path / "outils_f1"
+    outils.mkdir()
+    moteur = outils / "claude"
+    moteur.write_text(f"#!{sys.executable}\nVERSION = {VERSION_VALIDE!r}\n" + MOTEUR_F1)
+    moteur.chmod(0o755)
+    enfant = enfants(
+        LANCER_ET_EXECUTER,
+        monde.execution,
+        monde.config,
+        monde.journal,
+        monde.lecteur,
+        monde.magasin,
+        monde.sorties,
+        monde.depot,
+        monde.home,
+        outils,
+    )
+    releve = json.loads(enfant.ligne())
+    repertoire = monde.execution.stat()
+    verrou = (monde.execution / VERROU).stat()
+    assert Path(releve["cwd"]) == monde.execution
+    assert releve["point"] == [repertoire.st_dev, repertoire.st_ino]
+    fds = {int(n): tuple(e) for n, e in releve["fds"].items()}
+    autres = {n: e for n, e in fds.items() if n not in (0, 1, 2)}
+    assert {0, 1, 2} <= set(fds)
+    assert list(autres.values()) == [(verrou.st_dev, verrou.st_ino)], fds
+    exiger_tenu(enfants, monde.execution)
+    exiger_libre(enfants, monde.lecteur)
+    assert enfant.finir() == 0
+
+
+# --- V0-2c3, correctifs de relecture (registre sophia-v0-2c, « Correctifs c3 ») ---
+
+
+def _f1_instantane(racine: Path) -> dict:
+    """Ce qui existe sous `racine` (liens suivis au premier niveau seulement), avec
+    l'identite et la date de chaque entree : un fichier reecrit a l'identique se voit."""
+    cible = Path(os.path.realpath(racine))
+    vus = {}
+    if not cible.is_dir():
+        return vus
+    for dossier, sous, fichiers in os.walk(cible):
+        for nom in [*sous, *fichiers]:
+            chemin = Path(dossier) / nom
+            etat = os.lstat(chemin)
+            vus[str(chemin.relative_to(cible))] = (
+                etat.st_ino,
+                etat.st_mtime_ns,
+                etat.st_size,
+            )
+    return vus
+
+
+def _f1_echanger_a_la_fin_de_la_revalidation(monde, monkeypatch, echange) -> dict:
+    """Arme `echange` sur le dernier controle de la revalidation sous verrou : le
+    `lstat` du verrou du Lecteur, le premier apres la prise de ce verrou (sonde du
+    2026-11-15 : le seul entre cette prise et `ecrire_profil`). L'echange suit le
+    retour du vrai `lstat` : la revalidation passe, l'echange reste en place. Aucun
+    symbole prive n'est monte : `prendre_verrou` et `os.lstat`. Rend l'etat du banc :
+    `fait` (l'echange a eu lieu), `substitut` (instantane de ce que le chemin designe
+    juste apres), `profils` (appels a `ecrire_profil` / `ecrire_profil_lecteur`)."""
+    etat = {"arme": False, "fait": False, "substitut": None, "profils": []}
+    reel_prendre = lanceur.prendre_verrou
+    reel_lstat = os.lstat
+    reel_profil = lanceur.ecrire_profil
+    reel_profil_lecteur = lanceur.ecrire_profil_lecteur
+
+    def prendre(execution, *a, **kw):
+        descripteur = reel_prendre(execution, *a, **kw)
+        if Path(execution) == monde.lecteur:
+            etat["arme"] = True
+        return descripteur
+
+    def lstat(chemin, *a, **kw):
+        resultat = reel_lstat(chemin, *a, **kw)
+        if (
+            etat["arme"]
+            and not etat["fait"]
+            and Path(os.fspath(chemin)) == monde.lecteur / VERROU
+        ):
+            etat["fait"] = True
+            F1_ECHANGES[echange](monde)
+            etat["substitut"] = _f1_instantane(monde.execution)
+        return resultat
+
+    def profil(*a, **kw):
+        etat["profils"].append("sophia")
+        return reel_profil(*a, **kw)
+
+    def profil_lecteur(*a, **kw):
+        etat["profils"].append("lecteur")
+        return reel_profil_lecteur(*a, **kw)
+
+    monkeypatch.setattr(lanceur, "prendre_verrou", prendre)
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(lanceur, "ecrire_profil", profil)
+    monkeypatch.setattr(lanceur, "ecrire_profil_lecteur", profil_lecteur)
+    return etat
+
+
+@pytest.mark.parametrize("echange", list(F1_ECHANGES))
+def test_f1_c3_echange_a_la_fin_de_la_revalidation_refuse_avant_les_profils(
+    monde, faux_moteur, enfants, monkeypatch, echange
+):
+    """Q6 / CR-c3-1 : l'ancre est prise avant la revalidation ; un echange fait juste
+    apres son dernier controle, et laisse en place, est refuse dans
+    `preparer_lancement`, avant tout profil : rien n'est ecrit dans ce que le chemin
+    designe alors, pas d'`exec`, les descripteurs sont rendus.
+    `recree_avec_le_verrou_tenu` / `recree_avec_lien_dur` : le substitut contient le
+    fichier tenu, une ancre prise apres la revalidation l'accepterait."""
+    courant = os.getcwd()
+    ouverts = fds_ouverts()
+    etat = _f1_echanger_a_la_fin_de_la_revalidation(monde, monkeypatch, echange)
+    with pytest.raises(LancementRefuse) as info:
+        monde.preparer()
+    assert etat["fait"]
+    exiger_refus_de_fenetre(
+        info.value, monde.execution, verrou=echange in F1_ECHANGES_VERROU
+    )
+    assert etat["profils"] == []
+    assert _f1_instantane(monde.execution) == etat["substitut"]
+    exiger_rien_lance(faux_moteur)
+    assert os.getcwd() == courant
+    assert fds_ouverts() == ouverts
+    exiger_libre(enfants, monde.lecteur)
+
+
+def test_f1_c3_residu_temoin_echange_puis_retour_pendant_ecrire_profil_passe(
+    monde, faux_moteur, monkeypatch
+):
+    """TEMOIN DU RESIDU (docs/EXPLOITATION.md §1, Q4 (c)) — ce banc ne garde pas un
+    contrat de securite, il fixe une limite acceptee. Le profil de Sophia s'ecrit par
+    chemin : un echange pendant `ecrire_profil`, suivi d'un retour avant la fin, fait
+    ecrire le profil dans le substitut ; l'original revient a sa place, le lancement
+    passe et le moteur demarre dans l'original. S'il se met a echouer parce que le
+    lanceur refuse, le residu est ferme : mettre a jour EXPLOITATION §1 et ce banc."""
+    reel = lanceur.ecrire_profil
+    substitut = monde.srv / "run-substitut"
+    instantanes = {}
+
+    def ecrire(*a, **kw):
+        instantanes["original"] = _f1_instantane(monde.execution)
+        _f1_recree_par_copie(monde)
+        instantanes["substitut"] = _f1_instantane(monde.execution)
+        reel(*a, **kw)
+        monde.execution.rename(substitut)
+        _f1_ancien(monde).rename(monde.execution)
+
+    monkeypatch.setattr(lanceur, "ecrire_profil", ecrire)
+    with pytest.raises(Exec):
+        executer(monde.preparer())
+    exiger_place_dans(faux_moteur, monde.execution)
+    # Le profil est alle dans le substitut, l'original n'en a rien recu.
+    assert _f1_instantane(substitut) != instantanes["substitut"]
+    assert _f1_instantane(monde.execution) == instantanes["original"]
+
+
+def _f1_close_en_panne(monkeypatch, cibles) -> list[int]:
+    """`os.close` ferme vraiment, puis leve pour les descripteurs de `cibles` (un
+    ensemble que le banc peut remplir apres coup). Rend les fermetures en panne."""
+    reel = os.close
+    pannes = []
+
+    def close(fd):
+        reel(fd)
+        if fd in cibles:
+            pannes.append(fd)
+            raise OSError(errno.EIO, "fermeture en panne du banc", F1_NOM_SECRET)
+
+    monkeypatch.setattr(os, "close", close)
+    return pannes
+
+
+def exiger_note_de_fermeture(erreur: BaseException) -> None:
+    notes = getattr(erreur, "__notes__", [])
+    assert any("fermeture d'un descripteur en echec" in n for n in notes), notes
+
+
+@pytest.mark.parametrize(
+    "echange", ["recree_par_copie", "lien_vers_l_original", "verrou_remplace"]
+)
+def test_f1_c3_close_en_panne_sous_un_refus_d_executer_garde_le_refus(
+    monde, faux_moteur, monkeypatch, echange
+):
+    """SF-c3-1 : pendant qu'`executer` refuse, la fermeture de l'ancre et du verrou
+    leve. Le refus d'origine sort (sa cause intacte), avec une note de la fermeture
+    en echec ; aucun descripteur ne reste."""
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    F1_ECHANGES[echange](monde)
+    pannes = _f1_close_en_panne(monkeypatch, {lancement.ancre, lancement.verrou})
+    with pytest.raises(BaseException) as info:
+        executer(lancement)
+    monkeypatch.undo()
+    exiger_refus_de_fenetre(
+        info.value, monde.execution, verrou=echange in F1_ECHANGES_VERROU
+    )
+    if echange == "lien_vers_l_original":
+        assert isinstance(info.value.__cause__, OSError)
+        assert info.value.__cause__.errno == errno.ENOTDIR
+    exiger_note_de_fermeture(info.value)
+    assert sorted(pannes) == sorted({lancement.ancre, lancement.verrou})
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+
+
+def test_f1_c3_close_en_panne_sous_une_interruption_garde_l_interruption(
+    monde, faux_moteur, monkeypatch
+):
+    """SF-c3-1 : `fchdir` interrompu, puis la fermeture de l'ancre et du verrou leve :
+    c'est l'interruption elle-meme qui sort, annotee ; rien ne reste ouvert."""
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    interruption = KeyboardInterrupt()
+
+    def fchdir(fd):
+        raise interruption
+
+    monkeypatch.setattr(os, "fchdir", fchdir)
+    _f1_close_en_panne(monkeypatch, {lancement.ancre, lancement.verrou})
+    with pytest.raises(BaseException) as info:
+        executer(lancement)
+    monkeypatch.undo()
+    assert info.value is interruption
+    exiger_note_de_fermeture(info.value)
+    assert faux_moteur["exec"] == []
+    assert fds_ouverts() == ouverts
+
+
+@pytest.mark.parametrize("moment", ["ancrage", "fin_de_revalidation"])
+def test_f1_c3_close_en_panne_sous_un_refus_de_preparer_garde_le_refus(
+    monde, faux_moteur, monkeypatch, moment
+):
+    """SF-c3-1 : refus dans `preparer_lancement`, a l'ancrage (le verrou n'est plus le
+    fichier tenu quand l'ancre se prend) ou apres la revalidation (Q6) ; la fermeture
+    de l'ancre et du verrou de Sophia leve. Le refus sort, annote ; rien ne reste.
+    Le verrou du Lecteur n'est pas mis en panne : sa fermeture (`finally`) n'est pas
+    dans ce correctif (registre, « vus non corriges »)."""
+    ouverts = fds_ouverts()
+    cibles = set()
+    reel_prendre = lanceur.prendre_verrou
+    reel_ouvrir = lanceur.ouvrir_repertoire
+
+    if moment == "fin_de_revalidation":
+        _f1_echanger_a_la_fin_de_la_revalidation(monde, monkeypatch, "recree_par_copie")
+        reel_prendre = lanceur.prendre_verrou
+
+    def prendre(execution, *a, **kw):
+        descripteur = reel_prendre(execution, *a, **kw)
+        if Path(execution) == monde.execution:
+            cibles.add(descripteur)
+            if moment == "ancrage":
+                _f1_verrou_remplace(monde)
+        return descripteur
+
+    def ouvrir(nom, *a, **kw):
+        descripteur = reel_ouvrir(nom, *a, **kw)
+        if Path(nom) == monde.execution and len(cibles) == 1:
+            cibles.add(descripteur)  # l'ancre : premiere ouverture apres le verrou
+        return descripteur
+
+    monkeypatch.setattr(lanceur, "prendre_verrou", prendre)
+    monkeypatch.setattr(lanceur, "ouvrir_repertoire", ouvrir)
+    pannes = _f1_close_en_panne(monkeypatch, cibles)
+    with pytest.raises(BaseException) as info:
+        monde.preparer()
+    monkeypatch.undo()
+    exiger_refus_de_fenetre(info.value, monde.execution, verrou=moment == "ancrage")
+    exiger_note_de_fermeture(info.value)
+    assert pannes  # au moins une fermeture a leve sous le refus
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+
+
+def test_f1_c3_close_de_l_ancre_en_panne_apres_fchdir_est_visible(
+    monde, faux_moteur, monkeypatch
+):
+    """SF-c3-1, chemin de succes : `fchdir` reussi, la fermeture de l'ancre leve.
+    L'erreur sort (pas avalee), pas d'`exec`, rien ne reste ouvert."""
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    pannes = _f1_close_en_panne(monkeypatch, {lancement.ancre})
+    with pytest.raises(OSError) as info:
+        executer(lancement)
+    monkeypatch.undo()
+    assert info.value.strerror == "fermeture en panne du banc"
+    assert pannes == [lancement.ancre]
+    assert len(faux_moteur["fchdir"]) == 1
+    assert faux_moteur["exec"] == []
+    assert fds_ouverts() == ouverts
+
+
+def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
+    monde, faux_moteur, monkeypatch
+):
+    """SF-c3-4 : chaque `os.fstat` des controles d'`executer` (avant `fchdir`) leve a
+    son tour. Refus `LancementRefuse` au style `_cause` : cause enveloppee, ni
+    `[Errno n]` ni `filename` ; pas de changement de repertoire ni d'`exec` ; rien ne
+    reste ouvert."""
+    reel_fstat = os.fstat
+
+    def fchdir(fd):
+        faux_moteur["fchdir"].append(fd)
+
+    monkeypatch.setattr(os, "fchdir", fchdir)
+
+    def compter(lancement) -> int:
+        vus = []
+
+        def fstat(fd):
+            vus.append(fd)
+            return reel_fstat(fd)
+
+        monkeypatch.setattr(os, "fstat", fstat)
+        with pytest.raises(Exec):
+            executer(lancement)
+        monkeypatch.setattr(os, "fstat", reel_fstat)
+        return len(vus)
+
+    total = compter(monde.preparer())
+    faux_moteur["exec"].clear()
+    faux_moteur["fchdir"].clear()
+    assert total >= 2  # le verrou tenu, et l'identite du repertoire
+    for rang in range(total):
+        ouverts = fds_ouverts()
+        lancement = monde.preparer()
+        erreur = OSError(errno.EIO, "panne du banc", F1_NOM_SECRET)
+        vus = []
+
+        def fstat(fd, _rang=rang, _vus=vus, _erreur=erreur):
+            _vus.append(fd)
+            if len(_vus) - 1 == _rang:
+                raise _erreur
+            return reel_fstat(fd)
+
+        monkeypatch.setattr(os, "fstat", fstat)
+        with pytest.raises(BaseException) as info:
+            executer(lancement)
+        monkeypatch.setattr(os, "fstat", reel_fstat)
+        assert isinstance(info.value, LancementRefuse), (rang, info.value)
+        message = str(info.value)
+        assert str(monde.execution) in message, rang
+        assert "Errno" not in message, rang
+        assert F1_NOM_SECRET not in message, rang
+        assert info.value.__cause__ is erreur, rang
+        assert faux_moteur["fchdir"] == [], rang
+        exiger_rien_lance(faux_moteur)
+        assert fds_ouverts() == ouverts, rang
+
+
+def test_f1_c3_memoire_epuisee_a_la_construction_du_lancement_ne_laisse_rien(
+    monde, faux_moteur, enfants, monkeypatch
+):
+    """SF-c3-2 : `MemoryError` en construisant le `Lancement` rendu : elle remonte,
+    l'ancre et le verrou sont fermes, les deux verrous libres."""
+    ouverts = fds_ouverts()
+    epuisee = MemoryError()
+
+    def construire(*a, **kw):
+        raise epuisee
+
+    monkeypatch.setattr(lanceur, "Lancement", construire)
+    with pytest.raises(MemoryError) as info:
+        monde.preparer()
+    assert info.value is epuisee
+    assert fds_ouverts() == ouverts
+    exiger_rien_lance(faux_moteur)
+    exiger_libre(enfants, monde.execution)
+    exiger_libre(enfants, monde.lecteur)
