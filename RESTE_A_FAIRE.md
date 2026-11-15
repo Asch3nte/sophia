@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@cb4b8cd ; V0-2c1 (PR #37) et V0-2c2 (PR #38) FUSIONNES, non deployes ; V0-2c3 sur la branche v0-2c3-fchdir, NON commite, NON fusionne ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@cb4b8cd ; V0-2c1 (PR #37) et V0-2c2 (PR #38) FUSIONNES, non deployes ; V0-2c3 sur la branche v0-2c3-fchdir, PR #40 ouverte (61ad41f), non fusionnee, non deployee ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -9,7 +9,7 @@
 > V0-2c en cours : c1 et c2 fusionnes, non deployes (claude-security non lance). c3
 > (`fchdir` dans `executer`, contrat F1) : code ecrit, relectures normales + 1 passe hostile
 > (plus grave C6, close) faites, porte pre-commit relancee apres tous les correctifs :
-> PASS, 7991 reussis, 0 echec, 15 ignores (234 s, 2026-11-15), NON commite, NON fusionne, PR a ouvrir.
+> PASS, 7991 reussis, 0 echec, 15 ignores (234 s, 2026-11-15), PR #40 ouverte (61ad41f), non fusionnee, non deployee.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -443,7 +443,7 @@
       personne (declencher StopFailure sur la VM, lire le motif de la ligne) ; ecart S4
       (`entree_invalide` au lieu de `erreur_interne`) a confirmer par la personne ; residu C4
       documente (EXPLOITATION §2.2) ; claude-security non lance sur c1 ni c2.
-    - **c3 fenetre `dir_fd` du lanceur** : EN COURS, code non commite, non fusionne, PR a ouvrir ;
+    - **c3 fenetre `dir_fd` du lanceur** : EN COURS, PR #40 ouverte (61ad41f), non fusionnee, non deployee ;
       non deploye. Contrat F1 dans le registre. Fait (branche `v0-2c3-fchdir`) : `fchdir` sur une
       ancre (fd du repertoire d'execution) prise AVANT la revalidation sous verrou ; designation
       controlee apres la revalidation et dans `executer` ; refus `RepertoireRemplace` / « illisible »
