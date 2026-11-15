@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@002154b ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@eb83f7e ; V0-2c1 : PR #37 ouverte, V0-2c2 sur `v0-2c2-stopfailure`, non fusionnes ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL5b2 fusionnes (PR #4 a PR #34 ; derniere : PR #34,
 > merge e3aa897). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
@@ -51,7 +51,8 @@
       - **observation outillage** : `delta == complet (3069)` sur ce lot, le delta
         s'escalade en complet ; verifier `tests.unites` du manifeste (fichier non
         rattache ?) ; `atelier-tests.py delta -- crochet` prend le filtre pour un
-        chemin. De nouveau le cas sur SL2a : delta = complet = 3161.
+        chemin. De nouveau le cas sur SL2a : delta = complet = 3161. Meme defaut pour
+        `mutant-ponctuel.py ... -- <filtre>` (filtre pris pour un chemin), constate sur V0-2c2.
     - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
@@ -426,13 +427,23 @@
       du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
       mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
       `not sortie`.
-  - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
-    (jeton de longue duree pour abonnement ; existence verifiee dans
-    `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
-    un fichier 0600 du config dir et le transmettra (il retire aujourd'hui
-    `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche) ; alertes par hook `StopFailure`
-    sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
-    Pas de script qui rejoue la connexion interactive.
+  - **V0-2c Connexion longue duree et alertes** — decoupe en c1, c2, c3 ; **rien de fusionne**.
+    - **c1 jeton** : code sur la branche `v0-2c-connexion` poussee, **PR #37 ouverte, non
+      fusionnee** ; claude-security non lance.
+    - **c2 StopFailure** : **fait sur la branche `v0-2c2-stopfailure`** (partie de `main`,
+      independante de c1), **non fusionne** ; commit et PR a venir dans la meme session ;
+      claude-security non lance. Hook `StopFailure` -> journal seul, nouvel evenement
+      `arret_en_erreur` (cle `erreur`), **journal v3** ; retour arriere = journal neuf
+      (`docs/EXPLOITATION.md` §2.4). Relectures closes (passe adverse 1/3, C4 max).
+      Restes : residu C4 (ligne absente si journal en panne ou echeance du crochet) ;
+      ecart S4 : entree invalide -> motif `entree_invalide` (a confirmer par la personne).
+      Gestes personne : **M-S1** (declencher StopFailure sur la VM ; lire le motif de la
+      ligne ecrite, pas seulement les cles) ; deploiement de c2 = passage au journal v3.
+    - **c3 fenetre `dir_fd` du lanceur** : a faire (inchange).
+    Principes d'origine : `claude setup-token` (jeton de longue duree pour abonnement ;
+    existence verifiee dans `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira
+    le jeton dans un fichier 0600 du config dir. Pas de script qui rejoue la connexion
+    interactive.
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
   code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09) ; lanceur lance une fois en interactif le 2026-11-09 (demarre, journal 0 ligne ; commande dans `docs/EXPLOITATION.md` §2.5) ;
   mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
