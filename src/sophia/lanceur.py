@@ -10,6 +10,7 @@ la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
 """
 
 import argparse
+import errno
 import fcntl
 import json
 import math
@@ -136,6 +137,11 @@ class Lancement:
     commande: tuple[str, ...]
     environnement: Mapping[str, str]
     verrou: int
+    # Descripteur du repertoire d'execution, ouvert des le verrou pris, avant la
+    # revalidation (`_ancrer_execution`) ; le chemin doit encore le designer apres
+    # elle, puis dans `executer`, qui s'y place par `fchdir`. Un echange suivi d'un
+    # retour pendant la revalidation n'est pas vu (`preparer_lancement`).
+    ancre: int
 
 
 def _exiger_parent_sur(argument: str, resolu: Path) -> None:
@@ -882,11 +888,11 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     (repro faux moteur de la passe adverse 1, registre ; `argv[0]` devient le nom
     du fichier versionne, effet sur le moteur non mesure).
 
-    Resolu ici, avant `chdir`, et sans aucune entree relative : `execvpe` essaierait
-    une entree vide dans le repertoire courant (mesure le 2026-11-07, PATH
-    ":/nonexistent"), soit le repertoire d'execution. Une entree absolue inscriptible
-    par un tiers n'est pas detectee. Aucun argument transmis : une option pourrait
-    defaire les reglages rendus.
+    Resolu ici, avant le changement de repertoire d'`executer`, et sans aucune
+    entree relative : `execvpe` essaierait une entree vide dans le repertoire
+    courant (mesure le 2026-11-07, PATH ":/nonexistent"), soit le repertoire
+    d'execution. Une entree absolue inscriptible par un tiers n'est pas detectee.
+    Aucun argument transmis : une option pourrait defaire les reglages rendus.
     """
     chemin = environnement.get("PATH", "")
     if not all(os.path.isabs(entree) for entree in chemin.split(os.pathsep)):
@@ -1291,9 +1297,12 @@ def _revalider_sous_verrou(
     `verrous` porte les paires (descripteur, repertoire d'execution), les deux
     sessions au lancement de Sophia ; un verrou qui n'est plus le fichier designe
     leve `VerrouRemplace` (`_exiger_verrou_designe`, que le lancement du Lecteur
-    appelle a part, sans paire ici, pour classer aussi un verrou supprime). Reduit
-    la course sans la fermer : un echange apres ce controle reste possible, seuls des
-    chemins ancres par `dir_fd` le fermeraient. Un `.sophia-verrou` vide peut rester
+    appelle a part, sans paire ici, pour classer aussi un verrou supprime). Tout se
+    relit par chemin : un echange pendant ces controles, suivi d'un retour avant leur
+    fin, n'est pas vu ; seule une revalidation par descripteur le fermerait. Pour le
+    repertoire de Sophia, un echange apres ce controle est refuse : `preparer_lancement`
+    l'a ancre avant et exige ensuite que le chemin designe encore l'ancre. Le
+    repertoire du Lecteur n'a pas d'ancre. Un `.sophia-verrou` vide peut rester
     la ou un echange d'avant la prise de verrou a envoye `prendre_verrou`.
     """
     memes = _verifier_chemins(
@@ -1324,6 +1333,169 @@ def _exiger_verrou_designe(descripteur: int, repertoire: Path) -> None:
         raise VerrouRemplace(f"verrou remplace : {fichier}")
 
 
+class RepertoireRemplace(LancementRefuse):
+    """Le repertoire d'execution n'est plus celui qui a ete ancre sous verrou."""
+
+
+# Les causes d'ouverture qui disent que le chemin ne designe plus un repertoire :
+# absent (ENOENT), autre chose qu'un repertoire ou un lien (ENOTDIR : un lien au
+# dernier composant le rend sous O_DIRECTORY|O_NOFOLLOW, mesure le 2026-11-15,
+# Linux, Python 3.14.7), boucle de liens dans un ancetre (ELOOP), repertoire
+# supprime sur un montage reseau (ESTALE, non verifie). Toute autre cause (EACCES,
+# EMFILE, EIO...) ne dit rien d'un echange : elle est un refus « illisible ».
+_ERRNOS_REMPLACE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE})
+
+
+def _ouvrir_execution(repertoire: Path) -> int:
+    """Ouvre `repertoire` sans suivre de lien au dernier composant
+    (`ouvrir_repertoire`).
+
+    `RepertoireRemplace` si la cause dit qu'il n'y est plus (`_ERRNOS_REMPLACE`),
+    sinon `LancementRefuse` « illisible ». Le message porte la cause, pas le
+    `filename` de l'erreur.
+    """
+    try:
+        return ouvrir_repertoire(repertoire)
+    except OSError as erreur:
+        if erreur.errno in _ERRNOS_REMPLACE:
+            raise RepertoireRemplace(
+                f"repertoire d'execution remplace : {repertoire} ({_cause(erreur)})"
+            ) from erreur
+        raise LancementRefuse(
+            f"repertoire d'execution illisible : {repertoire} ({_cause(erreur)})"
+        ) from erreur
+
+
+def _etat_ouvert(descripteur: int, libelle: str) -> os.stat_result:
+    """`os.fstat(descripteur)`, ou `LancementRefuse` « `libelle` (cause) »."""
+    try:
+        return os.fstat(descripteur)
+    except OSError as erreur:
+        raise LancementRefuse(f"{libelle} ({_cause(erreur)})") from erreur
+
+
+def _fermer_sans_masquer(descripteur: int, erreur: BaseException) -> None:
+    """Ferme `descripteur` pendant que `erreur` remonte, sans la remplacer.
+
+    Un `os.close` qui leve dans un gestionnaire remplacerait l'exception d'origine
+    (un refus, `KeyboardInterrupt`) par une `OSError` brute. Son echec part en note
+    de `erreur` (`add_note`) : rien ne touche a sa chaine `__cause__` /
+    `__context__`, que relever `erreur` depuis l'`except` du `close` aurait
+    reecrite. `main` n'imprime que `str(erreur)` : la note n'apparait que dans une
+    trace. Seule `OSError` est retenue.
+    """
+    try:
+        os.close(descripteur)
+    except OSError as echec:
+        erreur.add_note(f"fermeture d'un descripteur en echec : {_cause(echec)}")
+
+
+def _exiger_verrou_dans(ancre: int, verrou: int, repertoire: Path) -> None:
+    """`RepertoireRemplace` si le repertoire ouvert en `ancre` ne contient plus, sous
+    `FICHIER_VERROU` et sans suivre de lien, le fichier que tient `verrou`.
+
+    L'identite du repertoire seule ne suffit pas : un inode recycle la reproduit
+    (C3 de V0-2c1) ; le fichier de verrou tenu, lui, ne peut pas avoir ete libere.
+    Un `fstat` du verrou qui echoue : `LancementRefuse` « verrou inutilisable ».
+    """
+    try:
+        etat = os.stat(FICHIER_VERROU, dir_fd=ancre, follow_symlinks=False)
+    except OSError as erreur:
+        raise _verrou_manquant(ancre, repertoire, erreur) from erreur
+    tenu = _etat_ouvert(verrou, f"verrou inutilisable : {repertoire / FICHIER_VERROU}")
+    if not os.path.samestat(tenu, etat):
+        raise _verrou_manquant(ancre, repertoire, None)
+
+
+def _chemin_designe_ancre(ancre: int, repertoire: Path) -> bool:
+    """Vrai si `repertoire`, rouvert (`_ouvrir_execution`), designe encore `ancre`.
+
+    Toute erreur du diagnostic (chemin disparu, lien, `fstat` en echec) vaut faux :
+    elle ne doit pas remplacer le refus que `_verrou_manquant` va rendre.
+    """
+    try:
+        designe = _ouvrir_execution(repertoire)
+    except OSError, LancementRefuse:
+        return False
+    try:
+        return os.path.samestat(os.fstat(designe), os.fstat(ancre))
+    except OSError:
+        return False
+    finally:
+        try:
+            os.close(designe)
+        except OSError:
+            pass
+
+
+def _verrou_manquant(
+    ancre: int, repertoire: Path, erreur: OSError | None
+) -> RepertoireRemplace:
+    """Le refus de `_exiger_verrou_dans`, au libelle juste : « repertoire remplace »
+    si l'ancre est supprimee (`st_nlink == 0`, mesure jetable : 1 avant `rmdir`, 0
+    apres, sur un descripteur garde) ou si `repertoire` ne la designe plus (renomme
+    puis recree, verrou deplace dans le neuf) ; « verrou absent ou remplace »
+    seulement si le chemin designe toujours l'ancre. Dans le doute (erreur du
+    diagnostic), « repertoire ». `erreur` : l'`OSError` du `stat` du verrou, s'il y
+    en a une.
+    """
+    cause = f" ({_cause(erreur)})" if erreur is not None else ""
+    try:
+        supprime = os.fstat(ancre).st_nlink == 0
+    except OSError:
+        supprime = True
+    if supprime or not _chemin_designe_ancre(ancre, repertoire):
+        return RepertoireRemplace(
+            f"repertoire d'execution remplace : {repertoire}{cause}"
+        )
+    return RepertoireRemplace(
+        f"verrou du repertoire d'execution absent ou remplace : {repertoire}{cause}"
+    )
+
+
+def _ancrer_execution(verrou: int, repertoire: Path) -> int:
+    """Ouvre `repertoire` sans suivre de lien et rend son descripteur, s'il contient
+    le fichier que tient `verrou` ; sinon un refus (`_ouvrir_execution`,
+    `_exiger_verrou_dans`), rien ne reste ouvert.
+    """
+    ancre = _ouvrir_execution(repertoire)
+    try:
+        _exiger_verrou_dans(ancre, verrou, repertoire)
+    except BaseException as erreur:
+        _fermer_sans_masquer(ancre, erreur)
+        raise
+    return ancre
+
+
+def _exiger_ancre_designee(ancre: int, verrou: int, repertoire: Path) -> None:
+    """`RepertoireRemplace` si `ancre` ne contient plus le verrou tenu, ou si
+    `repertoire` ne designe plus ce repertoire.
+
+    Un descripteur garde suit son repertoire renomme : le controle du verrou seul
+    passerait apres un renommage suivi d'une recreation, ou d'un lien a la place du
+    chemin. D'ou la reouverture du chemin (`_ouvrir_execution`), comparee a l'ancre.
+    Un repertoire renomme puis remis a sa place reste le meme : il passe. Appele
+    deux fois : par `preparer_lancement` apres la revalidation sous verrou, par
+    `executer` avant `fchdir`.
+    """
+    _exiger_verrou_dans(ancre, verrou, repertoire)
+    illisible = f"repertoire d'execution illisible : {repertoire}"
+    designe = _ouvrir_execution(repertoire)
+    try:
+        meme = os.path.samestat(
+            _etat_ouvert(designe, illisible), _etat_ouvert(ancre, illisible)
+        )
+    except BaseException as erreur:
+        _fermer_sans_masquer(designe, erreur)
+        raise
+    if meme:
+        os.close(designe)
+        return
+    refus = RepertoireRemplace(f"repertoire d'execution remplace : {repertoire}")
+    _fermer_sans_masquer(designe, refus)
+    raise refus
+
+
 def preparer_lancement(
     repertoire_execution: Path,
     config_dir: Path,
@@ -1347,8 +1519,18 @@ def preparer_lancement(
     attendre ; un echec a l'un ou l'autre est un refus. Les verifications sont refaites
     sous les deux. Le profil du Lecteur s'ecrit sous son verrou, qui est relache avant
     le retour, succes ou echec : la session de Sophia ne le tient pas. Sur un succes,
-    seul le verrou de Sophia reste pris dans `Lancement.verrou`, jusqu'a `executer` ou
-    `os.close`. Le magasin et les sorties sont crees s'ils manquent, rien n'y est lu
+    seul le verrou de Sophia reste pris dans `Lancement.verrou`, et le repertoire
+    d'execution reste ouvert dans `Lancement.ancre` : deux descripteurs, que ferme
+    `executer`, ou a defaut deux `os.close`.
+
+    L'ancre est prise des le verrou de Sophia pris, avant la revalidation : le
+    repertoire doit alors contenir le fichier de verrou tenu. Apres la revalidation,
+    avant les profils, le chemin doit encore designer l'ancre
+    (`_exiger_ancre_designee`). Sinon `RepertoireRemplace`. Un echange suivi d'un
+    retour pendant la revalidation elle-meme n'est pas vu : seule une revalidation
+    par le descripteur le fermerait (docs/EXPLOITATION.md §1).
+
+    Le magasin et les sorties sont crees s'ils manquent, rien n'y est lu
     ni ecrit. Puis le journal est exige tel que root le pose : ni son repertoire ni
     son fichier ne sont crees (`preparer_journal`, `exiger_journal_protege` ;
     `lire_attributs` et `parent_modifiable` remplacables pour les bancs). Les profils
@@ -1396,8 +1578,10 @@ def preparer_lancement(
     )
     environnement = construire_environnement(base, chemins.config)
     commande = construire_commande(environnement)
+    ancre: int | None = None
     verrou = prendre_verrou(chemins.execution)
     try:
+        ancre = _ancrer_execution(verrou, chemins.execution)
         verrou_lecteur = prendre_verrou(chemins.lecteur)
         try:
             _revalider_sous_verrou(
@@ -1407,6 +1591,7 @@ def preparer_lancement(
                 home=home,
                 settings=profil.settings_utilisateur,
             )
+            _exiger_ancre_designee(ancre, verrou, chemins.execution)
             ecrire_profil(chemins.execution, chemins.config, profil)
             ecrire_profil_lecteur(chemins.lecteur, profil_lecteur)
             preparer_repertoire_prive(chemins.magasin, argument="--magasin")
@@ -1425,29 +1610,53 @@ def preparer_lancement(
             verifier_confiance_dossier(chemins.config, execution=chemins.execution)
         finally:
             os.close(verrou_lecteur)
-    except BaseException:
-        os.close(verrou)
+        # Dans le `try` : un echec de la construction ferme encore les deux.
+        return Lancement(chemins.execution, commande, environnement, verrou, ancre)
+    except BaseException as erreur:
+        if ancre is not None:
+            _fermer_sans_masquer(ancre, erreur)
+        _fermer_sans_masquer(verrou, erreur)
         raise
-    return Lancement(chemins.execution, commande, environnement, verrou)
 
 
 def executer(lancement: Lancement) -> NoReturn:
     """Remplace le processus courant par le moteur, qui herite du verrou.
 
+    Le moteur demarre dans le repertoire ancre par `preparer_lancement`, par
+    `fchdir`, jamais par chemin : s'il ne contient plus le verrou tenu ou si
+    `lancement.repertoire` ne le designe plus (`_exiger_ancre_designee`), refus
+    avant tout changement de repertoire. L'ancre est fermee avant `exec` (elle est
+    de toute facon `O_CLOEXEC`, `ouvrir_repertoire`) : seul le verrou est herite.
+    Ce qui renomme le repertoire apres `fchdir` n'est pas vu.
+
     `os.open` rend un descripteur ferme par `exec` : sans `os.set_inheritable`, le
     verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python : le
-    comportement de `claude` lui-meme n'est pas verifie). `finally` n'est atteint
-    que si `exec` n'a pas eu lieu.
+    comportement de `claude` lui-meme n'est pas verifie). Les fermetures ne sont
+    atteintes que si `exec` n'a pas eu lieu. Sur un echec, elles ne masquent pas
+    l'exception qui remonte (`_fermer_sans_masquer`) ; sur un succes de `fchdir`,
+    un `os.close` de l'ancre qui leve reste une erreur.
     """
     try:
-        os.chdir(lancement.repertoire)
+        try:
+            _exiger_ancre_designee(
+                lancement.ancre, lancement.verrou, lancement.repertoire
+            )
+            os.fchdir(lancement.ancre)
+        except BaseException as erreur:
+            _fermer_sans_masquer(lancement.ancre, erreur)
+            raise
+        os.close(lancement.ancre)
         os.set_inheritable(lancement.verrou, True)
         os.execvpe(
             lancement.commande[0],
             list(lancement.commande),
             dict(lancement.environnement),
         )
-    finally:
+    except BaseException as erreur:
+        _fermer_sans_masquer(lancement.verrou, erreur)
+        raise
+    else:
+        # Atteint seulement si un `execvpe` remplace revient sans lever (bancs).
         os.close(lancement.verrou)
 
 
