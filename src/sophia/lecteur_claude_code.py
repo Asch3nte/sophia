@@ -32,12 +32,16 @@ Rien du moteur ni du document n'entre dans un message : `LectureRefusee` ne port
 qu'un `CodeLecture`, `ResultatMoteur` cache stdout et stderr de son `repr` (stderr
 peut recopier du document ou du modele : non fiable au meme titre). argv ne porte que des constantes, le chemin resolu du
 Lecteur (ASCII restreint, verifie) et un nom de document qui a passe `NOM_DOCUMENT`.
+Le jeton longue duree (`jeton`, V0-2c1) n'est jamais en argv : seulement dans
+l'environnement du `--version` et du `-p`, jamais dans `PreparationLecteur` ni dans
+un message.
 
 Le module importe le lanceur, jamais l'inverse : le lanceur reste neutre, ce module
 nomme l'outil de lecture dans son prompt.
 """
 
 import array
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -62,6 +66,14 @@ from typing import Literal
 from sophia.depot import _etat_conforme, document_conforme
 from sophia.document import NOM_DOCUMENT, TAILLE_MAX_DOCUMENT, nom_document
 from sophia.essais import Issue
+from sophia.jeton import (
+    VARIABLE_JETON,
+    CodeJeton,
+    Identite,
+    JetonRefuse,
+    identite_repertoire,
+    lire_jeton,
+)
 from sophia.journal import (
     ABSENT,
     APPELANT_PRINCIPAL,
@@ -186,6 +198,9 @@ class CodeLecture(StrEnum):
     MANAGED_ILLISIBLE = "managed_illisible"
     MANAGED_DIFFERENT = "managed_different"
     PROFIL = "profil"
+    # Fichier du jeton present mais non conforme, ou config dir remplace depuis la
+    # preparation (`jeton.lire_jeton`). Absent, il n'est pas un refus.
+    JETON = "jeton"
     VERSION = "version"
     MOTEUR_NON_LANCE = "moteur_non_lance"
     # L'appelant ignore SIGCHLD : le noyau recolterait le moteur seul et son code
@@ -262,7 +277,7 @@ class LectureRefusee(Exception):
     def __init__(
         self,
         code: CodeLecture,
-        detail: CodeEnveloppe | CodeRejet | CodePublication | None = None,
+        detail: CodeEnveloppe | CodeRejet | CodePublication | CodeJeton | None = None,
         *,
         non_retires: tuple[str, ...] = (),
     ) -> None:
@@ -277,7 +292,9 @@ class LectureRefusee(Exception):
 
 @dataclass(frozen=True)
 class PreparationLecteur:
-    """Ce que `preparer_lecteur` a verifie et pris : le verrou reste tenu."""
+    """Ce que `preparer_lecteur` a verifie et pris : le verrou reste tenu.
+
+    `environnement` ne porte jamais le jeton : `lancer_lecteur` le lit a chaque `-p`."""
 
     chemins: _Chemins
     environnement: Mapping[str, str]
@@ -286,6 +303,9 @@ class PreparationLecteur:
     # Pour la revalidation a chaque `-p` : `_verifier_chemins` les exige.
     depot: Path
     home: Path
+    # `(st_dev, st_ino)` du config dir, pris a la preparation avant sa revalidation :
+    # le jeton n'est lu que dans ce repertoire-la (`jeton.lire_jeton`).
+    config_identite: Identite
     # Les reglages geres que `lancer_lecteur` compare, a defaut des siens.
     managed: Path = CHEMIN_MANAGED
 
@@ -344,7 +364,9 @@ def preparer_lecteur(
     `PreparationLecteur.verrou` jusqu'a `os.close` par l'appelant. `managed` n'est
     pas lu ici : il est garde pour `lancer_lecteur`, qui le compare a chaque `-p`.
     `attente` va a `prendre_verrou` : un verrou encore tenu a son echeance est
-    `VERROU_TENU`, un verrou inutilisable `VERROU`.
+    `VERROU_TENU`, un verrou inutilisable `VERROU`. L'identite du config dir est
+    prise verrou tenu, avant la revalidation qui le reverifie (`config_identite`,
+    illisible : `CHEMINS`) ; le jeton n'est pas lu ici.
     """
     settings = rendre_settings_utilisateur()
     try:
@@ -374,10 +396,17 @@ def preparer_lecteur(
         raise LectureRefusee(CodeLecture.VERROU_TENU) from erreur
     except (LancementRefuse, OSError) as erreur:
         raise LectureRefusee(CodeLecture.VERROU) from erreur
-    preparation = PreparationLecteur(
-        chemins, environnement, commande, verrou, depot, home, managed
-    )
     try:
+        preparation = PreparationLecteur(
+            chemins,
+            environnement,
+            commande,
+            verrou,
+            depot,
+            home,
+            _identite_config(chemins.config),
+            managed,
+        )
         _revalider(preparation, settings)
     except BaseException:
         os.close(verrou)
@@ -398,6 +427,7 @@ def lancer_lecteur(
     managed: Path | None = None,
     delai_s: float = DELAI_LECTEUR_S,
     sortie_max: int = ENVELOPPE_MAX,
+    lecture_jeton: Callable[[Path, Identite], str | None] = lire_jeton,
 ) -> ResultatMoteur:
     """Lance le Lecteur sur le document `nom` de la boite d'entree, une fois.
 
@@ -405,21 +435,36 @@ def lancer_lecteur(
     le chef du moteur, seul, en herite (`_lancer`). Lectures d'abord, dans l'ordre du
     contrat : nom, chemins et verrou, reglages geres (egaux au rendu, a root, sans
     ecriture du groupe ni des autres), settings du config dir (present, egal au
-    rendu, jamais ecrit), journal (`exiger_journal_protege`), document (conforme au
-    depot). Puis le profil du Lecteur est reecrit pour `nom` seul (`--document`
-    sur chaque crochet : toute lecture d'un autre document est refusee), et la
-    version du moteur relue sur `preparation.commande[0]`, et enfin le repere du
-    journal pris (`journal.reperer`, attributs lus sur le descripteur par
-    `lire_attributs_journal`) : son echec est `JOURNAL`. Le premier echec leve `LectureRefusee`, sans lancer `-p` ; avant le
-    profil, rien n'est ecrit.
+    rendu, jamais ecrit), jeton (`lecture_jeton`, ci-dessous), journal
+    (`exiger_journal_protege`), document (conforme au depot). Puis le profil du
+    Lecteur est reecrit pour `nom` seul (`--document` sur chaque crochet : toute
+    lecture d'un autre document est refusee), et la version du moteur relue sur
+    `preparation.commande[0]`, et enfin le repere du journal pris
+    (`journal.reperer`, attributs lus sur le descripteur par
+    `lire_attributs_journal`) : son echec est `JOURNAL`. Le premier echec leve
+    `LectureRefusee`, sans lancer `-p` ; avant le profil, rien n'est ecrit.
+
+    Le jeton (`jeton.lire_jeton` par defaut) est lu une fois par appel, dans le config
+    dir de `preparation.config_identite` : `JetonRefuse` (ou `OSError`) est `JETON`,
+    son `CodeJeton` en `detail` (`ILLISIBLE` pour une `OSError`), avant le profil,
+    donc avant `--version`. Present, il est ajoute sous `VARIABLE_JETON` a
+    `preparation.environnement`, que la liste blanche du lanceur a deja filtre
+    (aucune variable d'authentification recue n'y est), et cet environnement-la sert
+    au `--version` et au `-p` ; absent, rien n'est ajoute. `preparation` n'en garde
+    rien. Sur toute exception, y compris celle de la lecture du jeton, les variables
+    locales des cadres que la trace retient, et celles des causes chainees, sont
+    effacees (`_effacer_cadres`) : le jeton n'y reste pas. `lecture_jeton` est le
+    point d'injection d'un remplacement du config dir entre la revalidation et la
+    lecture.
 
     Le `-p` a `delai_s` secondes et `sortie_max` octets de stdout : au-dela,
     `ECHEANCE` ou `STDOUT_DEPASSE`, aucun octet rendu, ni de stdout ni de stderr.
     stderr est lu avec stdout, sauf pendant la grace d'un arret sur refus
-    (`GRACE_ARRET_S` au plus) ; a la fin de stdout, sa fin n'est pas attendue (`_lancer`).
-    Au-dela de `STDERR_MAX` octets, le reste est lu et jete (`stderr_tronque`), sans
-    refus. SIGCHLD ignore par
-    l'appelant : `SIGCHLD_IGNORE`, avant le profil, sans `--version` ni `-p`. `managed` absent : celui de
+    (`GRACE_ARRET_S` au plus) ; a la fin de stdout, sa fin n'est pas attendue
+    (`_lancer`). Au-dela de `STDERR_MAX` octets, le reste est lu et jete
+    (`stderr_tronque`), sans refus. SIGCHLD ignore par l'appelant :
+    `SIGCHLD_IGNORE`, avant le profil, sans `--version` ni `-p`. `managed` absent :
+    celui de
     `preparation`, `CHEMIN_MANAGED` par defaut. Un code de sortie non nul n'est
     pas un refus. Au retour comme sur toute exception, le groupe du moteur a recu
     SIGKILL et son chef est recolte (`_lancer`).
@@ -440,6 +485,87 @@ def lancer_lecteur(
     # Plus long que le rendu, il en differe : `ValueError` ci-dessus.
     if existant != attendu:
         raise LectureRefusee(CodeLecture.CONFIG)
+    environnement = None
+    try:
+        environnement = _environnement_lecteur(preparation, lecture_jeton)
+        return _lancer_lecteur_sous(
+            preparation,
+            nom,
+            environnement,
+            version_moteur=version_moteur,
+            lire_attributs=lire_attributs,
+            parent_modifiable=parent_modifiable,
+            lire_attributs_journal=lire_attributs_journal,
+            delai_s=delai_s,
+            sortie_max=sortie_max,
+        )
+    except BaseException as erreur:
+        _effacer_cadres(erreur)
+        raise
+    finally:
+        environnement = None
+
+
+def _environnement_lecteur(
+    preparation: PreparationLecteur,
+    lecture_jeton: Callable[[Path, Identite], str | None],
+) -> dict[str, str]:
+    """`preparation.environnement`, plus le jeton s'il est present. `LectureRefusee`
+    `JETON` si `lecture_jeton` leve `JetonRefuse` ou `OSError` : la cause chainee ne
+    porte qu'un code ou une `OSError` de la lecture, jamais le jeton."""
+    try:
+        jeton = lecture_jeton(preparation.chemins.config, preparation.config_identite)
+    except (JetonRefuse, OSError) as erreur:
+        code = erreur.code if isinstance(erreur, JetonRefuse) else CodeJeton.ILLISIBLE
+        raise LectureRefusee(CodeLecture.JETON, code) from erreur
+    environnement = dict(preparation.environnement)
+    if jeton is not None:
+        environnement[VARIABLE_JETON] = jeton
+    return environnement
+
+
+def _effacer_cadres(erreur: BaseException | None) -> None:
+    """Efface les variables locales des cadres acheves de la trace de `erreur`, de ses
+    causes et contextes chaines, et des membres d'un `ExceptionGroup`, chacun une
+    fois. Le cadre en cours d'execution n'est pas efface (`traceback.clear_frames`
+    ignore son `RuntimeError` : lu dans `traceback.py`, CPython 3.14) :
+    `lancer_lecteur` delie lui-meme son `environnement`.
+
+    Appelee depuis un `except BaseException`, elle ne doit pas remplacer l'exception
+    d'origine : aucune `Exception` interne a l'effacement ne le fait (elle est
+    ignoree, le cadre en cause garde alors ses variables). Un signal `BaseException`
+    (`KeyboardInterrupt`) recu pendant l'effacement n'est pas retenu et peut
+    l'interrompre : residu H1 accepte (EXPLOITATION §3.11)."""
+    vues: set[int] = set()
+    restantes = [erreur]
+    while restantes:
+        courante = restantes.pop()
+        if courante is None or id(courante) in vues:
+            continue
+        vues.add(id(courante))
+        with contextlib.suppress(Exception):
+            traceback.clear_frames(courante.__traceback__)
+        restantes.append(courante.__cause__)
+        restantes.append(courante.__context__)
+        if isinstance(courante, BaseExceptionGroup):
+            restantes.extend(courante.exceptions)
+
+
+def _lancer_lecteur_sous(
+    preparation: PreparationLecteur,
+    nom: str,
+    environnement: Mapping[str, str],
+    *,
+    version_moteur: Callable[[str, Mapping[str, str], Path], str],
+    lire_attributs: Callable[[Path], int],
+    parent_modifiable: Callable[[Path], bool],
+    lire_attributs_journal: LireAttributs,
+    delai_s: float,
+    sortie_max: int,
+) -> ResultatMoteur:
+    """La suite de `lancer_lecteur` apres le jeton, sous `environnement` : journal,
+    document, profil, version, repere, `-p`."""
+    chemins = preparation.chemins
     try:
         exiger_journal_protege(
             chemins.journal,
@@ -466,9 +592,7 @@ def lancer_lecteur(
         raise LectureRefusee(CodeLecture.PROFIL) from erreur
     try:
         verifier_version_moteur(
-            version_moteur(
-                preparation.commande[0], preparation.environnement, chemins.lecteur
-            )
+            version_moteur(preparation.commande[0], environnement, chemins.lecteur)
         )
     except (LancementRefuse, OSError) as erreur:
         raise LectureRefusee(CodeLecture.VERSION) from erreur
@@ -480,13 +604,22 @@ def lancer_lecteur(
         raise LectureRefusee(CodeLecture.JOURNAL) from erreur
     return _lancer(
         _argv(preparation.commande[0], chemins.lecteur, nom),
-        preparation.environnement,
+        environnement,
         chemins.lecteur,
         verrou=preparation.verrou,
         delai_s=delai_s,
         sortie_max=sortie_max,
         repere=repere,
     )
+
+
+def _identite_config(config: Path) -> Identite:
+    """L'identite du config dir (`jeton.identite_repertoire`) ; `CHEMINS` si elle ne
+    se lit pas."""
+    try:
+        return identite_repertoire(config)
+    except (OSError, ValueError) as erreur:
+        raise LectureRefusee(CodeLecture.CHEMINS) from erreur
 
 
 def _revalider(preparation: PreparationLecteur, settings: str) -> None:
@@ -1365,6 +1498,7 @@ _ISSUES: dict[CodeLecture, Issue] = {
     CodeLecture.MANAGED_ILLISIBLE: Issue.SYSTEMIQUE,
     CodeLecture.MANAGED_DIFFERENT: Issue.SYSTEMIQUE,
     CodeLecture.PROFIL: Issue.SYSTEMIQUE,
+    CodeLecture.JETON: Issue.SYSTEMIQUE,
     CodeLecture.VERSION: Issue.SYSTEMIQUE,
     CodeLecture.MOTEUR_NON_LANCE: Issue.SYSTEMIQUE,
     CodeLecture.SIGCHLD_IGNORE: Issue.SYSTEMIQUE,
