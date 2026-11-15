@@ -310,3 +310,7 @@
 ### V0-2c Connexion longue duree et alertes (c2) — archive le 2026-11-15
 
 - ~~**c2 StopFailure** : code fait (hook `StopFailure` -> journal seul, nouvel evenement `arret_en_erreur` (cle `erreur`), journal v3 ; commit e1f00fa), relectures closes (passe adverse 1/3, C4 max), PR #38 fusionnee (merge cb4b8cd dans main).~~ ✅ **fait** (2026-11-15) — PR #38, cb4b8cd
+
+### En cours / V0-2 / V0-2c — archive le 2026-11-15
+
+- ~~**c3 fenetre `dir_fd` du lanceur** : code fusionne. Contrat F1 dans le registre. Fait (branche `v0-2c3-fchdir`) : `fchdir` sur une ancre (fd du repertoire d'execution) prise AVANT la revalidation sous verrou ; designation controlee apres la revalidation et dans `executer` ; refus `RepertoireRemplace` / « illisible » (autres OSError). Relectures normales + passe hostile 1 : plus grave C6, close. Porte pre-commit relancee apres tous les correctifs C6 : PASS, 7991 reussis, 0 echec, 15 ignores (234 s, 2026-11-15). Decision Q6 de la personne (2026-11-15) : reduire et documenter la fenetre revalidation -> ancrage ; residu = echange aller-retour pendant la revalidation (EXPLOITATION §1).~~ ✅ **fait** (2026-11-15) — PR #40, merge 4f91c49 (61ad41f) ; non deploye sur la VM.
