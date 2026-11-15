@@ -25,6 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 import types
 import weakref
@@ -173,6 +174,11 @@ class Monde:
         # Le repertoire du journal, tel que root le pose (0700, au compte) : le lanceur
         # ne le cree plus (P5, registre V0-2a).
         self.journal.mkdir(mode=0o700)
+        # Le fichier de valeurs et style, vide (V0-3f1) : `main` le lit.
+        self.valeurs = racine / "valeurs" / "valeurs_et_style.md"
+        self.valeurs.parent.mkdir(mode=0o755)
+        self.valeurs.write_text("")
+        self.valeurs.chmod(0o640)
         # Seul moteur atteignable : PATH absolu, jamais herite de la machine.
         self.outils = racine / "outils"
         self.moteur = self.outils / "claude"
@@ -222,6 +228,7 @@ class Monde:
             "repertoire_lecteur": self.lecteur,
             "magasin": self.magasin,
             "sorties": self.sorties,
+            "valeurs_et_style": "",
         }
         args.update(kw)
         lancement = preparer_lancement(
@@ -968,6 +975,27 @@ def test_executer_ne_lance_rien_si_le_changement_de_repertoire_echoue(
     assert execs == []
 
 
+LIRE_VALEURS_REEL = lanceur.lire_valeurs_et_style
+
+
+@pytest.fixture(autouse=True)
+def valeurs_lues_comme_par_un_autre_compte(monkeypatch):
+    """Les bancs de `main` posent le fichier de valeurs dans `tmp_path`, qui est du
+    compte du banc : le lanceur le refuserait (controle de proprietaire). Le temps de
+    la seule lecture, `os.geteuid` rend un autre compte ; tout le reste du lanceur
+    garde le vrai. Les bancs du contrat de lecture appellent `LIRE_VALEURS_REEL`."""
+
+    def lire(chemin):
+        reel = os.geteuid
+        monkeypatch.setattr(os, "geteuid", lambda: reel() + 1)
+        try:
+            return LIRE_VALEURS_REEL(chemin)
+        finally:
+            monkeypatch.setattr(os, "geteuid", reel)
+
+    monkeypatch.setattr(lanceur, "lire_valeurs_et_style", lire)
+
+
 def arguments(monde, **modif):
     base = {
         "--repertoire-execution": str(monde.execution),
@@ -976,6 +1004,7 @@ def arguments(monde, **modif):
         "--repertoire-lecteur": str(monde.lecteur),
         "--magasin": str(monde.magasin),
         "--sorties": str(monde.sorties),
+        "--valeurs-et-style": str(monde.valeurs),
     }
     base.update(modif)
     return [x for paire in base.items() for x in paire]
@@ -1004,6 +1033,7 @@ OPTIONS_OBLIGATOIRES = (
     "--repertoire-lecteur",
     "--magasin",
     "--sorties",
+    "--valeurs-et-style",
 )
 
 
@@ -1074,8 +1104,14 @@ def test_main_rend_1_si_le_repertoire_ne_peut_etre_ecrit(
     assert faux_moteur["exec"] == []
 
 
-def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(faux_moteur, capsys):
+def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(
+    faux_moteur, capsys, tmp_path
+):
     """Sans rien ecrire : les cibles sont refusees avant toute ecriture."""
+    valeurs = tmp_path / "v" / "valeurs_et_style.md"
+    valeurs.parent.mkdir(mode=0o755)
+    valeurs.write_text("")
+    valeurs.chmod(0o640)
     depot = Path(lanceur.__file__).resolve().parents[2]
     home = Path.home()
     for interdit in (depot / "run_sophia_banc", home / "run_sophia_banc"):
@@ -1094,6 +1130,8 @@ def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(faux_moteur, ca
                 str(interdit.parent / "mag_sophia_banc"),
                 "--sorties",
                 str(interdit.parent / "sor_sophia_banc"),
+                "--valeurs-et-style",
+                str(valeurs),
             ]
         )
         assert code == 1
@@ -2492,9 +2530,19 @@ import sys
 import time
 from pathlib import Path
 from sophia import lanceur
-execution, config, depot, home, journal, lecteur, magasin, sorties = sys.argv[1:9]
+execution, config, depot, home, journal, lecteur, magasin, sorties, valeurs = sys.argv[1:10]
 lanceur._depot = lambda: Path(depot)
 lanceur._home = lambda: Path(home)
+import os
+_lire = lanceur.lire_valeurs_et_style
+def _lire_en_autre_compte(chemin):
+    _g = os.geteuid
+    os.geteuid = lambda: _g() + 1
+    try:
+        return _lire(chemin)
+    finally:
+        os.geteuid = _g
+lanceur.lire_valeurs_et_style = _lire_en_autre_compte
 with open("/proc/self/statm") as statm:
     utilise = int(statm.read().split()[0]) * resource.getpagesize()
 limite = utilise + 8 * 2**20
@@ -2508,6 +2556,7 @@ sys.exit(
             "--repertoire-lecteur", lecteur,
             "--magasin", magasin,
             "--sorties", sorties,
+            "--valeurs-et-style", valeurs,
         ]
     )
 )
@@ -2600,6 +2649,7 @@ def test_le_manque_de_memoire_rend_1_sans_trace(monde, config_existant):
             monde.lecteur,
             monde.magasin,
             monde.sorties,
+            monde.valeurs,
         ],
         env={**os.environ, "PATH": monde.base["PATH"]},
         check=False,
@@ -2649,9 +2699,28 @@ from sophia.lanceur import main
 # SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
 @@POSE@@
 _r = Path(sys.argv[2]).parent
+# V0-3f1 : le fichier de valeurs, pose par le banc s'il est absent (vide, 0640, dans un
+# repertoire 0755) ; le banc le lit comme l'aurait posee un autre compte (le sien est
+# l'euid du processus : `os.geteuid` decale le temps de la lecture seule).
+_v = _r / "valeurs" / "valeurs_et_style.md"
+if not _v.parent.exists():
+    _v.parent.mkdir(mode=0o755)
+    _v.write_text("")
+    _v.chmod(0o640)
+import os
+import sophia.lanceur as _l
+_lire = _l.lire_valeurs_et_style
+def _lire_en_autre_compte(chemin):
+    _g = os.geteuid
+    os.geteuid = lambda: _g() + 1
+    try:
+        return _lire(chemin)
+    finally:
+        os.geteuid = _g
+_l.lire_valeurs_et_style = _lire_en_autre_compte
 sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
                "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
-               "--sorties", str(_r / "sorties")]))
+               "--sorties", str(_r / "sorties"), "--valeurs-et-style", str(_v)]))
 """
 )
 # Le meme lanceur, apres que la personne a accepte le dialogue de confiance (D11).
@@ -2704,9 +2773,6 @@ def test_main_sur_la_copie_intacte_va_jusqu_au_moteur_ecrit_par_le_banc(
 @pytest.mark.parametrize(
     "nom,panne",
     [
-        ("valeurs_et_style.md", "absent"),
-        ("valeurs_et_style.md", "latin1"),
-        ("valeurs_et_style.md", "non_ferme"),
         ("sophia.md", "absent"),
         ("sophia.md", "latin1"),
         ("lecteur.md", "absent"),
@@ -2740,8 +2806,6 @@ def test_un_prompt_casse_sort_proprement_de_main(copie, tmp_path, nom, panne):
 @pytest.mark.parametrize(
     "nom,panne",
     [
-        ("valeurs_et_style.md", "absent"),
-        ("valeurs_et_style.md", "latin1"),
         ("sophia.md", "absent"),
         ("lecteur.md", "latin1"),
     ],
@@ -2937,6 +3001,7 @@ try:
         depot=Path(depot),
         home=Path(home),
         base={"PATH": chemin},
+        valeurs_et_style="",
     )
 except lanceur.LancementRefuse:
     print("refuse", len(os.listdir("/proc/self/fd")), flush=True)
@@ -5059,6 +5124,7 @@ lancement = lanceur.preparer_lancement(
     depot=Path(depot),
     home=Path(home),
     base={"PATH": outils},
+    valeurs_et_style="",
 )
 lanceur.executer(lancement)
 """
@@ -7672,3 +7738,649 @@ def test_f1_c3_memoire_epuisee_a_la_construction_du_lancement_ne_laisse_rien(
     exiger_rien_lance(faux_moteur)
     exiger_libre(enfants, monde.execution)
     exiger_libre(enfants, monde.lecteur)
+
+
+# --- V0-3f1 : le fichier de valeurs et style, lu hors du paquet par le lanceur seul ---
+#
+# Contrat (registre sophia-v0-3.md, Implementation V0-3f1) : `lire_valeurs_et_style`
+# examine, dans l'ordre 3a..3j, un fichier que la personne seule ecrit. Les bancs
+# posent le fichier sous `tmp_path`, du compte du banc : pour qu'il passe pour celui
+# d'un autre compte, `os.geteuid` rend un autre numero (contrat 9).
+
+OPTION_VALEURS = "--valeurs-et-style"
+PREFIXE_VALEURS = f"{OPTION_VALEURS} : "
+TITRE_VALEURS = "## Valeurs et style de l'utilisateur"
+
+
+def poser_valeurs(tmp_path, contenu=b"", mode=0o640, parent_mode=0o755):
+    parent = tmp_path / "v"
+    parent.mkdir(mode=parent_mode)
+    parent.chmod(parent_mode)
+    fichier = parent / "valeurs_et_style.md"
+    fichier.write_bytes(contenu)
+    fichier.chmod(mode)
+    return fichier
+
+
+@pytest.fixture
+def autre_compte(monkeypatch):
+    """Tout ce que le banc pose passe pour appartenir a un autre compte."""
+    reel = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: reel + 1)
+    return reel
+
+
+def lire_valeurs(chemin):
+    return LIRE_VALEURS_REEL(Path(chemin))
+
+
+def refus_valeurs(chemin) -> str:
+    with pytest.raises(LancementRefuse) as exc:
+        lire_valeurs(chemin)
+    return str(exc.value)
+
+
+def test_valeurs_un_fichier_sain_est_lu_et_son_texte_rendu(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"Je prefere le vrai.\n")
+    assert lire_valeurs(fichier) == "Je prefere le vrai."
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [b"", b"\xef\xbb\xbf", b"<!-- gabarit -->\n", b"\xef\xbb\xbf<!--\na\n-->\n \n"],
+    ids=["vide", "bom", "commente", "bom_commente"],
+)
+def test_valeurs_vide_ou_commente_ne_donne_pas_de_section(
+    tmp_path, autre_compte, contenu
+):
+    assert lire_valeurs(poser_valeurs(tmp_path, contenu)) == ""
+
+
+def test_valeurs_le_gabarit_livre_dans_docs_ne_donne_pas_de_section(
+    tmp_path, autre_compte
+):
+    exemple = (
+        Path(__file__).resolve().parents[1] / "docs" / "valeurs_et_style.exemple.md"
+    )
+    assert lire_valeurs(poser_valeurs(tmp_path, exemple.read_bytes())) == ""
+
+
+def test_valeurs_3a_un_chemin_relatif_est_refuse(autre_compte):
+    assert refus_valeurs("valeurs_et_style.md") == (
+        f"{PREFIXE_VALEURS}chemin absolu attendu : valeurs_et_style.md"
+    )
+
+
+def test_valeurs_3b_un_parent_absent_est_refuse(tmp_path, autre_compte):
+    chemin = tmp_path / "absent" / "valeurs_et_style.md"
+    message = refus_valeurs(chemin)
+    assert message.startswith(
+        f"{PREFIXE_VALEURS}repertoire illisible ou lien : {chemin.parent} ("
+    )
+
+
+def test_valeurs_3b_un_parent_qui_est_un_lien_est_refuse(tmp_path, autre_compte):
+    vrai = poser_valeurs(tmp_path, b"Texte").parent
+    lien = tmp_path / "lien"
+    lien.symlink_to(vrai)
+    message = refus_valeurs(lien / "valeurs_et_style.md")
+    assert message.startswith(
+        f"{PREFIXE_VALEURS}repertoire illisible ou lien : {lien} ("
+    )
+
+
+def test_valeurs_3b_un_parent_qui_n_est_pas_un_repertoire_est_refuse(
+    tmp_path, autre_compte
+):
+    fichier = tmp_path / "pas_un_repertoire"
+    fichier.write_text("x")
+    message = refus_valeurs(fichier / "valeurs_et_style.md")
+    assert message.startswith(
+        f"{PREFIXE_VALEURS}repertoire illisible ou lien : {fichier} ("
+    )
+
+
+def test_valeurs_3c_un_parent_du_compte_est_refuse(tmp_path):
+    # Pas de decalage d'euid : le repertoire du banc est de ce compte.
+    fichier = poser_valeurs(tmp_path, b"Texte")
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}repertoire modifiable par ce compte, le groupe ou les "
+        f"autres : {fichier.parent} ; le donner a un autre compte (root au "
+        "deploiement, docs/EXPLOITATION.md §3.4), sans ecriture pour le groupe ni "
+        "les autres"
+    )
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757, 0o777, 0o722], ids=oct)
+def test_valeurs_3c_un_parent_inscriptible_par_le_groupe_ou_les_autres_est_refuse(
+    tmp_path, autre_compte, mode
+):
+    fichier = poser_valeurs(tmp_path, b"Texte", parent_mode=mode)
+    message = refus_valeurs(fichier)
+    assert message.startswith(
+        f"{PREFIXE_VALEURS}repertoire modifiable par ce compte, le groupe ou les "
+        f"autres : {fichier.parent} ;"
+    )
+
+
+def test_valeurs_3d_un_fichier_absent_dit_ou_le_poser(tmp_path, autre_compte):
+    parent = poser_valeurs(tmp_path).parent
+    chemin = parent / "autre.md"
+    assert refus_valeurs(chemin) == (
+        f"{PREFIXE_VALEURS}absent : {chemin} ; le poser (docs/EXPLOITATION.md §3.12)"
+    )
+
+
+def test_valeurs_3d_un_lien_sur_le_fichier_est_refuse(tmp_path, autre_compte):
+    reel = poser_valeurs(tmp_path, b"Texte")
+    lien = reel.parent / "lien.md"
+    lien.symlink_to(reel)
+    message = refus_valeurs(lien)
+    assert message.startswith(f"{PREFIXE_VALEURS}illisible ou lien : {lien} (")
+
+
+def test_valeurs_3d_un_lien_vers_dev_zero_est_refuse_sans_lire(tmp_path, autre_compte):
+    parent = poser_valeurs(tmp_path).parent
+    lien = parent / "zero.md"
+    lien.symlink_to("/dev/zero")
+    message = refus_valeurs(lien)
+    assert message.startswith(f"{PREFIXE_VALEURS}illisible ou lien : {lien} (")
+
+
+def test_valeurs_3d_un_fichier_sans_droit_de_lecture_est_refuse(tmp_path, autre_compte):
+    if os.geteuid() == 0 or autre_compte == 0:
+        pytest.skip("root ignore les permissions")
+    fichier = poser_valeurs(tmp_path, b"Texte", mode=0o000)
+    message = refus_valeurs(fichier)
+    assert message.startswith(
+        f"{PREFIXE_VALEURS}lecture refusee a ce compte : {fichier} ("
+    )
+    assert message.endswith(
+        "; le donner au groupe sophia en 0640 (docs/EXPLOITATION.md §3.12)"
+    )
+
+
+def test_valeurs_3d_un_lien_n_est_pas_dit_refus_de_lecture(tmp_path, autre_compte):
+    reel = poser_valeurs(tmp_path, b"Texte")
+    lien = reel.parent / "lien.md"
+    lien.symlink_to(reel)
+    assert "lecture refusee" not in refus_valeurs(lien)
+
+
+def test_valeurs_3b_prime_un_fstat_du_parent_en_echec_est_refuse(
+    tmp_path, autre_compte, monkeypatch
+):
+    fichier = poser_valeurs(tmp_path, b"Texte")
+    vus = []
+
+    def fstat(fd):
+        vus.append(fd)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    message = refus_valeurs(fichier)
+    monkeypatch.undo()
+    assert vus, "le parent n'a pas ete examine par fstat"
+    assert message == (
+        f"{PREFIXE_VALEURS}repertoire illisible : {fichier.parent} (Input/output error)"
+    )
+
+
+def test_valeurs_3b_prime_ferme_le_parent(tmp_path, autre_compte, monkeypatch):
+    fichier = poser_valeurs(tmp_path, b"Texte")
+    ouverts = fds_ouverts()
+
+    def fstat(fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    refus_valeurs(fichier)
+    monkeypatch.undo()
+    assert fds_ouverts() == ouverts
+
+
+def test_valeurs_3e_un_fifo_est_refuse_sans_bloquer(tmp_path, autre_compte):
+    parent = poser_valeurs(tmp_path).parent
+    fifo = parent / "fifo.md"
+    os.mkfifo(fifo, 0o640)
+    resultat = []
+    fil = threading.Thread(
+        target=lambda: resultat.append(refus_valeurs(fifo)), daemon=True
+    )
+    fil.start()
+    fil.join(10)
+    assert not fil.is_alive(), "la lecture du FIFO a bloque"
+    assert resultat == [f"{PREFIXE_VALEURS}pas un fichier regulier : {fifo}"]
+
+
+def test_valeurs_3e_un_repertoire_a_la_place_du_fichier_est_refuse(
+    tmp_path, autre_compte
+):
+    parent = poser_valeurs(tmp_path).parent
+    (parent / "dossier.md").mkdir()
+    chemin = parent / "dossier.md"
+    assert refus_valeurs(chemin) == (
+        f"{PREFIXE_VALEURS}pas un fichier regulier : {chemin}"
+    )
+
+
+def une_fois_autre_puis_ce_compte(monkeypatch):
+    """Le parent passe pour d'un autre compte, le fichier pour celui de ce compte :
+    s'appuie sur l'ordre du contrat (le parent est examine avant le fichier)."""
+    reel = os.geteuid()
+    reponses = iter([reel + 1])
+    monkeypatch.setattr(os, "geteuid", lambda: next(reponses, reel))
+
+
+def test_valeurs_3f_un_fichier_du_compte_est_refuse(tmp_path, monkeypatch):
+    fichier = poser_valeurs(tmp_path, b"Texte")
+    une_fois_autre_puis_ce_compte(monkeypatch)
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}fichier de ce compte, qui pourrait le reecrire : {fichier} "
+        "; le donner a la personne (docs/EXPLOITATION.md §3.12)"
+    )
+
+
+def test_valeurs_3f_precede_3g(tmp_path, monkeypatch):
+    fichier = poser_valeurs(tmp_path, b"Texte", mode=0o666)
+    une_fois_autre_puis_ce_compte(monkeypatch)
+    assert "fichier de ce compte" in refus_valeurs(fichier)
+
+
+@pytest.mark.parametrize("mode", [0o660, 0o646, 0o666, 0o622], ids=oct)
+def test_valeurs_3g_un_fichier_inscriptible_par_le_groupe_ou_les_autres_est_refuse(
+    tmp_path, autre_compte, mode
+):
+    fichier = poser_valeurs(tmp_path, b"Texte", mode=mode)
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}inscriptible par le groupe ou les autres : {fichier} ; "
+        "le passer en 0640"
+    )
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o644, 0o600, 0o400], ids=oct)
+def test_valeurs_un_fichier_lisible_sans_ecriture_tierce_est_accepte(
+    tmp_path, autre_compte, mode
+):
+    assert lire_valeurs(poser_valeurs(tmp_path, b"Texte", mode=mode)) == "Texte"
+
+
+def test_valeurs_3g_precede_la_lecture_du_contenu(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"\xff<!--", mode=0o666)
+    assert "inscriptible par le groupe" in refus_valeurs(fichier)
+
+
+def test_valeurs_3h_seize_kio_exactement_est_accepte(tmp_path, autre_compte):
+    assert lanceur.TAILLE_MAX_VALEURS_ET_STYLE == 16384
+    fichier = poser_valeurs(tmp_path, b"a" * 16384)
+    assert lire_valeurs(fichier) == "a" * 16384
+
+
+def test_valeurs_3h_la_borne_compte_des_octets_pas_des_caracteres(
+    tmp_path, autre_compte
+):
+    fichier = poser_valeurs(tmp_path, "é".encode() * 8192)
+    assert lire_valeurs(fichier) == "é" * 8192
+
+
+@pytest.mark.parametrize("taille", [16385, 100_000], ids=["un_de_trop", "grand"])
+def test_valeurs_3h_plus_de_seize_kio_est_refuse(tmp_path, autre_compte, taille):
+    fichier = poser_valeurs(tmp_path, b"a" * taille)
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}plus de 16384 octets : {fichier} ; le raccourcir"
+    )
+
+
+def test_valeurs_3h_la_taille_precede_l_utf8(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"\xff" * 16385)
+    assert "plus de 16384 octets" in refus_valeurs(fichier)
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [b"\xff", b"abc\xc3", "é".encode("latin-1")],
+    ids=["ff", "coupe", "latin1"],
+)
+def test_valeurs_3i_un_fichier_pas_en_utf8_est_refuse(tmp_path, autre_compte, contenu):
+    fichier = poser_valeurs(tmp_path, contenu)
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}pas en UTF-8 valide : {fichier} ; l'enregistrer en UTF-8"
+    )
+
+
+def test_valeurs_3j_un_commentaire_non_ferme_est_refuse(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"<!-- jamais ferme\nJe prefere le vrai.\n")
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}{fichier} : commentaire non ferme : fermer le `<!--` par "
+        "`-->`"
+    )
+
+
+@pytest.mark.parametrize(
+    "caractere",
+    ["\r", "\u2028", "\u2029", "\x00", "\x1b", "\u200b", "\u202e", "\u034f", "\ufe0f"],
+    ids=lambda c: f"U+{ord(c):04X}",
+)
+def test_valeurs_3j_un_controle_ou_un_invisible_est_refuse_avec_sa_ligne(
+    tmp_path, autre_compte, caractere
+):
+    fichier = poser_valeurs(tmp_path, f"a\nb{caractere}c\n".encode())
+    assert refus_valeurs(fichier) == (
+        f"{PREFIXE_VALEURS}{fichier} : caractere de controle ou invisible a la "
+        f"ligne 2, colonne 2 (U+{ord(caractere):04X}) : seuls le saut de ligne et "
+        "la tabulation sont admis (une fin de ligne CRLF compte)"
+    )
+
+
+def test_valeurs_3j_un_fichier_en_crlf_est_refuse(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"a\r\nb\r\n")
+    message = refus_valeurs(fichier)
+    assert "a la ligne 1, colonne 2 (U+000D)" in message
+
+
+def test_valeurs_le_saut_de_ligne_et_la_tabulation_sont_admis(tmp_path, autre_compte):
+    fichier = poser_valeurs(tmp_path, b"a\tb\n\n\tc\n")
+    assert lire_valeurs(fichier) == "a\tb\n\n\tc"
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [
+        b"SECRET-PERSONNE\xff",
+        b"SECRET-PERSONNE\x00",
+        b"<!-- SECRET-PERSONNE",
+        b"SECRET-PERSONNE\r\n",
+        b"SECRET-PERSONNE" + b"a" * 17000,
+    ],
+    ids=["utf8", "controle", "commentaire", "crlf", "taille"],
+)
+def test_valeurs_aucun_message_ne_recopie_le_contenu(tmp_path, autre_compte, contenu):
+    message = refus_valeurs(poser_valeurs(tmp_path, contenu))
+    assert "SECRET" not in message
+
+
+# --- main : refus avant toute ecriture, option obligatoire -------------------
+
+
+def test_main_sans_valeurs_et_style_dit_l_argument_requis(monde, capsys):
+    args = [x for x in arguments(monde) if x != str(monde.valeurs)]
+    args.remove(OPTION_VALEURS)
+    with pytest.raises(SystemExit) as info:
+        main(args)
+    assert info.value.code == 2
+    assert (
+        "the following arguments are required: --valeurs-et-style"
+        in capsys.readouterr().err
+    )
+
+
+def refus_de_main(monde, faux_moteur, capsys, monkeypatch, chemin):
+    appels = []
+    versions = []
+    monkeypatch.setattr(
+        lanceur, "preparer_lancement", lambda *a, **k: appels.append((a, k))
+    )
+    code = main(
+        arguments(monde, **{OPTION_VALEURS: str(chemin)}),
+        version_moteur=lambda *a: versions.append(a),
+    )
+    sortie = capsys.readouterr()
+    assert code == 1
+    assert sortie.out == ""
+    assert appels == [], "preparer_lancement appele malgre le refus"
+    assert versions == [], "le moteur a ete interroge (meme --version)"
+    assert faux_moteur["exec"] == []
+    for cree in (monde.execution, monde.lecteur, monde.magasin, monde.sorties):
+        assert not cree.exists()
+    return sortie.err
+
+
+def test_main_refuse_un_chemin_relatif_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    erreur = refus_de_main(
+        monde, faux_moteur, capsys, monkeypatch, Path("valeurs_et_style.md")
+    )
+    assert (
+        erreur
+        == f"sophia : {PREFIXE_VALEURS}chemin absolu attendu : valeurs_et_style.md\n"
+    )
+
+
+def test_main_refuse_un_fichier_absent_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    chemin = monde.valeurs.with_name("absent.md")
+    erreur = refus_de_main(monde, faux_moteur, capsys, monkeypatch, chemin)
+    assert erreur.startswith(f"sophia : {PREFIXE_VALEURS}absent : {chemin}")
+    assert "Traceback" not in erreur
+
+
+def test_main_refuse_un_commentaire_non_ferme_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monde.valeurs.write_text("<!-- SECRET-PERSONNE\n")
+    erreur = refus_de_main(monde, faux_moteur, capsys, monkeypatch, monde.valeurs)
+    assert erreur.startswith(f"sophia : {PREFIXE_VALEURS}{monde.valeurs} : commentaire")
+    assert "SECRET" not in erreur
+
+
+def test_main_refuse_un_fichier_inscriptible_par_les_autres_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monde.valeurs.chmod(0o666)
+    erreur = refus_de_main(monde, faux_moteur, capsys, monkeypatch, monde.valeurs)
+    assert f"inscriptible par le groupe ou les autres : {monde.valeurs}" in erreur
+
+
+def test_main_refuse_un_fichier_du_compte_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    # La lecture reelle, sans le decalage d'euid des autres bancs de main.
+    monkeypatch.setattr(lanceur, "lire_valeurs_et_style", LIRE_VALEURS_REEL)
+    erreur = refus_de_main(monde, faux_moteur, capsys, monkeypatch, monde.valeurs)
+    assert erreur.startswith(
+        f"sophia : {PREFIXE_VALEURS}repertoire modifiable par ce compte"
+    )
+
+
+def test_main_refuse_avant_toute_ecriture_meme_si_les_autres_chemins_sont_faux(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """La lecture precede la verification des chemins : le refus du fichier de
+    valeurs est celui que dit le lanceur."""
+    monde.valeurs.chmod(0o666)
+    monkeypatch.setattr(
+        lanceur, "preparer_lancement", lambda *a, **k: pytest.fail("appele")
+    )
+    code = main(
+        arguments(monde, **{"--repertoire-execution": str(monde.depot / "run")})
+    )
+    assert code == 1
+    assert PREFIXE_VALEURS in capsys.readouterr().err
+
+
+def sections_ecrites(execution: Path) -> str:
+    return (execution / ".claude" / "agents" / "sophia.md").read_text(encoding="utf-8")
+
+
+def test_main_porte_le_texte_de_la_personne_dans_le_profil_de_sophia_seul(
+    monde, faux_moteur, depot_et_home_factices
+):
+    monde.valeurs.write_text("<!-- gabarit -->\nJe prefere le vrai.\n")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    ecrit = sections_ecrites(monde.execution)
+    assert ecrit.endswith(f"\n{TITRE_VALEURS}\n\nJe prefere le vrai.\n")
+    assert ecrit.count(TITRE_VALEURS) == 1
+    for fichier in (monde.lecteur / ".claude").rglob("*"):
+        if fichier.is_file():
+            assert "Je prefere le vrai" not in fichier.read_text(encoding="utf-8"), (
+                fichier
+            )
+            assert TITRE_VALEURS not in fichier.read_text(encoding="utf-8"), fichier
+
+
+def test_main_sans_texte_n_ecrit_pas_de_section(
+    monde, faux_moteur, depot_et_home_factices
+):
+    monde.valeurs.write_text("<!-- rien -->\n")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert TITRE_VALEURS not in sections_ecrites(monde.execution)
+
+
+def test_main_relit_le_fichier_a_chaque_lancement(
+    monde, faux_moteur, depot_et_home_factices
+):
+    monde.valeurs.write_text("Premier.\n")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert "Premier." in sections_ecrites(monde.execution)
+    monde.valeurs.write_text("Second.\n")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    ecrit = sections_ecrites(monde.execution)
+    assert "Second." in ecrit and "Premier." not in ecrit
+
+
+# --- preparer_lancement : le texte est obligatoire, il va a Sophia seule ---
+
+
+def test_preparer_lancement_exige_valeurs_et_style(monde):
+    with pytest.raises(TypeError, match="valeurs_et_style"):
+        preparer_lancement(
+            monde.execution,
+            monde.config,
+            monde.journal,
+            repertoire_lecteur=monde.lecteur,
+            magasin=monde.magasin,
+            sorties=monde.sorties,
+            depot=monde.depot,
+            home=monde.home,
+            base=monde.base,
+        )
+
+
+def test_preparer_lancement_ecrit_la_section_chez_sophia_et_pas_chez_le_lecteur(monde):
+    monde.preparer_puis_liberer(valeurs_et_style="Je prefere le vrai.")
+    ecrit = sections_ecrites(monde.execution)
+    assert ecrit.endswith(f"\n{TITRE_VALEURS}\n\nJe prefere le vrai.\n")
+    lecteur = (monde.lecteur / ".claude" / "agents" / "lecteur.md").read_text(
+        encoding="utf-8"
+    )
+    assert TITRE_VALEURS not in lecteur and "Je prefere le vrai" not in lecteur
+
+
+def test_preparer_lancement_sans_texte_ecrit_le_prompt_livre_de_sophia(monde):
+    monde.preparer_puis_liberer(valeurs_et_style="")
+    livre = (Path(lanceur.__file__).parent / "prompts" / "sophia.md").read_text(
+        encoding="utf-8"
+    )
+    assert TITRE_VALEURS not in sections_ecrites(monde.execution)
+    assert livre.strip() in sections_ecrites(monde.execution)
+
+
+# --- les bancs de FIFO et de fichier sans fin, sur le chemin de main (ex test_agents) ---
+
+
+@pytest.mark.parametrize("forme", ["fifo", "lien_dev_zero"])
+def test_un_fichier_de_valeurs_fifo_ou_sans_fin_donne_un_refus_net_sans_blocage(
+    copie, tmp_path, forme
+):
+    parent = tmp_path / "valeurs"
+    parent.mkdir(mode=0o755)
+    fichier = parent / "valeurs_et_style.md"
+    if forme == "fifo":
+        os.mkfifo(fichier, 0o640)
+    else:
+        fichier.symlink_to("/dev/zero")
+    sortie = copie.lancer(
+        LANCER_MAIN,
+        tmp_path / "run",
+        tmp_path / "cfg",
+        tmp_path / "jrn",
+        chemin=str(tmp_path / "bin"),
+    )
+    assert sortie.returncode == 1, sortie.stderr
+    assert sortie.stderr.startswith(f"sophia : {PREFIXE_VALEURS}"), sortie.stderr
+    assert "Traceback" not in sortie.stderr
+    assert sortie.stdout == ""
+    assert not (tmp_path / "run").exists()
+
+
+# --- V0-3f1, correctifs : lecture courte, morcelee ou EAGAIN (F1) ------------
+
+
+def lecture_morcelee(monkeypatch, fichier, taille=1, apres=None):
+    """`os.read` du fichier rend `taille` octets au plus ; `apres` (erreur) est leve
+    des que `taille` octets ont ete rendus au total, avant la fin."""
+    reel_read = os.read
+    etat = {"rendus": 0}
+
+    def lire(fd, n):
+        if os.fstat(fd).st_ino != fichier.stat().st_ino or n <= 0:
+            return reel_read(fd, n)
+        if apres is not None and etat["rendus"] >= apres[0]:
+            raise apres[1]
+        morceau = reel_read(fd, min(n, taille))
+        etat["rendus"] += len(morceau)
+        return morceau
+
+    monkeypatch.setattr(os, "read", lire)
+
+
+@pytest.mark.parametrize("taille", [1, 7])
+def test_valeurs_f1_une_lecture_morcelee_rend_le_texte_complet(
+    tmp_path, autre_compte, monkeypatch, taille
+):
+    texte = "Je prefere le vrai, é et ✓.\nSecond paragraphe.\n"
+    fichier = poser_valeurs(tmp_path, texte.encode())
+    lecture_morcelee(monkeypatch, fichier, taille)
+    assert lire_valeurs(fichier) == texte.strip()
+
+
+@pytest.mark.parametrize(
+    "octets, accepte", [(16384, True), (16385, False)], ids=["16384", "16385"]
+)
+def test_valeurs_f1_la_limite_tient_sous_lecture_morcelee(
+    tmp_path, autre_compte, monkeypatch, octets, accepte
+):
+    fichier = poser_valeurs(tmp_path, b"a" * octets)
+    lecture_morcelee(monkeypatch, fichier, 1)
+    if accepte:
+        assert lire_valeurs(fichier) == "a" * octets
+    else:
+        assert refus_valeurs(fichier) == (
+            f"{PREFIXE_VALEURS}plus de 16384 octets : {fichier} ; le raccourcir"
+        )
+
+
+@pytest.mark.parametrize("apres", [0, 5], ids=["debut", "milieu"])
+def test_valeurs_f1_un_eagain_est_un_refus_illisible_jamais_un_texte_tronque(
+    tmp_path, autre_compte, monkeypatch, apres
+):
+    fichier = poser_valeurs(tmp_path, b"Je prefere le vrai.\nEt le reste.\n")
+    lecture_morcelee(
+        monkeypatch, fichier, 1, apres=(apres, BlockingIOError(errno.EAGAIN, "again"))
+    )
+    message = refus_valeurs(fichier)
+    assert message.startswith(f"{PREFIXE_VALEURS}illisible : {fichier} (")
+    assert "Traceback" not in message and "Je prefere" not in message
+
+
+def test_valeurs_f1_le_fichier_est_lu_en_mode_bloquant(
+    tmp_path, autre_compte, monkeypatch
+):
+    fichier = poser_valeurs(tmp_path, b"Texte")
+    bloquant = []
+    reel_read = os.read
+
+    def lire(fd, n):
+        bloquant.append(os.get_blocking(fd))
+        return reel_read(fd, n)
+
+    monkeypatch.setattr(os, "read", lire)
+    assert lire_valeurs(fichier) == "Texte"
+    monkeypatch.undo()
+    assert bloquant and all(bloquant)

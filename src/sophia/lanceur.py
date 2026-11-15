@@ -31,7 +31,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, TextIO
 
-from sophia.agents import AGENT_PRINCIPAL, PRINCIPAL_LECTEUR
+from sophia.agents import (
+    AGENT_PRINCIPAL,
+    PRINCIPAL_LECTEUR,
+    DefinitionInvalide,
+    avec_valeurs_et_style,
+    charger_agents,
+    section_valeurs_et_style,
+)
 from sophia.disjonction import (
     LancementRefuse,
     _cause,
@@ -92,6 +99,9 @@ CONTENU_EXECUTION_SOPHIA = frozenset(
 CONTENU_EXECUTION_LECTEUR = CONTENU_EXECUTION_SOPHIA | {BOITE_ENTREE}
 # Large pour un etat de compte dedie, sans permettre d'epuiser la memoire.
 TAILLE_MAX_LUE = 16 * 2**20
+# Decision P3 de la personne (registre sophia-v0-3, V0-3f1) : 16 Kio, pour ce fichier
+# seul.
+TAILLE_MAX_VALEURS_ET_STYLE = 16384
 MOTEUR = "claude"
 # La seule version acceptee : la derniere mesuree sur la VM (2026-11-10). Une autre,
 # superieure comprise, arrete tout lancement : le comportement de `onFailure`, des
@@ -307,6 +317,121 @@ def _repertoire_vide(chemin: Path) -> bool:
 def _lire_regulier(fichier: Path) -> str:
     """`lire_regulier` borne a `TAILLE_MAX_LUE`."""
     return lire_regulier(fichier, TAILLE_MAX_LUE)
+
+
+def lire_valeurs_et_style(chemin: Path) -> str:
+    """Section valeurs et style tiree de `chemin` ; vide s'il n'y a rien a ajouter
+    (`agents.section_valeurs_et_style`).
+
+    « Ecrit par la personne seule » est tenu par le deploiement (parent root,
+    fichier au compte de la personne : docs/EXPLOITATION.md §3.4 et §3.12), pas par
+    ce controle : il refuse seulement un parent ou un fichier a ce compte ou
+    inscriptible par le groupe ou les autres ; tout autre proprietaire passe.
+
+    Lu par le lanceur seul, avant tout verrou et toute ecriture (`main`). Tout est
+    examine sur les descripteurs ouverts, dans cet ordre : `chemin` absolu ; son
+    parent direct ouvert sans suivre de lien au dernier composant
+    (`ouvrir_repertoire`), ni a ce compte ni inscriptible par le groupe ou les
+    autres ; le fichier ouvert dans ce parent en `O_NOFOLLOW | O_NONBLOCK` (un lien
+    est refuse ; un FIFO ne bloque pas, mesure citee par
+    `lecture.lire_octets_regulier`), regulier, d'un autre compte que celui-ci, sans
+    ecriture pour le groupe ni les autres, d'au plus `TAILLE_MAX_VALEURS_ET_STYLE`
+    octets, lu jusqu'a la fin en mode bloquant (`O_NONBLOCK` retire une fois le
+    fichier reconnu regulier : une lecture ne s'arrete pas sur EAGAIN au milieu du
+    fichier) ; puis UTF-8 strict et la forme
+    (`section_valeurs_et_style`). Les ancetres plus hauts que le parent et les ACL ne
+    sont pas examines (comme `_exiger_parent_sur`, decision P1). Tout refus est un
+    `LancementRefuse` qui dit quoi corriger, sans le contenu du fichier.
+    """
+    argument = "--valeurs-et-style"
+    if not chemin.is_absolute():
+        raise LancementRefuse(f"{argument} : chemin absolu attendu : {chemin}")
+    try:
+        parent = ouvrir_repertoire(chemin.parent)
+    except OSError as erreur:
+        raise LancementRefuse(
+            f"{argument} : repertoire illisible ou lien : {chemin.parent} "
+            f"({_cause(erreur)})"
+        ) from erreur
+    try:
+        try:
+            etat = os.fstat(parent)
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"{argument} : repertoire illisible : {chemin.parent} "
+                f"({_cause(erreur)})"
+            ) from erreur
+        if etat.st_uid == os.geteuid() or etat.st_mode & ECRITURE_TIERCE:
+            raise LancementRefuse(
+                f"{argument} : repertoire modifiable par ce compte, le groupe ou les "
+                f"autres : {chemin.parent} ; le donner a un autre compte (root au "
+                "deploiement, docs/EXPLOITATION.md §3.4), sans ecriture pour le "
+                "groupe ni les autres"
+            )
+        try:
+            descripteur = os.open(
+                chemin.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=parent,
+            )
+        except FileNotFoundError as erreur:
+            raise LancementRefuse(
+                f"{argument} : absent : {chemin} ; le poser (docs/EXPLOITATION.md "
+                "§3.12)"
+            ) from erreur
+        except PermissionError as erreur:
+            raise LancementRefuse(
+                f"{argument} : lecture refusee a ce compte : {chemin} "
+                f"({_cause(erreur)}) ; le donner au groupe sophia en 0640 "
+                "(docs/EXPLOITATION.md §3.12)"
+            ) from erreur
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"{argument} : illisible ou lien : {chemin} ({_cause(erreur)})"
+            ) from erreur
+    finally:
+        os.close(parent)
+    try:
+        etat = os.fstat(descripteur)
+        if not stat.S_ISREG(etat.st_mode):
+            raise LancementRefuse(f"{argument} : pas un fichier regulier : {chemin}")
+        if etat.st_uid == os.geteuid():
+            raise LancementRefuse(
+                f"{argument} : fichier de ce compte, qui pourrait le reecrire : "
+                f"{chemin} ; le donner a la personne (docs/EXPLOITATION.md §3.12)"
+            )
+        if etat.st_mode & ECRITURE_TIERCE:
+            raise LancementRefuse(
+                f"{argument} : inscriptible par le groupe ou les autres : {chemin} ; "
+                "le passer en 0640"
+            )
+        os.set_blocking(descripteur, True)
+        lu = bytearray()
+        while len(lu) <= TAILLE_MAX_VALEURS_ET_STYLE:
+            morceau = os.read(descripteur, TAILLE_MAX_VALEURS_ET_STYLE + 1 - len(lu))
+            if not morceau:
+                break
+            lu += morceau
+        contenu = bytes(lu)
+    except OSError as erreur:
+        raise LancementRefuse(
+            f"{argument} : illisible : {chemin} ({_cause(erreur)})"
+        ) from erreur
+    finally:
+        os.close(descripteur)
+    if len(contenu) > TAILLE_MAX_VALEURS_ET_STYLE:
+        raise LancementRefuse(
+            f"{argument} : plus de {TAILLE_MAX_VALEURS_ET_STYLE} octets : {chemin} ; "
+            "le raccourcir"
+        )
+    try:
+        return section_valeurs_et_style(contenu.decode("utf-8"))
+    except UnicodeDecodeError as erreur:
+        raise LancementRefuse(
+            f"{argument} : pas en UTF-8 valide : {chemin} ; l'enregistrer en UTF-8"
+        ) from erreur
+    except DefinitionInvalide as erreur:
+        raise LancementRefuse(f"{argument} : {chemin} : {erreur}") from erreur
 
 
 def _creer_prive(chemin: Path) -> None:
@@ -1507,6 +1632,7 @@ def preparer_lancement(
     depot: Path,
     home: Path,
     base: Mapping[str, str],
+    valeurs_et_style: str,
     version_moteur: Callable[[str, Mapping[str, str], Path], str] = (
         lire_version_moteur
     ),
@@ -1546,6 +1672,10 @@ def preparer_lancement(
     revalidation arrive apres l'ecriture des profils, du magasin / des sorties et du
     journal (inevitable : `--version` d'abord) : « refus avant ecriture » ne vaut que
     pour la premiere passe.
+
+    `valeurs_et_style` : la section que rend `lire_valeurs_et_style`, deja lue ;
+    ajoutee au prompt du profil sophia seul (`avec_valeurs_et_style`), vide : pas de
+    section.
     """
     chemins = _verifier_chemins(
         repertoire_execution,
@@ -1561,6 +1691,7 @@ def preparer_lancement(
     verifier_confiance_dossier(chemins.config, execution=chemins.execution)
     crochet = commande_crochet()
     profil = rendre_profil(
+        avec_valeurs_et_style(charger_agents(), valeurs_et_style),
         principal=AGENT_PRINCIPAL,
         commande_crochet=crochet,
         execution=chemins.execution,
@@ -1695,8 +1826,11 @@ def main(
     analyseur.add_argument("--repertoire-lecteur", type=Path, required=True)
     analyseur.add_argument("--magasin", type=Path, required=True)
     analyseur.add_argument("--sorties", type=Path, required=True)
+    analyseur.add_argument("--valeurs-et-style", type=Path, required=True)
     options = analyseur.parse_args(arguments)
     try:
+        # Avant tout verrou et toute ecriture : un refus ici n'a rien laisse.
+        valeurs_et_style = lire_valeurs_et_style(options.valeurs_et_style)
         executer(
             preparer_lancement(
                 options.repertoire_execution,
@@ -1708,6 +1842,7 @@ def main(
                 depot=_depot(),
                 home=_home(),
                 base=os.environ,
+                valeurs_et_style=valeurs_et_style,
                 version_moteur=version_moteur,
                 lire_attributs=lire_attributs,
                 parent_modifiable=parent_modifiable,

@@ -7,13 +7,13 @@ plus que ce qui est declare ici.
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
 
 from sophia.lecture import lire_regulier
-from sophia.sortie_lecteur import SCHEMA_LECTEUR, Objet
+from sophia.sortie_lecteur import SCHEMA_LECTEUR, Objet, texte_admis
 
 # Un nom devient un chemin de fichier et entre dans `Agent(...)` au rendu.
 NOM_AGENT = re.compile(r"[a-z][a-z0-9-]{0,31}", re.ASCII)
@@ -185,23 +185,69 @@ def _lire_prompt(nom: str) -> str:
         ) from erreur
 
 
-def _prompt_sophia() -> str:
-    """Prompt de Sophia, complete de ce que la personne a ecrit, s'il y en a.
+TITRE_VALEURS_ET_STYLE = "## Valeurs et style de l'utilisateur"
 
-    Un commentaire non ferme est refuse : le gabarit entrerait dans le prompt.
+
+def section_valeurs_et_style(texte: str) -> str:
+    """Ce que la personne a ecrit dans valeurs_et_style.md, hors commentaires ; vide
+    s'il n'y a rien.
+
+    `texte` est le fichier decode ; un BOM de tete est retire. `DefinitionInvalide`
+    sur un commentaire non ferme (le gabarit entrerait dans le prompt), puis sur un
+    `-->` restant hors commentaire (un commentaire imbrique ou une fleche dans un
+    commentaire : le premier `-->` ferme, la suite entrerait dans le prompt), puis sur
+    un caractere de controle ou invisible : la regle de `sortie_lecteur.texte_admis`,
+    caractere par caractere, `\n` et `\t` seuls admis en plus. Le controle porte sur
+    tout le fichier, commentaires compris. Le message dit quoi corriger, avec la
+    ligne, la colonne (en caracteres, depuis 1) et le point de code du premier
+    caractere refuse ; jamais le contenu.
     """
-    ajout = re.sub(
-        r"<!--.*?-->",
-        "",
-        _lire_prompt("valeurs_et_style").removeprefix("\ufeff"),
-        flags=re.DOTALL,
-    )
+    texte = texte.removeprefix("\ufeff")
+    ajout = re.sub(r"<!--.*?-->", "", texte, flags=re.DOTALL)
     if "<!--" in ajout:
-        raise DefinitionInvalide("valeurs_et_style.md : commentaire non ferme")
-    prompt = _lire_prompt("sophia")
-    if ajout.strip():
-        prompt += f"\n## Valeurs et style de l'utilisateur\n\n{ajout.strip()}\n"
-    return prompt
+        raise DefinitionInvalide("commentaire non ferme : fermer le `<!--` par `-->`")
+    if "-->" in ajout:
+        raise DefinitionInvalide(
+            "`-->` hors commentaire : un commentaire ne s'imbrique pas et ne contient "
+            "pas `-->` ; retirer ce `-->` ou le commentaire imbrique"
+        )
+    for numero, ligne in enumerate(texte.split("\n"), start=1):
+        for colonne, signe in enumerate(ligne, start=1):
+            if signe != "\t" and not texte_admis(signe, 1):
+                raise DefinitionInvalide(
+                    f"caractere de controle ou invisible a la ligne {numero}, "
+                    f"colonne {colonne} (U+{ord(signe):04X}) : seuls le saut de "
+                    "ligne et la tabulation sont admis (une fin de ligne CRLF "
+                    "compte)"
+                )
+    return ajout.strip()
+
+
+def avec_valeurs_et_style(
+    agents: Iterable[DefinitionAgent], section: str
+) -> tuple[DefinitionAgent, ...]:
+    """`agents`, le prompt de `AGENT_PRINCIPAL` complete de `section` sous son titre.
+
+    `section` : ce que rend `section_valeurs_et_style`. Vide : `agents` inchanges, la
+    section n'existe pas. Non vide sans `AGENT_PRINCIPAL` parmi `agents` :
+    `DefinitionInvalide`, plutot que des valeurs perdues sans le dire.
+    """
+    agents = tuple(agents)
+    if not section:
+        return agents
+    if all(agent.nom != AGENT_PRINCIPAL for agent in agents):
+        raise DefinitionInvalide(
+            f"agent principal absent : {AGENT_PRINCIPAL} ; valeurs et style sans "
+            "destinataire"
+        )
+    return tuple(
+        replace(
+            agent, prompt=f"{agent.prompt}\n{TITRE_VALEURS_ET_STYLE}\n\n{section}\n"
+        )
+        if agent.nom == AGENT_PRINCIPAL
+        else agent
+        for agent in agents
+    )
 
 
 # Rempli a la demande par `__getattr__` : lire les prompts a l'import leverait avant
@@ -220,7 +266,9 @@ def __getattr__(nom: str) -> tuple[DefinitionAgent, ...]:
 # que la regle de deux se calcule sur le pire cas.
 @cache
 def charger_agents() -> tuple[DefinitionAgent, ...]:
-    """Lit les prompts et rend les definitions ; `DefinitionInvalide` sur un prompt."""
+    """Lit les prompts du paquet et rend les definitions ; `DefinitionInvalide` sur un
+    prompt. Valeurs et style n'y sont pas : le lanceur seul les lit
+    (`lanceur.lire_valeurs_et_style`) et les ajoute (`avec_valeurs_et_style`)."""
     return (
         DefinitionAgent(
             nom=AGENT_PRINCIPAL,
@@ -228,7 +276,7 @@ def charger_agents() -> tuple[DefinitionAgent, ...]:
             capacites=frozenset({Capacite.DONNEES_PRIVEES, Capacite.ACTION_EXTERIEURE}),
             droits=frozenset({Droit.DELEGUER}),
             delegue_a=("comptable", "operateur", "contradicteur"),
-            prompt=_prompt_sophia(),
+            prompt=_lire_prompt("sophia"),
         ),
         DefinitionAgent(
             nom=PRINCIPAL_LECTEUR,
