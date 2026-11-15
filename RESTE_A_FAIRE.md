@@ -1,14 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@4f91c49 ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@01d6e93 ; V0-3 EN COURS, V0-3b PR #42 ouverte, non fusionnee ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
-> non lance. Prochain lot : a choisir par la personne (le fichier ne designe que l'ordre
-> V0-3 / V0-6 / V0-7 / V0-8 « dans l'ordre voulu »).
+> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42) ouverte, non fusionnee ;
+> V0-3c..f a faire. Le « prochain lot » n'est plus a choisir.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -21,6 +21,53 @@
 > avant d'ecrire ici — ce fichier peut etre perime.
 
 ## En cours
+
+- **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;
+  registre `/home/aschnt/projets/registres/sophia-v0-3.md`). Resumes de conversations avec
+  les reponses de Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
+  verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
+  - **Decisions de la personne (2026-11-15)**, details au registre « Decisions de la personne » :
+    Q1 resume relu = texte tiers, admis apres validation de forme typee ; seuls les tours
+    user/assistant sont resumes. Q2 commande explicite `sophia-resumer`, agent isole `-p` sans
+    outil, `--no-session-persistence`, notre code ecrit apres validation. Q4 `/srv/sophia/memoire`
+    sur le disque VM, sophia:sophia 0700. Q5 N derniers resumes en SessionStart (et compact),
+    objet dedie de 4096 o, interrupteur `--sans-memoire`. Q6 JSON canonique par conversation
+    {date, resume, positions_sophia[], affirmations_utilisateur[]}, rendu « le AAAA-MM-JJ,
+    l'utilisateur a affirme que ... (non verifie) ». Q7a valeurs et style hors paquet
+    (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
+    sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
+    SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
+  - **V0-3a releve VM** — fait en partie (2026-11-15) : aucune transcription sur la VM
+    (supprimees par `mesure-sl5b fin`, pas par le moteur) ; **structure des transcriptions
+    NON mesuree faute d'echantillon** (script de releve pret, a rejouer) ; `/srv/sophia/memoire`
+    n'existe pas.
+  - **V0-3b `src/sophia/souvenirs.py`** — **PR #42 OUVERTE, NON FUSIONNEE** (branche
+    `v0-3b-souvenirs`, bb7b2bd) : format et relecture validee des resumes ; passes
+    hostiles 1 et 2 closes ; porte pre-commit finale : test:delta 8390 reussis, 0 echec.
+  - **V0-3c** `transcription_claude_code.py` : a faire, apres V0-3a complet (echantillon).
+    **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
+    (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
+    **V0-3f** valeurs/style hors paquet + `sophia-oublier` : a faire, apres b.
+  - **Restes ouverts de V0-3** :
+    - **(personne)** lancer une session Sophia banale sous Remote Control et la GARDER
+      (ne pas lancer `mesure-sl5b fin`) : echantillon pour V0-3c ; puis releve de structure
+      (V0-3a, script pret), immediat puis J+1.
+    - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
+      (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant V0-3e.
+    - **V0-3d** : la date et la session viennent du code, pas du modele ; aucun appelant
+      d'`ecrire_souvenir` n'arme d'alarme aujourd'hui : si V0-3d en arme une (SIGALRM), revoir
+      la fenetre post-link ; course PRESENT entre deux dates resolue en doublon (verrou a voir
+      si la commande peut tourner deux fois en parallele).
+    - **V0-3e** : budget SessionStart **par souvenir entier, jamais tronque** (souvenir
+      maximal 37 364 o sur disque, jusqu'a 111 612 o dans l'objet) ; objet dedie de 4096 o =
+      revision de la decision (A) (a inscrire dans `docs/DOMAINE.md` a ce lot) ; possiblement
+      baisser `RESUME_MAX`.
+    - **Dette** : `_publier` (souvenirs.py) duplique `magasin._lier_sortie` (~45 lignes) pour
+      garder l'errno ; a factoriser (faire rendre l'errno par `magasin`).
+    - **Non mesure** : `st_nlink` apres `rmdir` sur le systeme de fichiers de la VM
+      (mesure sur tmpfs seulement ; le `lstat` du chemin couvre le cas absent).
+    - Zone de risque `souvenirs.py` a declarer au manifeste ; grammaire du `session_id` source
+      a confirmer sur la VM ; `ecrire_souvenir` sans controle `MEMOIRE_RETIREE`.
 
 - **V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots. Prealable a
   tout outil. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
@@ -538,6 +585,7 @@
     personne, sinon l'adresse peut changer ;
   - Tailscale dans la VM pour l'acces hors reseau local (invariant tailnet) : a
     decider.
+  - **constat VM (2026-11-15, registre V0-3)** : aucun lanceur `sophia` installe sur la VM (`/usr/local/bin` ne contient que `mesure-sl5b`) ; et `mesure-sl5b fin` supprime ses propres transcriptions (`rm -rf $CFG/projects/-tmp-mesure-sl5b*`), ce qui explique `projects/` vide (pas une purge du moteur). A traiter au deploiement du lanceur ; V0-3 a besoin d'une session gardee (voir V0-3 en cours).
 - **V0-1, relecture par la personne** des enums du Lecteur (categories, devises,
   statuts d'invitation, anomalies, langues), inventes faute de source.
 - **V0-1, option du lanceur pour `--remote-control`** : `sophia` ne transmet aucun
@@ -644,9 +692,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   jour seul, 2.1.319 -> 2.1.321 (« Update installed »), pendant la mesure (c), donc
   sous le lanceur : la mise a jour est active et les cles lues dans 2.1.319 ne sont
   plus garanties.
-- **V0-3 Memoire par resumes** : resumes de conversations avec les reponses de
-  Sophia, stockage sur le NAS, opinions de l'utilisateur en affirmations non
-  verifiees, separees de ses valeurs et de son style. Aucune extraction de faits.
 - **V0-4 Contradicteur et desaccords** : premiere reponse sans l'avis de
   l'utilisateur, un seul passage critique, avis reformule a la troisieme
   personne, position modifiee seulement sur argument nouveau, journal des
@@ -699,6 +744,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   fusionnees dans `main` (PR #1).
 
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
+- **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
