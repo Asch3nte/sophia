@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@eb83f7e ; V0-2c1 : PR #37 ouverte, V0-2c2 sur `v0-2c2-stopfailure`, non fusionnes ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@eb83f7e ; V0-2c1 : PR #37 ouverte, V0-2c2 sur `v0-2c2-stopfailure` (PR #38 ouverte), non fusionnes ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b SL1 a SL5b2 fusionnes (PR #4 a PR #34 ; derniere : PR #34,
 > merge e3aa897). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
@@ -431,7 +431,7 @@
     - **c1 jeton** : code sur la branche `v0-2c-connexion` poussee, **PR #37 ouverte, non
       fusionnee** ; claude-security non lance.
     - **c2 StopFailure** : **fait sur la branche `v0-2c2-stopfailure`** (partie de `main`,
-      independante de c1), **non fusionne** ; commit et PR a venir dans la meme session ;
+      independante de c1), **non fusionne** ; commits e1f00fa (lot) et e436ac7 (suivi), branche poussee, **PR #38 ouverte, non fusionnee** ;
       claude-security non lance. Hook `StopFailure` -> journal seul, nouvel evenement
       `arret_en_erreur` (cle `erreur`), **journal v3** ; retour arriere = journal neuf
       (`docs/EXPLOITATION.md` §2.4). Relectures closes (passe adverse 1/3, C4 max).
