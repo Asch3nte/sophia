@@ -23,8 +23,10 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
+from test_journal import JOURNAL_V1
 
 from sophia import journal
 from sophia.journal import (
@@ -34,17 +36,19 @@ from sophia.journal import (
     FS_APPEND_FL,
     LIGNE_MAX,
     PREC_INITIAL,
+    Constat,
     Entree,
     Evenement,
     JournalAltere,
     JournalIndisponible,
     Repere,
+    SansObjet,
     empreinte,
     relire_depuis,
     reperer,
     verifier_chaine,
 )
-from sophia.politique import ClasseAction, Verdict
+from sophia.politique import ClasseAction, Motif, Verdict
 
 
 def avec_append(descripteur):
@@ -652,6 +656,164 @@ def test_relecture_altere_ne_porte_aucune_valeur_du_journal(rep):
     assert "toolu" not in str(erreur)
 
 
+# --- V0-2c2 : version 3 et `arret_en_erreur` (registre V0-2c, contrat S5) ---------
+#
+# La relecture lit une fenetre de lignes v2 (journal d'avant la cle `erreur`), puis v3,
+# jamais une v2 apres une v3 ; une ligne `arret_en_erreur` se relit comme les autres.
+# Les lignes v2 sont celles figees dans `donnees/journal_v2.jsonl` (ecrites par
+# main@eb83f7e) ; la v3 s'ecrit par `journal.ecrire`.
+
+JOURNAL_V2 = tuple(
+    (Path(__file__).parent / "donnees" / "journal_v2.jsonl").read_bytes().splitlines()
+)
+
+
+def _sha(ligne):
+    return hashlib.sha256(ligne).hexdigest()
+
+
+def _rechainer(lignes, prec=PREC_INITIAL):
+    """`lignes` (sans fin de ligne) dont chaque `prec` porte la precedente."""
+    sorties = []
+    for ligne in lignes:
+        donnees = json.loads(ligne)
+        donnees["prec"] = prec
+        brut = json.dumps(donnees, separators=(",", ":")).encode()
+        sorties.append(brut)
+        prec = _sha(brut)
+    return sorties
+
+
+def _ajouter(rep, lignes):
+    """Ajoute `lignes` (sans fin de ligne) rechainees sur la derniere du journal."""
+    existantes = _lignes(rep)
+    prec = _sha(existantes[-1]) if existantes else PREC_INITIAL
+    with open(rep_(rep), "ab") as f:
+        f.write(b"".join(x + b"\n" for x in _rechainer(lignes, prec)))
+
+
+def _arret(**champs):
+    base = {
+        "evenement": Evenement.ARRET_EN_ERREUR,
+        "outil": "-",
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Constat.CONSTATE,
+        "empreinte_entree": "-",
+        "tool_use_id": "-",
+        "erreur": "server_error",
+    }
+    base.update(champs)
+    return _entree(**base)
+
+
+def test_c2_relecture_d_un_journal_v2_ancien_depuis_zero(rep):
+    r = repere_(rep)
+    assert r.taille == 0
+    _ajouter(rep, JOURNAL_V2)
+    assert _lignes(rep) == list(JOURNAL_V2)  # les octets figes, tels quels
+    entrees = lire(rep, r)
+    assert len(entrees) == len(JOURNAL_V2)
+    assert [e.evenement.value for e in entrees] == [
+        json.loads(x)["evenement"] for x in JOURNAL_V2
+    ]
+    # Une ligne relue d'avant la cle `erreur` n'en porte pas.
+    assert all(e.erreur is None for e in entrees)
+
+
+def test_c2_relecture_d_un_journal_v2_puis_v3_dans_la_fenetre(rep):
+    r = repere_(rep)
+    _ajouter(rep, JOURNAL_V2[:3])
+    nouvelles = [_entree(7), _arret()]
+    for e in nouvelles:
+        ecrire(rep, e)
+    entrees = lire(rep, r)
+    assert len(entrees) == 5
+    assert entrees[3:] == tuple(nouvelles)
+    assert [e.erreur for e in entrees] == [None, None, None, "-", "server_error"]
+
+
+def test_c2_relecture_repere_sur_une_v2_puis_fenetre_v3(rep):
+    _ajouter(rep, JOURNAL_V2)
+    r = repere_(rep)
+    nouvelles = [_arret(), _entree(1)]
+    for e in nouvelles:
+        ecrire(rep, e)
+    assert lire(rep, r) == tuple(nouvelles)
+
+
+def test_c2_relecture_une_v2_apres_une_v3_dans_la_fenetre_est_alteree(rep):
+    r = repere_(rep)
+    ecrire(rep, _entree(0))
+    _ajouter(rep, JOURNAL_V2[:1])
+    _altere(rep, r, 2)
+    # Temoin : la meme v2 avant la v3 se relit.
+    rep_(rep).write_bytes(b"")
+    r = repere_(rep)
+    _ajouter(rep, JOURNAL_V2[:1])
+    ecrire(rep, _entree(0))
+    assert len(lire(rep, r)) == 2
+
+
+def test_c2_relecture_une_v2_juste_apres_un_repere_pose_sur_une_v3_est_alteree(rep):
+    # Contrat S5 : une v2 apres une v3 est refusee, que la v3 soit dans la fenetre ou
+    # la ligne d'avant le repere (comme `verifier_chaine` le refuse).
+    ecrire(rep, _entree(0))
+    r = repere_(rep)
+    _ajouter(rep, JOURNAL_V2[:1])
+    with pytest.raises(JournalAltere):
+        verifier_chaine(rep_(rep))
+    _altere(rep, r)
+
+
+def test_c2_relecture_une_v1_dans_la_fenetre_est_alteree(rep):
+    r = repere_(rep)
+    _ajouter(rep, JOURNAL_V1[:1])
+    _altere(rep, r)
+
+
+def test_c2_relecture_une_v1_juste_apres_un_repere_pose_sur_une_v1_est_alteree(rep):
+    _ajouter(rep, JOURNAL_V1[:1])
+    r = repere_(rep)
+    _ajouter(rep, JOURNAL_V1[1:2])
+    _altere(rep, r)
+
+
+def test_c2_relecture_rend_les_arrets_en_erreur_entre_les_autres_lignes(rep):
+    remplir(rep, 0, 1)
+    r = repere_(rep)
+    attendues = [
+        _entree(1),
+        _arret(),
+        _arret(session="0dd-77", principal="sophia", erreur="hors_liste"),
+        _arret(
+            motif=Motif.ENTREE_INVALIDE,
+            erreur="-",
+            session="-",
+            appelant="-",
+            mode="-",
+        ),
+        _entree(2),
+    ]
+    for e in attendues:
+        ecrire(rep, e)
+    assert lire(rep, r) == tuple(attendues)
+
+
+def test_c2_relecture_une_v2_forgee_en_arret_en_erreur_est_alteree(rep):
+    r = repere_(rep)
+    donnees = json.loads(JOURNAL_V2[0])
+    donnees.update(
+        evenement="arret_en_erreur",
+        outil="-",
+        classe="sans_objet",
+        verdict="constate",
+        empreinte_entree="-",
+        tool_use_id="-",
+    )
+    _ajouter(rep, [json.dumps(donnees, separators=(",", ":")).encode()])
+    _altere(rep, r, 1)
+
+
 # --- Ecrivains concurrents -------------------------------------------------------
 
 ECRIVAIN = """
@@ -716,6 +878,71 @@ def test_relecture_pendant_des_ecritures_d_autres_processus(rep):
     for vue in vues:
         assert finale[: len(vue)] == vue
     assert verifier_chaine(rep_(rep)) == total + 2
+
+
+# V0-2c2 : un ecrivain d'arrets en erreur parmi les autres ; chaque arret se
+# reconnait a sa session (ni identifiant d'appel ni empreinte).
+ECRIVAIN_ARRET = """
+import sys
+from pathlib import Path
+from sophia.journal import FS_APPEND_FL, Constat, Entree, Evenement, SansObjet, ecrire
+
+numero = int(sys.argv[2])
+sys.stdout.write("pret\\n")
+sys.stdout.flush()
+sys.stdin.read()
+for i in range(int(sys.argv[3])):
+    ecrire(Path(sys.argv[1]), Entree(
+        evenement=Evenement.ARRET_EN_ERREUR, session=f"a{numero:03x}-{i:03x}",
+        principal="lecteur", appelant="principal", outil="-",
+        classe=SansObjet.SANS_OBJET, verdict=Constat.CONSTATE, motif=None,
+        mode="dontAsk", empreinte_entree="-", tool_use_id="-", erreur="rate_limit",
+    ), lire_attributs=lambda descripteur: FS_APPEND_FL)
+"""
+
+
+def test_c2_relecture_pendant_des_ecritures_meleees_d_arrets_en_erreur(rep):
+    remplir(rep, 0, 2)
+    r = repere_(rep)
+    scripts = [ECRIVAIN, ECRIVAIN_ARRET, ECRIVAIN]
+    processus = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(rep), str(n), str(PAR_ECRIVAIN)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for n, script in enumerate(scripts)
+    ]
+    vues = []
+    try:
+        for p in processus:
+            assert p.stdout.readline() == b"pret\n"
+        for p in processus:
+            p.stdin.close()
+        while any(p.poll() is None for p in processus):
+            vues.append(lire(rep, r))
+            lire(rep, repere_(rep))
+        for p in processus:
+            _, erreur = p.communicate(timeout=60)
+            assert p.returncode == 0, erreur.decode(errors="replace")[-400:]
+    finally:
+        for p in processus:
+            if p.poll() is None:
+                p.kill()
+    finale = lire(rep, r)
+    assert len(finale) == len(scripts) * PAR_ECRIVAIN
+    arrets = [e for e in finale if e.evenement is Evenement.ARRET_EN_ERREUR]
+    assert {e.session for e in arrets} == {
+        f"a{1:03x}-{i:03x}" for i in range(PAR_ECRIVAIN)
+    }
+    assert all(e.erreur == "rate_limit" for e in arrets)
+    assert {e.tool_use_id for e in finale if e not in arrets} == {
+        f"toolu_{n}_{i}" for n in (0, 2) for i in range(PAR_ECRIVAIN)
+    }
+    for vue in vues:
+        assert finale[: len(vue)] == vue
+    assert verifier_chaine(rep_(rep)) == len(finale) + 2
 
 
 # --- Correctifs V1 a V6 (registre sophia-sl4b1b2, passe adverse 1/3) -------------

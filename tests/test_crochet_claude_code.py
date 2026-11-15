@@ -228,10 +228,12 @@ def test_le_lecteur_lit_dans_la_boite(lieux):
     assert ligne["evenement"] == "avant_outil"
     # SL2b (D8) : le Lecteur est le fil principal de sa session ; la ligne le dit
     # par `principal`, `appelant` nomme le fil principal.
-    assert (ligne["v"], ligne["principal"], ligne["appelant"]) == (
-        2,
+    # V0-2c2 : version 3, `erreur` a « - » hors arret en erreur.
+    assert (ligne["v"], ligne["principal"], ligne["appelant"], ligne["erreur"]) == (
+        3,
         "lecteur",
         "principal",
+        "-",
     )
     assert ligne["outil"] == "Read"
     assert ligne["classe"] == "lecture"
@@ -2907,11 +2909,13 @@ def _commande_cinq(lieux, evenement, journal=None):
 
 def test_les_cinq_evenements_du_banc_sont_ceux_du_crochet():
     # SL5b C3 : SessionStart s'ajoute aux cinq, sous son propre argv (bancs SL5b1).
+    # V0-2c2 : StopFailure aussi, journalise `arret_en_erreur` (bancs du lot c2).
     assert set(EVENEMENT_JOURNAL) == set(TOUS_EVENEMENTS)
-    assert set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS) | {"SessionStart"}
+    assert set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS) | {"SessionStart", "StopFailure"}
     assert {k: v.value for k, v in cc.EVENEMENTS.items()} == {
         **EVENEMENT_JOURNAL,
         "SessionStart": "debut_session",
+        "StopFailure": "arret_en_erreur",
     }
 
 

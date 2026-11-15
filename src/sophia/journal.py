@@ -38,7 +38,9 @@ si elles tiennent dans leur grammaire, courte et sans blanc : `tool_name` (`OUTI
 modele peut donc choisir ces quatre mots, dans ces limites. Rien d'autre de l'entree
 n'est recopie : `tool_input` ne laisse que son empreinte, `permission_mode` une
 valeur connue ou son empreinte, et ni prompt, ni sortie d'outil, ni chemin, ni texte
-d'erreur n'y entre.
+d'erreur n'y entre. Le type d'erreur d'un arret en erreur (`erreur`) est une valeur
+de la liste fermee de l'adaptateur ou son marqueur fixe, dans la grammaire `ERREUR`,
+jamais une empreinte.
 
 Une ligne decide (`Verdict` de la politique) ou constate (`Constat`) : apres un
 outil, rien ne se decide plus, et la ligne ne se fait pas passer pour un refus.
@@ -50,6 +52,12 @@ son fil principal. Les lignes de version `VERSION_SANS_PRINCIPAL`, d'avant cette
 attribution (registre V0-2b2b, decision D8), se relisent et se chainent encore, dans
 leur grammaire d'alors ; elles ne s'ecrivent plus, et aucune ne suit une ligne de
 version `VERSION` (`verifier_chaine`).
+
+Chaque ligne de version `VERSION` porte aussi `erreur` : le type d'erreur d'une
+ligne `ARRET_EN_ERREUR`, `ABSENT` partout ailleurs (registre V0-2c, decision Q3).
+Les lignes de version `VERSION_SANS_ERREUR`, d'avant cette cle, se relisent et se
+chainent de meme, dans leur grammaire d'alors : elles ne s'ecrivent plus, et
+aucune ne suit une ligne de version `VERSION`.
 """
 
 import fcntl
@@ -75,7 +83,8 @@ from sophia.politique import ClasseAction, Motif, Verdict
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict
 
 FICHIER = "journal.jsonl"
-VERSION = 2
+VERSION = 3
+VERSION_SANS_ERREUR = 2
 VERSION_SANS_PRINCIPAL = 1
 LIGNE_MAX = 4096
 PREC_INITIAL = "0" * 64
@@ -94,6 +103,9 @@ SESSION = re.compile(r"[0-9a-f][0-9a-f-]{0,63}", re.ASCII)
 OUTIL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
 IDENTIFIANT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", re.ASCII)
 MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}", re.ASCII)
+# Type d'erreur d'un arret en erreur : la liste fermee et le marqueur vivent dans
+# l'adaptateur du moteur, le journal n'en tient que la grammaire, comme pour `MODE`.
+ERREUR = re.compile(r"[a-z][a-z0-9_]{0,31}", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _HORODATAGE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
@@ -108,12 +120,14 @@ CLES = (
     "classe",
     "verdict",
     "motif",
+    "erreur",
     "mode",
     "empreinte_entree",
     "tool_use_id",
     "prec",
 )
-CLES_SANS_PRINCIPAL = tuple(cle for cle in CLES if cle != "principal")
+CLES_SANS_ERREUR = tuple(cle for cle in CLES if cle != "erreur")
+CLES_SANS_PRINCIPAL = tuple(cle for cle in CLES_SANS_ERREUR if cle != "principal")
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas.
 _CLASSES_APRES_V1 = frozenset({ClasseAction.SORTIE})
 
@@ -127,6 +141,9 @@ class Evenement(StrEnum):
     # Hook `SessionStart` du profil de Sophia : les sorties injectees, ou pourquoi
     # rien ne l'a ete (registre sophia-sl5, contrat SL5b C1).
     DEBUT_SESSION = "debut_session"
+    # Hook `StopFailure` des deux profils : le tour s'est arrete sur une erreur de
+    # l'API, avec son type (registre V0-2c, contrats S1 a S5, decision Q3).
+    ARRET_EN_ERREUR = "arret_en_erreur"
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -180,6 +197,8 @@ MOTIFS_DEBUT_SESSION = frozenset(
 _MOTIFS_SORTIES = frozenset({MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES})
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas (evenement).
 _EVENEMENTS_APRES_V1 = frozenset({Evenement.DEBUT_SESSION})
+# Ce que la grammaire de `VERSION_SANS_ERREUR` ne connaissait pas (evenement).
+_EVENEMENTS_APRES_V2 = frozenset({Evenement.ARRET_EN_ERREUR})
 
 
 class JournalIndisponible(Exception):
@@ -253,11 +272,28 @@ def _coherente(entree: Entree) -> bool:
     seulement si le motif est absent ; ni outil ni identifiant d'appel ; le principal
     de Sophia, sauf sur `ERREUR_INTERNE`, que le crochet ecrit au principal recu
     (le crochet de l'adaptateur) ; `SORTIES_REFUSEES` et
-    `TROP_ENTREES` sur lui seul.
+    `TROP_ENTREES` sur lui seul. Arret en erreur : `CONSTATE`, `SANS_OBJET`, ni outil,
+    ni identifiant d'appel, ni empreinte d'entree ; un type d'`erreur` si et
+    seulement si le motif est absent, sinon `entree_invalide` ou `ERREUR_INTERNE`.
+    Tout autre evenement : `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
     """
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
         getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
     ):
+        return False
+    if entree.evenement is Evenement.ARRET_EN_ERREUR:
+        return (
+            entree.verdict is Constat.CONSTATE
+            and entree.classe is SansObjet.SANS_OBJET
+            and entree.motif
+            in (None, Motif.ENTREE_INVALIDE, MotifInterne.ERREUR_INTERNE)
+            and entree.erreur is not None
+            and (entree.erreur != ABSENT) == (entree.motif is None)
+            and entree.outil == ABSENT
+            and entree.tool_use_id == ABSENT
+            and entree.empreinte_entree == ABSENT
+        )
+    if entree.erreur not in (None, ABSENT):
         return False
     if entree.evenement is Evenement.DEBUT_SESSION:
         return (
@@ -313,7 +349,12 @@ class Entree:
     `ERREUR_INTERNE` (le crochet n'en avait pas de valide) ; `None` pour une ligne
     relue de version `VERSION_SANS_PRINCIPAL`, qui ne s'ecrit plus (`ecrire`).
     `motif` est `None` hors refus et hors constat d'une entree en defaut ; il s'ecrit
-    `ABSENT`. Verdict, classe et motif vont ensemble selon l'evenement (`_coherente`).
+    `ABSENT`. `erreur` : `ABSENT` ou un type de la grammaire `ERREUR` (sur un arret
+    en erreur seulement) ; `None` pour une ligne relue de version
+    `VERSION_SANS_ERREUR`, qui ne s'ecrit plus (`ecrire`). Une ligne sans `principal`
+    (`VERSION_SANS_PRINCIPAL`) n'a pas non plus la cle `erreur` : elle s'y tient a
+    `ABSENT`, et `_ligne` ne l'ecrit pas. Verdict, classe et motif vont ensemble selon
+    l'evenement (`_coherente`).
     """
 
     evenement: Evenement
@@ -327,6 +368,7 @@ class Entree:
     mode: str
     empreinte_entree: str
     tool_use_id: str
+    erreur: str | None = ABSENT
     t: str = field(default_factory=_maintenant)
 
     def __post_init__(self) -> None:
@@ -349,6 +391,14 @@ class Entree:
             and _borne(self.outil, OUTIL)
             and _borne(self.mode, MODE)
             and _borne(self.tool_use_id, IDENTIFIANT)
+            and (
+                (self.erreur is None and self.principal is not None)
+                or (
+                    type(self.erreur) is str
+                    and (self.erreur == ABSENT or ERREUR.fullmatch(self.erreur))
+                )
+            )
+            and (self.principal is not None or self.erreur == ABSENT)
             and type(self.empreinte_entree) is str
             and (
                 self.empreinte_entree == ABSENT
@@ -363,11 +413,18 @@ class Entree:
 def _ligne(entree: Entree, prec: str) -> bytes:
     """La ligne de `entree`, fin de ligne comprise. ASCII par construction.
 
-    Sans `principal`, la ligne de version `VERSION_SANS_PRINCIPAL`, cles d'alors :
-    sert a relire, `ecrire` ne la rend pas.
+    Sans `principal`, la ligne de version `VERSION_SANS_PRINCIPAL`, sans `erreur`
+    celle de `VERSION_SANS_ERREUR`, cles d'alors : servent a relire, `ecrire` ne les
+    rend pas.
     """
+    if entree.principal is None:
+        version = VERSION_SANS_PRINCIPAL
+    elif entree.erreur is None:
+        version = VERSION_SANS_ERREUR
+    else:
+        version = VERSION
     valeurs: dict[str, object] = {
-        "v": VERSION if entree.principal is not None else VERSION_SANS_PRINCIPAL,
+        "v": version,
         "t": entree.t,
         "evenement": entree.evenement.value,
         "session": entree.session,
@@ -377,12 +434,15 @@ def _ligne(entree: Entree, prec: str) -> bytes:
         "classe": entree.classe.value,
         "verdict": entree.verdict.value,
         "motif": ABSENT if entree.motif is None else entree.motif.value,
+        "erreur": entree.erreur,
         "mode": entree.mode,
         "empreinte_entree": entree.empreinte_entree,
         "tool_use_id": entree.tool_use_id,
         "prec": prec,
     }
-    if entree.principal is None:
+    if version != VERSION:
+        del valeurs["erreur"]
+    if version == VERSION_SANS_PRINCIPAL:
         del valeurs["principal"]
     texte = json.dumps(valeurs, ensure_ascii=True, separators=(",", ":"))
     return texte.encode("ascii") + b"\n"
@@ -396,14 +456,22 @@ def _enumere(valeur: object, *enumerations: type[StrEnum]) -> StrEnum:
     raise ValueError("valeur hors enumeration")
 
 
+_CLES_DE_VERSION = {
+    VERSION: CLES,
+    VERSION_SANS_ERREUR: CLES_SANS_ERREUR,
+    VERSION_SANS_PRINCIPAL: CLES_SANS_PRINCIPAL,
+}
+
+
 def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     """Version, `prec` et entree de `ligne` (sans sa fin), si elle est exactement ce
-    que `_ligne` ecrit, dans l'une des deux versions.
+    que `_ligne` ecrit, dans l'une des trois versions.
 
     Rebatie puis comparee octet a octet : ordre des cles, blancs et valeurs compris.
     Une ligne de `VERSION_SANS_PRINCIPAL` n'a que sa grammaire d'alors : ni la cle
     `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`,
-    `_EVENEMENTS_APRES_V1`).
+    `_EVENEMENTS_APRES_V1`). Une ligne de `VERSION_SANS_ERREUR` n'a ni la cle
+    `erreur`, ni un evenement venu apres elle (`_EVENEMENTS_APRES_V2`).
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
@@ -413,13 +481,19 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
         return None
     version = donnees.get("v")
     # `type is int` : `True == 1` ; la comparaison des octets le refuserait aussi.
-    if type(version) is not int or version not in (VERSION, VERSION_SANS_PRINCIPAL):
+    if type(version) is not int or version not in _CLES_DE_VERSION:
         return None
-    attribuee = version == VERSION
-    if list(donnees) != list(CLES if attribuee else CLES_SANS_PRINCIPAL):
+    attribuee = version != VERSION_SANS_PRINCIPAL
+    typee = version == VERSION
+    if list(donnees) != list(_CLES_DE_VERSION[version]):
         return None
     prec = donnees["prec"]
     motif = donnees["motif"]
+    # Sans la cle : `None` pour `VERSION_SANS_ERREUR`, `ABSENT` pour la v1 (`Entree`).
+    if typee:
+        erreur = donnees["erreur"]
+    else:
+        erreur = None if attribuee else ABSENT
     try:
         entree = Entree(
             evenement=Evenement(donnees["evenement"]),
@@ -433,6 +507,7 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
             mode=donnees["mode"],
             empreinte_entree=donnees["empreinte_entree"],
             tool_use_id=donnees["tool_use_id"],
+            erreur=erreur,
             t=donnees["t"],
         )
     except ValueError, TypeError:
@@ -440,6 +515,11 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     if not attribuee and (
         entree.classe in _CLASSES_APRES_V1 or entree.evenement in _EVENEMENTS_APRES_V1
     ):
+        return None
+    if not typee and entree.evenement in _EVENEMENTS_APRES_V2:
+        return None
+    # Une ligne de `VERSION` porte une chaine : `None` ne vaut que pour les anciennes.
+    if typee and entree.erreur is None:
         return None
     # Une ligne attribuee porte une chaine : `None` ne vaut que pour l'ancienne.
     if attribuee and entree.principal is None:
@@ -457,8 +537,14 @@ def _queue(descripteur: int, taille: int) -> str:
     `ValueError` si la fin n'est pas une ligne entiere et conforme : derniere ecriture
     tronquee, ligne trop longue ou retouchee.
     """
+    return _queue_versionnee(descripteur, taille)[1]
+
+
+def _queue_versionnee(descripteur: int, taille: int) -> tuple[int, str]:
+    """Version et empreinte de la derniere ligne ; `VERSION_SANS_ERREUR` et
+    `PREC_INITIAL` pour un fichier vide. Memes `ValueError` que `_queue`."""
     if taille == 0:
-        return PREC_INITIAL
+        return VERSION_SANS_ERREUR, PREC_INITIAL
     lu = min(taille, LIGNE_MAX + 1)
     queue = os.pread(descripteur, lu, taille - lu)
     if len(queue) != lu or not queue.endswith(b"\n"):
@@ -467,9 +553,10 @@ def _queue(descripteur: int, taille: int) -> str:
     if debut == -1 and lu < taille:
         raise ValueError("derniere ligne trop longue")
     derniere = queue[debut + 1 : -1]
-    if _relire(derniere) is None:
+    relue = _relire(derniere)
+    if relue is None:
         raise ValueError("derniere ligne non conforme")
-    return hashlib.sha256(derniere).hexdigest()
+    return relue[0], hashlib.sha256(derniere).hexdigest()
 
 
 LireAttributs = Callable[[int], int]
@@ -548,13 +635,16 @@ def ecrire(
     refusera ; apres un `write` entier et un `fsync` qui echoue, la ligne entiere,
     sans garantie qu'elle dure. Toute autre exception (l'alarme d'un appelant) traverse
     telle quelle, avant ou apres le `write` : la ligne peut alors etre ecrite.
-    `TypeError`, sans rien ouvrir, sur une `entree` sans `principal` : la version
-    `VERSION_SANS_PRINCIPAL` se relit, elle ne s'ecrit plus.
+    `TypeError`, sans rien ouvrir, sur une `entree` sans `principal` ou sans
+    `erreur` : les versions `VERSION_SANS_PRINCIPAL` et `VERSION_SANS_ERREUR` se
+    relisent, elles ne s'ecrivent plus.
     """
     if not isinstance(entree, Entree):
         raise TypeError("entree : Entree")
     if entree.principal is None:
         raise TypeError("entree sans principal : ancienne version, relue seulement")
+    if entree.erreur is None:
+        raise TypeError("entree sans erreur : ancienne version, relue seulement")
     probleme = None
     try:
         descripteur = _ouvrir(repertoire, lire_attributs)
@@ -586,9 +676,10 @@ def verifier_chaine(fichier: Path) -> int:
     Chaque ligne doit etre entiere, conforme et porter l'empreinte de la precedente.
     `OSError` si le fichier ne s'ouvre pas ; un fichier non regulier est altere a la
     ligne 0. Le message ne porte que le numero de ligne. Une queue coupee juste apres
-    une ligne entiere ne se voit pas (docstring du module). La chaine traverse le
-    passage de `VERSION_SANS_PRINCIPAL` a `VERSION` ; une ligne de la premiere apres
-    une ligne de la seconde est une alteration.
+    une ligne entiere ne se voit pas (docstring du module). La chaine traverse les
+    passages de `VERSION_SANS_PRINCIPAL` a `VERSION_SANS_ERREUR` puis a `VERSION` ;
+    une ligne d'une version apres une ligne d'une version plus recente est une
+    alteration.
     """
     descripteur = os.open(fichier, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descripteur, "rb") as entree:
@@ -783,9 +874,11 @@ def reperer(
     return Repere(etat.st_dev, etat.st_ino, etat.st_size)
 
 
-def _lire_fenetre(descripteur: int, repere: Repere, maximum: int) -> tuple[str, bytes]:
-    """`prec` attendu de la premiere ligne apres `repere`, et les octets qui suivent
-    `repere`, lus sous le verrou partage deja pris."""
+def _lire_fenetre(
+    descripteur: int, repere: Repere, maximum: int
+) -> tuple[int, str, bytes]:
+    """Version de la ligne avant `repere`, `prec` attendu de la premiere ligne apres,
+    et les octets qui suivent `repere`, lus sous le verrou partage deja pris."""
     etat = os.fstat(descripteur)
     if (etat.st_dev, etat.st_ino) != (repere.dev, repere.ino):
         raise JournalAltere(0)
@@ -795,7 +888,7 @@ def _lire_fenetre(descripteur: int, repere: Repere, maximum: int) -> tuple[str, 
     if longueur > maximum:
         raise JournalIndisponible("fenetre du journal au-dela de la borne")
     try:
-        prec = _queue(descripteur, repere.taille)
+        version, prec = _queue_versionnee(descripteur, repere.taille)
     except ValueError as erreur:
         raise JournalAltere(0) from erreur
     morceaux = []
@@ -806,7 +899,7 @@ def _lire_fenetre(descripteur: int, repere: Repere, maximum: int) -> tuple[str, 
             raise JournalAltere(0)
         morceaux.append(morceau)
         lu += len(morceau)
-    return prec, b"".join(morceaux)
+    return version, prec, b"".join(morceaux)
 
 
 def relire_depuis(
@@ -824,9 +917,12 @@ def relire_depuis(
     `maximum` octets ; elle est lue, avec la ligne qui precede le repere. Le verrou
     est relache avant l'analyse : un ecrivain n'attend que la lecture. Puis la
     fenetre doit finir par une fin de ligne, et chaque ligne etre entiere, au plus
-    `LIGNE_MAX` octets, conforme (`_relire`), de version `VERSION`, et porter
-    l'empreinte de la precedente, la premiere celle de la ligne avant le repere
-    (`PREC_INITIAL` sur un repere a 0).
+    `LIGNE_MAX` octets, conforme (`_relire`), de version `VERSION_SANS_ERREUR` ou
+    `VERSION` sans revenir en arriere, la premiere comparee a la ligne avant le repere
+    (une v2 apres une v3 est une alteration, repere compris ; une v1 en fenetre en est
+    une toujours, meme apres un repere pose sur une v1 : le plancher est
+    `max(version avant le repere, VERSION_SANS_ERREUR)`), et porter l'empreinte de la
+    precedente, la premiere celle de la ligne avant le repere (`PREC_INITIAL` sur un repere a 0).
 
     `JournalIndisponible` : ouverture, controle, verrou, lecture, ou fenetre au-dela
     de `maximum`. `JournalAltere` : autre fichier, fichier plus court, ligne avant le
@@ -838,7 +934,7 @@ def relire_depuis(
     try:
         try:
             _verrouiller_partage(descripteur, horloge)
-            prec, fenetre = _lire_fenetre(descripteur, repere, maximum)
+            version_avant, prec, fenetre = _lire_fenetre(descripteur, repere, maximum)
         except OSError as erreur:
             raise JournalIndisponible(
                 f"journal illisible ({type(erreur).__name__})"
@@ -852,14 +948,16 @@ def relire_depuis(
     _fermer_relecture(descripteur)
     if fenetre and not fenetre.endswith(b"\n"):
         raise JournalAltere(0)
+    version_min = max(version_avant, VERSION_SANS_ERREUR)
     entrees = []
     attendu = prec
     for numero, ligne in enumerate(fenetre.split(b"\n")[:-1], start=1):
         if len(ligne) + 1 > LIGNE_MAX:
             raise JournalAltere(numero)
         relue = _relire(ligne)
-        if relue is None or relue[0] != VERSION or relue[1] != attendu:
+        if relue is None or relue[0] < version_min or relue[1] != attendu:
             raise JournalAltere(numero)
+        version_min = relue[0]
         entrees.append(relue[2])
         attendu = hashlib.sha256(ligne).hexdigest()
     return tuple(entrees)

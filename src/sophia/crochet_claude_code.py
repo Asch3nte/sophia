@@ -46,6 +46,13 @@ qui ne s'importe pas (trace sur stderr, code 1) lui echappe (non verifie). L'obj
 porte les sorties relues par `sorties.rendre_sorties` derriere `EN_TETE`, ou, a
 l'appelant reconnu seulement, une constante d'echec fermee (`ECHECS_SESSION`).
 
+`StopFailure` remplace `Stop` quand le tour s'arrete sur une erreur de l'API ; il ne
+bloque rien et le moteur ignore sa sortie et son code (selon le cadrage expert du
+registre V0-2c, non verifie ici : mesure M-S1). Le crochet en fait une seule ligne
+de journal, `arret_en_erreur`, au type d'erreur pris dans `ERREURS_ARRET` (sinon
+`ERREUR_HORS_LISTE`), et rend 0 sans rien ecrire. `error_details` et
+`last_assistant_message`, texte libre, ne sont jamais lus (`_arret_en_erreur`).
+
 Frontiere : ces garde-fous protegent contre le modele et contre les tiers ; ils ne
 protegent pas contre du code arbitraire execute sous le compte de Sophia
 (substitution, FUSE, ptrace). Le durcissement de deploiement et un ecrivain separe
@@ -121,6 +128,7 @@ APRES_OUTIL = "PostToolUse"
 ECHEC_OUTIL = "PostToolUseFailure"
 CHANGEMENT_CONFIG = "ConfigChange"
 DEBUT_SESSION = "SessionStart"
+ARRET_EN_ERREUR = "StopFailure"
 EVENEMENTS: Mapping[str, Evenement] = {
     AVANT_OUTIL: Evenement.AVANT_OUTIL,
     DEMANDE_PERMISSION: Evenement.DEMANDE_PERMISSION,
@@ -128,7 +136,10 @@ EVENEMENTS: Mapping[str, Evenement] = {
     ECHEC_OUTIL: Evenement.ECHEC_OUTIL,
     CHANGEMENT_CONFIG: Evenement.CHANGEMENT_CONFIG,
     DEBUT_SESSION: Evenement.DEBUT_SESSION,
+    ARRET_EN_ERREUR: Evenement.ARRET_EN_ERREUR,
 }
+# Evenements qui ne bloquent rien : code 0 en toute issue de `traiter`.
+_SANS_EFFET = frozenset({APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION, ARRET_EN_ERREUR})
 
 TAILLE_MAX_ENTREE = 2**20
 # PostToolUse et PostToolUseFailure portent le resultat de l'outil, donc le contenu
@@ -151,6 +162,27 @@ MODES = frozenset(
 # l'entree meme est illisible (JSON ou evenement invalide) recoit `entree_invalide`,
 # pas `mode_refuse` : le mode n'est lu que dans une entree valide.
 MODES_REFUSES = frozenset({"auto"})
+# Valeurs du champ `error` de `StopFailure`, liste fermee du moteur (selon le cadrage
+# expert du registre V0-2c, non verifie ici ni mesure sur 2.1.322 : M-S1). Toutes dans
+# la grammaire `journal.ERREUR`, comme `ERREUR_HORS_LISTE`, qui n'en est pas une :
+# il remplace toute autre chaine, sans empreinte.
+ERREURS_ARRET = frozenset(
+    {
+        "rate_limit",
+        "overloaded",
+        "authentication_failed",
+        "oauth_org_not_allowed",
+        "account_on_hold",
+        "billing_error",
+        "invalid_request",
+        "model_not_found",
+        "server_error",
+        "max_output_tokens",
+        "cloud_credential_error",
+        "unknown",
+    }
+)
+ERREUR_HORS_LISTE = "hors_liste"
 # Cles admises dans `tool_input` : un ensemble ferme, une cle de plus est refusee.
 # Agent : avis expert §5, a confirmer par M11. Read : schema documente, non verifie.
 CLES_LIRE = frozenset({"file_path", "offset", "limit"})
@@ -229,10 +261,10 @@ def _refus(motif: Motif | MotifInterne | None) -> Issue:
 
 def _issue_en_echec(evenement: str, motif: Motif | None = None) -> Issue:
     """Ce que rend un echec interne : le refus propre a l'evenement. `SessionStart`
-    ne bloque rien : rien n'est injecte."""
+    et `StopFailure` ne bloquent rien : rien n'est injecte ni ecrit."""
     if evenement == DEMANDE_PERMISSION:
         return Issue(0, REFUS_PERMISSION, "")
-    if evenement in (APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION):
+    if evenement in _SANS_EFFET:
         return PERMIS
     return _refus(motif)
 
@@ -399,7 +431,7 @@ def _journaliser_erreur(
     """
     if evenement not in EVENEMENTS:
         return
-    if evenement in (APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION):
+    if evenement in _SANS_EFFET:
         verdict, classe = Constat.CONSTATE, SansObjet.SANS_OBJET
     else:
         verdict, classe = Verdict.REFUSE, ClasseAction.INCONNUE
@@ -515,6 +547,8 @@ def traiter(
     SessionStart : voir `_debut_session`. `sorties`, le repertoire absolu des sorties
     publiees, est exige sur lui, au seul principal de Sophia et sans `document`, et
     interdit sur tout autre evenement : sinon c'est l'erreur interne.
+    StopFailure : voir `_arret_en_erreur` ; `PERMIS` en toute issue, `document`
+    admis comme ailleurs et sans effet.
     """
     try:
         if type(principal) is not str or principal not in PRINCIPAUX:
@@ -536,6 +570,8 @@ def traiter(
             return _debut_session(entree, journal, principal, sorties, lire_attributs)
         if sorties is not None:
             raise ValueError("sorties hors de SessionStart")
+        if evenement == ARRET_EN_ERREUR:
+            return _arret_en_erreur(entree, journal, principal, lire_attributs)
         return _traiter(
             evenement,
             entree,
@@ -646,6 +682,66 @@ def _traiter(
             lire_attributs,
         )
         return _refus(Motif.JOURNAL_INDISPONIBLE)
+    return PERMIS
+
+
+def _arret_en_erreur(
+    entree: bytes, journal: Path, principal: str, lire_attributs: LireAttributs
+) -> Issue:
+    """Journalise au mieux un `StopFailure` et rend `PERMIS` : rien a bloquer.
+
+    Entree valide : un objet JSON d'au plus `borne_entree` octets, `hook_event_name`
+    `StopFailure`, aucune cle a caractere de controle, et `error` une chaine. Sa
+    ligne porte le type `error` s'il est dans `ERREURS_ARRET`, `ERREUR_HORS_LISTE`
+    sinon ; session, appelant et mode comme sur `SessionStart` (`_mode_session` : le
+    mode ne decide rien). Ni `error_details` ni `last_assistant_message` ne sont lus,
+    ni aucune autre cle : la ligne n'a ni outil, ni identifiant d'appel, ni empreinte
+    d'entree, car toute empreinte de l'objet couvrirait ces textes (contrat S3).
+    Entree invalide : la ligne `entree_invalide`, sans rien de l'entree, comme apres
+    un outil. Une exception remonte a `traiter` : ligne `ERREUR_INTERNE`, `PERMIS` ; l'echeance
+    (`ECHEANCE_S`) n'y laisse aucune ligne (`main` rend la sortie vide).
+    """
+    try:
+        donnees = decoder_strict(entree, borne_entree(ARRET_EN_ERREUR))
+    except SortieRejetee:
+        donnees = None
+    if (
+        type(donnees) is not dict
+        or donnees.get("hook_event_name") != ARRET_EN_ERREUR
+        or _cle_de_controle(donnees)
+        or type(donnees.get("error")) is not str
+    ):
+        # Rien de l'entree n'est retenu.
+        donnees = {}
+        appelant = Appelant(None, False)
+        motif: Motif | None = Motif.ENTREE_INVALIDE
+        erreur = ABSENT
+    else:
+        appelant = _appelant(donnees, principal)
+        motif = None
+        erreur = (
+            donnees["error"] if donnees["error"] in ERREURS_ARRET else ERREUR_HORS_LISTE
+        )
+    # Le booleen est ignore : journal indisponible ou altere, la ligne manque et rien
+    # d'autre ne le signale (code 0, sorties vides) ; EXPLOITATION §2.2.
+    _journaliser(
+        journal,
+        Entree(
+            evenement=Evenement.ARRET_EN_ERREUR,
+            session=_champ(donnees, "session_id", SESSION),
+            principal=principal,
+            appelant=_nom_journal(appelant),
+            outil=ABSENT,
+            classe=SansObjet.SANS_OBJET,
+            verdict=Constat.CONSTATE,
+            motif=motif,
+            mode=_mode_session(donnees),
+            empreinte_entree=ABSENT,
+            tool_use_id=ABSENT,
+            erreur=erreur,
+        ),
+        lire_attributs,
+    )
     return PERMIS
 
 
@@ -942,12 +1038,12 @@ def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
 
     Seule cette forme exacte nomme un journal sans principal : une session lancee sur
     un `settings.json` d'avant le deploiement. Tout autre argv malforme n'en nomme
-    aucun, et rien ne s'ecrit. `SessionStart`, rendu apres `--principal`, n'a pas
-    cette forme : il n'en nomme aucun.
+    aucun, et rien ne s'ecrit. `SessionStart` et `StopFailure`, rendus apres
+    `--principal`, n'ont pas cette forme : ils n'en nomment aucun.
     """
     if (
         len(argv) != 5
-        or argv[0] == DEBUT_SESSION
+        or argv[0] in (DEBUT_SESSION, ARRET_EN_ERREUR)
         or argv[1] != "--execution"
         or argv[3] != "--journal"
     ):
@@ -1062,15 +1158,17 @@ def main(
     leve interrompt l'appel systeme), non mesuree ici. Toute exception, `SystemExit`
     et `KeyboardInterrupt` compris, donne le refus de l'evenement, sans trace : un
     `SystemExit(0)` venu d'un module importe ne vaut pas permis, et son texte ne sort
-    pas. Si la sortie elle-meme echoue, le code est 2 (0 sur `SessionStart`) et rien
+    pas. Si la sortie elle-meme echoue (descripteur 1 ferme au lancement ; un tube sans
+    lecteur avec une sortie vide ne fait aucun appel d'ecriture et rend 0), le code est 0 pour `SessionStart` et
+    `StopFailure`, 2 pour tout autre evenement (`PostToolUse` compris), et rien
     d'autre ne s'ecrit :
     sur un tube sans lecteur (stdout ou stderr), les deux descripteurs sont detournes
     vers `os.devnull`, pour que le flush final ne leve pas ; sur un descripteur 1 ou 2
     ferme au lancement, le flux Python vaut `None` (mesure : `python3 -c 'import sys; print(repr(sys.stdout), file=sys.stderr)' >&-` donne
     `None`, Python 3.14.7) et il n'y a rien
     a detourner. Le code rendu est donc celui de l'issue (0 : permis, constat ou refus
-    en JSON ; 2 : refus), ou 2 (0 sur `SessionStart`). `SessionStart`, qui ne bloque
-    rien, rend 0 en toute issue, rien sur stdout sinon l'objet de `injection`, et rien
+    en JSON ; 2 : refus), ou, si la sortie echoue, 0 ou 2 comme ci-dessus. `SessionStart` et `StopFailure`,
+    qui ne bloquent rien, rendent 0 en toute issue, rien sur stdout sinon l'objet de `injection`, et rien
     sur stderr : une echeance ou une exception y donne une sortie vide
     (`_issue_en_echec`). Sur
     `SessionStart`, l'objet part en un seul `write` bloquant d'au plus `PIPE_BUF`
@@ -1094,7 +1192,7 @@ def main(
         return _sortir(issue, bloquant=evenement == DEBUT_SESSION)
     except BaseException:  # noqa: BLE001 - sortie perdue : reste le code de refus.
         _stdout_perdu()
-        return 0 if evenement == DEBUT_SESSION else 2
+        return 0 if evenement in {DEBUT_SESSION, ARRET_EN_ERREUR} else 2
 
 
 if __name__ == "__main__":

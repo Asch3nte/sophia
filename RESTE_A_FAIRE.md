@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@eb83f7e ; V0-2c en cours sur la branche `v0-2c-connexion`, non pousse)
+> Mis a jour le 2026-11-15 (main@2c9daa1 ; V0-2c1 FUSIONNE (PR #37, merge 2c9daa1), non deploye, claude-security non lance ; V0-2c2 sur `v0-2c2-stopfailure` (PR #38 ouverte), non fusionne ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -51,7 +51,8 @@
       - **observation outillage** : `delta == complet (3069)` sur ce lot, le delta
         s'escalade en complet ; verifier `tests.unites` du manifeste (fichier non
         rattache ?) ; `atelier-tests.py delta -- crochet` prend le filtre pour un
-        chemin. De nouveau le cas sur SL2a : delta = complet = 3161.
+        chemin. De nouveau le cas sur SL2a : delta = complet = 3161. Meme defaut pour
+        `mutant-ponctuel.py ... -- <filtre>` (filtre pris pour un chemin), constate sur V0-2c2.
     - **SL2 Session du Lecteur : profil et reconnaissance** — decoupe en **SL2a** et
       **SL2b** (decision personne 2026-11-09). Contrat : registre
       `/home/aschnt/projets/registres/sophia-v0-2b2b.md`, « Contrat SL2 », points 2, 3, 5.
@@ -426,27 +427,30 @@
       du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
       mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
       `not sortie`.
-  - **V0-2c Connexion longue duree et alertes** — EN COURS (branche `v0-2c-connexion`,
-    rien de fusionne). Registre : `/home/aschnt/projets/registres/sophia-v0-2c.md`.
-    Decisions de la personne (2026-11-15) : Q1 jeton transmis au Lecteur `-p` seul
-    (sophia-deposer / sophia-reprendre), jamais a la session interactive ; Q2 fichier absent
-    -> repli `/login` sans refus (present mais non conforme -> refus) ; Q3 alerte
-    `StopFailure` = journal seul ; Q4 fenetre = `fchdir` dans `executer` seul, profil par
-    `dir_fd` inscrit comme residu accepte (EXPLOITATION §1). Pas de script qui rejoue la
-    connexion interactive.
-    - **c1 Jeton** : fait sur la branche (077918a, `src/sophia/jeton.py`, Lecteur, EXPLOITATION
-      §3.11), NON pousse, NON fusionne ; en attente de claude-security et de la PR. J7 strict
-      garde (config dir remplace -> tous les `-p` suivants refuses `JETON`, repli Q2 inclus).
-      Residu accepte H1 : un SIGINT pendant l'effacement des cadres (`_effacer_cadres`)
-      peut interrompre l'effacement (inscrit EXPLOITATION §3.11).
-    - **c2 StopFailure -> journal** (a faire) : hook `StopFailure` sur `authentication_failed`
-      et `rate_limit`, nouvel evenement du journal (liste fermee, montee de version) ;
-      contrats S1..S6 dans le registre.
-    - **c3 Fenetre** (a faire) : `fchdir` dans `executer` ; contrat F1 dans le registre.
-  - **V0-2c1, gestes et mesures a la personne** (non faits) : pose du jeton (§3.11
-    EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le jeton dans
-    stdout et stderr), M-J2 (Remote Control en interactif avec la variable), M-J3 (forme :
-    `wc -c`, `grep [^[:graph:]]`) ; pour c2, M-S1 (`StopFailure` declenche, noms de cles seuls).
+  - **V0-2c Connexion longue duree et alertes** — decoupe en c1, c2, c3. Registre :
+    `/home/aschnt/projets/registres/sophia-v0-2c.md`. Decisions de la personne (2026-11-15) :
+    Q1 jeton transmis au Lecteur `-p` seul (sophia-deposer / sophia-reprendre), jamais a la
+    session interactive ; Q2 fichier absent -> repli `/login` sans refus (present mais non
+    conforme -> refus) ; Q3 alerte `StopFailure` = journal seul ; Q4 fenetre = `fchdir` dans
+    `executer` seul, profil par `dir_fd` inscrit comme residu accepte (EXPLOITATION §1). Pas
+    de script qui rejoue la connexion interactive.
+    - **c1 jeton** : code **FUSIONNE** (PR #37, merge 2c9daa1 dans main), **non deploye** sur
+      la VM. Reste : claude-security non lance. Residu accepte H1 (SIGINT pendant
+      `_effacer_cadres`, inscrit EXPLOITATION §3.11).
+    - **c2 StopFailure** : **fait sur la branche `v0-2c2-stopfailure`** (partie de `main`,
+      independante de c1), **non fusionne** ; commits e1f00fa (lot) et e436ac7 (suivi), branche poussee, **PR #38 ouverte, non fusionnee** ;
+      claude-security non lance. Hook `StopFailure` -> journal seul, nouvel evenement
+      `arret_en_erreur` (cle `erreur`), **journal v3** ; retour arriere = journal neuf
+      (`docs/EXPLOITATION.md` §2.4). Relectures closes (passe adverse 1/3, C4 max).
+      Restes : residu C4 (ligne absente si journal en panne ou echeance du crochet) ;
+      ecart S4 : entree invalide -> motif `entree_invalide` (a confirmer par la personne).
+      Gestes personne : **M-S1** (declencher StopFailure sur la VM ; lire le motif de la
+      ligne ecrite, pas seulement les cles) ; deploiement de c2 = passage au journal v3.
+    - **c3 fenetre `dir_fd` du lanceur** : a faire (inchange) ; contrat F1 dans le registre.
+  - **V0-2c1, gestes et mesures a la personne** (non faits ; c1 fusionne, non deploye) : pose
+    du jeton (§3.11 EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le
+    jeton dans stdout et stderr), M-J2 (Remote Control en interactif avec la variable), M-J3
+    (forme : `wc -c`, `grep [^[:graph:]]`) ; pour c2, M-S1 (voir c2).
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
   code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09) ; lanceur lance une fois en interactif le 2026-11-09 (demarre, journal 0 ligne ; commande dans `docs/EXPLOITATION.md` §2.5) ;
   mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
