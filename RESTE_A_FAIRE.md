@@ -1,17 +1,17 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-14 (main@002154b ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@eb83f7e ; V0-2c en cours sur la branche `v0-2c-connexion`, non pousse)
 >
-> Etat present : V0-2b2b SL1 a SL5b2 fusionnes (PR #4 a PR #34 ; derniere : PR #34,
-> merge e3aa897). SL4b2 ne porte plus que des residuels et des gestes de deploiement ;
-> claude-security sur SL4b2 entier fait (0 finding, `verified`). Deploiement de b..f a faire
-> par la personne (gestes VM, nouvelle forme de `sophia-deposer`), puis mesures (cgroup, V8, D2).
-> SL5b2 : fusionne (PR #34), non deploye. Prochain : deploiement SL5b apres mesures VM, ou V0-2c (a la personne). Reste aussi V0-2c ; `re._cache` retient l'IBAN du document (lot a part).
-> **VM a main@a0b042d** (b..f non deployes) (moteur 2.1.322 ; managed inchange, 6365e908...).
+> Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
+> SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
+> (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
+> inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
+> V0-2c en cours, decoupe : c1 jeton (fait sur branche, commit 077918a, non pousse, non
+> fusionne ; claude-security non lance), c2 StopFailure vers journal (a faire), c3 `fchdir`
+> dans `executer` (a faire).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne.
-> Gestes root de SL4a1 (§3.9) et migration D14 faits sur la VM le 2026-11-10.
+> managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -426,13 +426,27 @@
       du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
       mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
       `not sortie`.
-  - **V0-2c Connexion longue duree et alertes** (a faire) : `claude setup-token`
-    (jeton de longue duree pour abonnement ; existence verifiee dans
-    `claude --help` 2.1.319, duree non verifiee) ; le lanceur lira le jeton dans
-    un fichier 0600 du config dir et le transmettra (il retire aujourd'hui
-    `CLAUDE_CODE_OAUTH_TOKEN` par liste blanche) ; alertes par hook `StopFailure`
-    sur `authentication_failed` et `rate_limit` ; fenetre `dir_fd` du lanceur.
-    Pas de script qui rejoue la connexion interactive.
+  - **V0-2c Connexion longue duree et alertes** — EN COURS (branche `v0-2c-connexion`,
+    rien de fusionne). Registre : `/home/aschnt/projets/registres/sophia-v0-2c.md`.
+    Decisions de la personne (2026-11-15) : Q1 jeton transmis au Lecteur `-p` seul
+    (sophia-deposer / sophia-reprendre), jamais a la session interactive ; Q2 fichier absent
+    -> repli `/login` sans refus (present mais non conforme -> refus) ; Q3 alerte
+    `StopFailure` = journal seul ; Q4 fenetre = `fchdir` dans `executer` seul, profil par
+    `dir_fd` inscrit comme residu accepte (EXPLOITATION §1). Pas de script qui rejoue la
+    connexion interactive.
+    - **c1 Jeton** : fait sur la branche (077918a, `src/sophia/jeton.py`, Lecteur, EXPLOITATION
+      §3.11), NON pousse, NON fusionne ; en attente de claude-security et de la PR. J7 strict
+      garde (config dir remplace -> tous les `-p` suivants refuses `JETON`, repli Q2 inclus).
+      Residu accepte H1 : un SIGINT pendant l'effacement des cadres (`_effacer_cadres`)
+      peut interrompre l'effacement (inscrit EXPLOITATION §3.11).
+    - **c2 StopFailure -> journal** (a faire) : hook `StopFailure` sur `authentication_failed`
+      et `rate_limit`, nouvel evenement du journal (liste fermee, montee de version) ;
+      contrats S1..S6 dans le registre.
+    - **c3 Fenetre** (a faire) : `fchdir` dans `executer` ; contrat F1 dans le registre.
+  - **V0-2c1, gestes et mesures a la personne** (non faits) : pose du jeton (§3.11
+    EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le jeton dans
+    stdout et stderr), M-J2 (Remote Control en interactif avec la variable), M-J3 (forme :
+    `wc -c`, `grep [^[:graph:]]`) ; pour c2, M-S1 (`StopFailure` declenche, noms de cles seuls).
 - **V0-1, deploiement et mesures (personne)** : ETAT au 2026-11-09, VM prete,
   code deploye (gestes root §3.1 a §3.4 faits le 2026-11-09) ; lanceur lance une fois en interactif le 2026-11-09 (demarre, journal 0 ligne ; commande dans `docs/EXPLOITATION.md` §2.5) ;
   mesures M1, M2, M3, M5, M6-lecture faites le 2026-11-09 en `-p` (registre
@@ -674,6 +688,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
+- **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
