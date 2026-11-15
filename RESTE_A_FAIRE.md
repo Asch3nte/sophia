@@ -1,13 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@01d6e93 ; V0-3 EN COURS, V0-3b PR #42 ouverte, non fusionnee ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@e984777 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42) ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
-> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42) ouverte, non fusionnee ;
+> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b fusionne (PR #42, e984777) ;
 > V0-3c..f a faire. Le « prochain lot » n'est plus a choisir.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -41,9 +41,6 @@
     (supprimees par `mesure-sl5b fin`, pas par le moteur) ; **structure des transcriptions
     NON mesuree faute d'echantillon** (script de releve pret, a rejouer) ; `/srv/sophia/memoire`
     n'existe pas.
-  - **V0-3b `src/sophia/souvenirs.py`** — **PR #42 OUVERTE, NON FUSIONNEE** (branche
-    `v0-3b-souvenirs`, bb7b2bd) : format et relecture validee des resumes ; passes
-    hostiles 1 et 2 closes ; porte pre-commit finale : test:delta 8390 reussis, 0 echec.
   - **V0-3c** `transcription_claude_code.py` : a faire, apres V0-3a complet (echantillon).
     **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
@@ -743,6 +740,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
+- **Config pytest `tmp_path_retention_policy = "failed"`** (a proposer comme petit lot) : chaque passage
+  de suite laisse ~169k fichiers dans `/tmp` (tmpfs) ; `/tmp` plein le 2026-11-15 (registre
+  `/home/aschnt/projets/registres/sophia-v0-3.md`, « Incident /tmp »). Non commence.
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
 - **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise

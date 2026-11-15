@@ -314,3 +314,7 @@
 ### En cours / V0-2 / V0-2c — archive le 2026-11-15
 
 - ~~**c3 fenetre `dir_fd` du lanceur** : code fusionne. Contrat F1 dans le registre. Fait (branche `v0-2c3-fchdir`) : `fchdir` sur une ancre (fd du repertoire d'execution) prise AVANT la revalidation sous verrou ; designation controlee apres la revalidation et dans `executer` ; refus `RepertoireRemplace` / « illisible » (autres OSError). Relectures normales + passe hostile 1 : plus grave C6, close. Porte pre-commit relancee apres tous les correctifs C6 : PASS, 7991 reussis, 0 echec, 15 ignores (234 s, 2026-11-15). Decision Q6 de la personne (2026-11-15) : reduire et documenter la fenetre revalidation -> ancrage ; residu = echange aller-retour pendant la revalidation (EXPLOITATION §1).~~ ✅ **fait** (2026-11-15) — PR #40, merge 4f91c49 (61ad41f) ; non deploye sur la VM.
+
+### En cours / V0-3 — archive le 2026-11-15
+
+- ~~V0-3b souvenirs (PR #42, e984777) : `src/sophia/souvenirs.py`, format et relecture validee des resumes ; passes hostiles 1 et 2 closes ; porte pre-commit finale : test:delta 8390 reussis, 0 echec~~ ✅ **fait** (2026-11-15) — PR #42 fusionnee, merge e984777
