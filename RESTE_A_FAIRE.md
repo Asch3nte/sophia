@@ -1,15 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@cb4b8cd ; V0-2c1 (PR #37) et V0-2c2 (PR #38) FUSIONNES, non deployes ; V0-2c3 sur la branche v0-2c3-fchdir, PR #40 ouverte (61ad41f), non fusionnee, non deployee ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@4f91c49 ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
-> V0-2c en cours : c1 et c2 fusionnes, non deployes (claude-security non lance). c3
-> (`fchdir` dans `executer`, contrat F1) : code ecrit, relectures normales + 1 passe hostile
-> (plus grave C6, close) faites, porte pre-commit relancee apres tous les correctifs :
-> PASS, 7991 reussis, 0 echec, 15 ignores (234 s, 2026-11-15), PR #40 ouverte (61ad41f), non fusionnee, non deployee.
+> V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
+> non lance. Prochain lot : a choisir par la personne (le fichier ne designe que l'ordre
+> V0-3 / V0-6 / V0-7 / V0-8 « dans l'ordre voulu »).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -81,7 +80,7 @@
     - **Restes de SL4a1 (livre, PR #9, 58ba3f7), hors frontiere** : consignes dans
       `docs/EXPLOITATION.md` §1 — alias par montage d'un descendant, empilement, casse
       sans nom existant, overlay/FUSE ; ancetres au-dela du parent ; `chdir` par chemin
-      d'`executer` (reduit par V0-2c3, non fusionne : voir c3) ; ACL non lues ; parent du config dir sans
+      d'`executer` (reduit par V0-2c3, PR #40) ; ACL non lues ; parent du config dir sans
       garde ; `OSError` brute d'`ecrire_profil`/`prendre_verrou`.
     - **SL4b1b Lancement `-p` du Lecteur** — decoupe le 2026-11-10 en SL4b1b1 et
       SL4b1b2 (trop gros pour une relecture). Decide le 2026-11-10 : D7, D7bis, D16 a D20,
@@ -428,7 +427,9 @@
       du config dir (decision separee, voir « Plugins du config dir ») ; survivants de
       mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
       `not sortie`.
-  - **V0-2c Connexion longue duree et alertes** — decoupe en c1, c2, c3. Registre :
+  - **V0-2c Connexion longue duree et alertes** — code FUSIONNE en entier (c1 PR #37, c2 PR #38,
+    c3 PR #40), AUCUN deploye ; plus de code a faire : restent le deploiement, les mesures
+    M-J1..M-J3 et M-S1 (a la personne) et les restes ci-dessous. Decoupe en c1, c2, c3. Registre :
     `/home/aschnt/projets/registres/sophia-v0-2c.md`. Decisions de la personne (2026-11-15) :
     Q1 jeton transmis au Lecteur `-p` seul (sophia-deposer / sophia-reprendre), jamais a la
     session interactive ; Q2 fichier absent -> repli `/login` sans refus (present mais non
@@ -443,22 +444,15 @@
       personne (declencher StopFailure sur la VM, lire le motif de la ligne) ; ecart S4
       (`entree_invalide` au lieu de `erreur_interne`) a confirmer par la personne ; residu C4
       documente (EXPLOITATION §2.2) ; claude-security non lance sur c1 ni c2.
-    - **c3 fenetre `dir_fd` du lanceur** : EN COURS, PR #40 ouverte (61ad41f), non fusionnee, non deployee ;
-      non deploye. Contrat F1 dans le registre. Fait (branche `v0-2c3-fchdir`) : `fchdir` sur une
-      ancre (fd du repertoire d'execution) prise AVANT la revalidation sous verrou ; designation
-      controlee apres la revalidation et dans `executer` ; refus `RepertoireRemplace` / « illisible »
-      (autres OSError). Relectures normales + passe hostile 1 : plus grave C6, close. Porte
-      pre-commit relancee apres tous les correctifs C6 : PASS, 7991 reussis, 0 echec, 15 ignores
-      (234 s, 2026-11-15).
-      **Decision Q6 de la personne (2026-11-15)** : reduire et documenter la fenetre
-      revalidation -> ancrage ; residu = echange aller-retour pendant la revalidation
-      (EXPLOITATION §1). Restes ouverts : claude-security non lance sur c1/c2/c3 ; passe de
-      mutation sautee (aucune porte de mutation au manifeste) ; non fermes inscrits EXPLOITATION §1
-      (cwd du `--version` et du `-p` Lecteur, profil Lecteur sans ancre, echange+retour avant
-      `executer`, renommage apres `fchdir`) : leur acceptation est a la personne ; fenetre
-      KeyboardInterrupt avant affectation d'un fd (meme forme que le verrou existant) ; masquage par
-      close et fstat/lstat bruts pre-existants hors lot (`verrou_lecteur`, `prendre_verrou`,
-      `_exiger_prive`, `_exiger_verrou_designe`).
+    - **c3 fenetre `dir_fd` du lanceur** : code **FUSIONNE** (PR #40, merge 4f91c49), **non
+      deploye** sur la VM (deploiement c1+c2+c3 a la personne). Restes ouverts : claude-security
+      non lance sur c1/c2/c3 ; passe de mutation non faite (aucune porte de mutation au
+      manifeste) ; residus non fermes inscrits EXPLOITATION §1 (cwd du `--version` et du `-p`
+      Lecteur, profil Lecteur sans ancre, echange+retour avant `executer`, renommage apres
+      `fchdir`) : leur acceptation est a la personne ; defauts pre-existants hors lot (close qui
+      masque, fstat/lstat bruts dans `verrou_lecteur`, `prendre_verrou`, `_exiger_prive`,
+      `_exiger_verrou_designe`) ; fenetre KeyboardInterrupt avant affectation d'un fd (meme forme
+      que le verrou existant).
   - **V0-2c1, gestes et mesures a la personne** (non faits ; c1 fusionne, non deploye) : pose
     du jeton (§3.11 EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le
     jeton dans stdout et stderr), M-J2 (Remote Control en interactif avec la variable), M-J3
