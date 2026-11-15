@@ -1,14 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@2c9daa1 ; V0-2c1 FUSIONNE (PR #37, merge 2c9daa1), non deploye, claude-security non lance ; V0-2c2 sur `v0-2c2-stopfailure` (PR #38 ouverte), non fusionne ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@cb4b8cd ; V0-2c1 (PR #37) et V0-2c2 (PR #38) FUSIONNES, non deployes ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
-> V0-2c en cours, decoupe : c1 jeton (fait sur branche, commit 077918a, non pousse, non
-> fusionne ; claude-security non lance), c2 StopFailure vers journal (a faire), c3 `fchdir`
-> dans `executer` (a faire).
+> V0-2c en cours : c1 et c2 fusionnes, non deployes (claude-security non lance) ; prochain
+> lot c3 (`fchdir` dans `executer`, contrat F1), a faire.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -437,15 +436,11 @@
     - **c1 jeton** : code **FUSIONNE** (PR #37, merge 2c9daa1 dans main), **non deploye** sur
       la VM. Reste : claude-security non lance. Residu accepte H1 (SIGINT pendant
       `_effacer_cadres`, inscrit EXPLOITATION §3.11).
-    - **c2 StopFailure** : **fait sur la branche `v0-2c2-stopfailure`** (partie de `main`,
-      independante de c1), **non fusionne** ; commits e1f00fa (lot) et e436ac7 (suivi), branche poussee, **PR #38 ouverte, non fusionnee** ;
-      claude-security non lance. Hook `StopFailure` -> journal seul, nouvel evenement
-      `arret_en_erreur` (cle `erreur`), **journal v3** ; retour arriere = journal neuf
-      (`docs/EXPLOITATION.md` §2.4). Relectures closes (passe adverse 1/3, C4 max).
-      Restes : residu C4 (ligne absente si journal en panne ou echeance du crochet) ;
-      ecart S4 : entree invalide -> motif `entree_invalide` (a confirmer par la personne).
-      Gestes personne : **M-S1** (declencher StopFailure sur la VM ; lire le motif de la
-      ligne ecrite, pas seulement les cles) ; deploiement de c2 = passage au journal v3.
+    - **c2 StopFailure** : code **FUSIONNE** (PR #38, merge cb4b8cd), **non deploye** sur la VM
+      (deploiement = journal v3, retour arriere = journal neuf, EXPLOITATION §2.4). Reste : M-S1 a la
+      personne (declencher StopFailure sur la VM, lire le motif de la ligne) ; ecart S4
+      (`entree_invalide` au lieu de `erreur_interne`) a confirmer par la personne ; residu C4
+      documente (EXPLOITATION §2.2) ; claude-security non lance sur c1 ni c2.
     - **c3 fenetre `dir_fd` du lanceur** : a faire (inchange) ; contrat F1 dans le registre.
   - **V0-2c1, gestes et mesures a la personne** (non faits ; c1 fusionne, non deploye) : pose
     du jeton (§3.11 EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le
