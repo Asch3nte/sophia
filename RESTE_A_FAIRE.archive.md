@@ -326,3 +326,7 @@
 ### En cours / V0-3 Memoire par resumes — archive le 2026-11-16
 
 - ~~**V0-3f2** `sophia-oublier` (oubli d'un souvenir par la personne ; `oubli.py`, `tests/test_oubli.py`, `journal.py`, `souvenirs.py`, docs)~~ ✅ **fait** (2026-11-16) — PR #46, merge dfb32a3, commit 8fbe6c4 ; non deploye
+
+### Cadrage : capacite d'agir sur l'infrastructure — archive le 2026-11-16
+
+- ~~**Cadrage : capacite d'agir sur l'infrastructure** — decisions de la personne du 2026-11-16 (Q1..Q8, toutes en option recommandee) ; revision de `docs/cadrage.md` (§2, §4 et nouveau §4.1, §6, §7, §9). Aucun code. Registre : `/home/aschnt/projets/registres/sophia-capacite-infra.md`.~~ ✅ **fait** (2026-11-16) — PR #50 fusionnee, main@6e225ed
