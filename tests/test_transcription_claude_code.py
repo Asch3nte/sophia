@@ -2268,3 +2268,112 @@ def test_aucun_strptime_pendant_la_lecture(tmp_path, monkeypatch):
     ecrire(tmp_path, nominal())
     t = lire(tmp_path)
     assert t.tours[0].horodatage == datetime(2026, 11, 16, 13, 2, 0, 2000, tzinfo=UTC)
+
+
+# ------------------------------------------- profondeur JSON (PROFONDEUR_MAX)
+
+
+def _imbrique(niveaux: int, ouvrant: str = "[") -> bytes:
+    """Valeur imbriquee de `niveaux` niveaux ; `ouvrant` : `[`, `{` ou `mixte`."""
+    ouv, fer = [], []
+    for i in range(niveaux):
+        o = ouvrant if ouvrant != "mixte" else "[{"[i % 2]
+        ouv.append('{"k":' if o == "{" else "[")
+        fer.append("}" if o == "{" else "]")
+    return ("".join(ouv) + "0" + "".join(reversed(fer))).encode()
+
+
+def _ligne_profonde(genre: str, profondeur: int, ouvrant: str = "[") -> bytes:
+    """Une ligne JSON dont la profondeur totale est exactement `profondeur`
+    (l'objet de la ligne compte pour 1)."""
+    valeur = _imbrique(profondeur - 1, ouvrant)
+    if genre == "meta":
+        return b'{"type":"mode","x":' + valeur + b"}"
+    assert genre == "user"
+    d = humain(4, 3, "suite")
+    return json.dumps(d).encode()[:-1] + b',"x":' + valeur + b"}"
+
+
+def _avec(ligne: bytes):
+    lignes = base()
+    lignes.append(ligne)
+    return lignes
+
+
+def test_profondeur_max_publique():
+    assert mod.PROFONDEUR_MAX == 64
+
+
+@pytest.mark.parametrize("genre", ["meta", "user"])
+@pytest.mark.parametrize("ouvrant", ["[", "{", "mixte"])
+def test_profondeur_exactement_max_acceptee(tmp_path, genre, ouvrant):
+    p = mod.PROFONDEUR_MAX
+    ecrire(tmp_path, _avec(_ligne_profonde(genre, p, ouvrant)))
+    lire(tmp_path)
+
+
+@pytest.mark.parametrize("genre", ["meta", "user"])
+@pytest.mark.parametrize("ouvrant", ["[", "{", "mixte"])
+def test_profondeur_max_plus_un_refusee_json(tmp_path, genre, ouvrant):
+    p = mod.PROFONDEUR_MAX + 1
+    assert code(tmp_path, _avec(_ligne_profonde(genre, p, ouvrant))) is C.JSON
+
+
+@pytest.mark.parametrize("car", ["[", "{"])
+def test_crochets_dans_chaine_ne_comptent_pas(tmp_path, car):
+    ligne = b'{"type":"mode","x":"' + car.encode() * 1000 + b'"}'
+    ecrire(tmp_path, _avec(ligne))
+    lire(tmp_path)
+
+
+def test_guillemet_echappe_en_fin_de_chaine_puis_vrais_crochets(tmp_path):
+    # chaine `[[[\"` : le \" ne ferme pas la chaine ; les crochets restent dedans.
+    # Puis exactement PROFONDEUR_MAX-1 vrais niveaux (+1 pour l'objet) : accepte.
+    n = mod.PROFONDEUR_MAX - 1
+    reel = b"[" * n + b"0" + b"]" * n
+    ligne = b'{"type":"mode","a":"[[[\\"[[[","x":' + reel + b"}"
+    ecrire(tmp_path, _avec(ligne))
+    lire(tmp_path)
+    ligne = b'{"type":"mode","a":"[[[\\"[[[","x":[' + reel + b"]}"
+    assert code(tmp_path, _avec(ligne)) is C.JSON
+
+
+def test_antislash_double_en_fin_de_chaine_puis_vrais_crochets(tmp_path):
+    # chaine `[[[\\` : l'antislash est echappe, le " suivant FERME la chaine ;
+    # les crochets qui suivent sont reels et comptent.
+    n = mod.PROFONDEUR_MAX - 1
+    reel = b"[" * n + b"0" + b"]" * n
+    ligne = b'{"type":"mode","a":"[[[\\\\","x":' + reel + b"}"
+    ecrire(tmp_path, _avec(ligne))
+    lire(tmp_path)
+    ligne = b'{"type":"mode","a":"]]]\\\\","x":[' + reel + b"]}"
+    assert code(tmp_path, _avec(ligne)) is C.JSON
+
+
+def test_fermants_en_chaine_ne_decomptent_pas(tmp_path):
+    # des `]` dans une chaine ne doivent pas faire redescendre le compteur
+    n = mod.PROFONDEUR_MAX
+    ligne = b'{"type":"mode","a":"' + b"]}" * 500 + b'","x":' + _imbrique(n) + b"}"
+    assert code(tmp_path, _avec(ligne)) is C.JSON
+
+
+@pytest.mark.parametrize(
+    "motif",
+    [b'"[\\"', b"\\" * 2 + b'"', b'"', b"\\"],
+    ids=["alternance", "antislash-guillemet", "guillemets", "antislash"],
+)
+def test_ligne_pathologique_proche_de_ligne_max_borne_en_temps(tmp_path, motif):
+    import time
+
+    corps = (motif * (mod.LIGNE_MAX // len(motif)))[: mod.LIGNE_MAX - 100]
+    ligne = b'{"type":"mode","x":"' + corps
+    donnees = octets(base()) + ligne + b"\n"
+    ecrire(tmp_path, donnees)
+    t0 = time.monotonic()
+    try:
+        lire(tmp_path)
+    except TranscriptionIllisible:
+        pass
+    duree = time.monotonic() - t0
+    print(f"DUREE {motif!r}: {duree:.2f}s")
+    assert duree < 5
