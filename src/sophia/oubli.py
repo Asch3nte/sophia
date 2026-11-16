@@ -1,0 +1,218 @@
+"""Oubli d'un souvenir, par la personne : `sophia-oublier`, hors du modele.
+
+`sophia-oublier`, lance sous le compte de Sophia, avec `--memoire` (le repertoire des
+souvenirs) et `--journal` (le repertoire du journal), toutes deux requises, une
+fois, absolues et non vides, puis `--` et l'identifiant de la session dont le
+souvenir est a oublier, dans la grammaire `journal.SESSION`. Ni aide, ni
+abreviation, ni option repetee (`depot._Analyseur`). Aucun outil rendu au moteur ne
+la lance : le modele n'a pas `Bash` (`rendu_claude_code._REFUS_EXPLICITES`) et
+`rendu_claude_code.outils_de` ne rend que `Read`, `Agent(...)` et
+`StructuredOutput`. La lancer est la validation humaine de la suppression
+(registre `sophia-v0-3`, V0-3f2) : aucune confirmation n'est demandee (decision O2).
+
+Sequence, une fois, sans verrou ni relance (`souvenirs.oublier_souvenir`) : les
+copies de la session sont listees ; aucune, rien n'est journalise (code 3,
+decision O3) ; sinon une seule ligne `oubli` au journal pour toutes (decision O4),
+puis chaque copie est retiree. Si une copie a un autre lien dur, stderr le dit
+AVANT la ligne (`_prevenir`) : une interruption apres elle (SIGTERM, SIGHUP) ne le
+perd pas. Journal indisponible : rien n'est retire, mais la
+ligne peut etre ecrite (ecriture entiere, `fsync` en echec : `journal.ecrire`). Ce qui est
+promis : le souvenir n'est plus relu ni rendu depuis la memoire ; rien n'est efface
+(decision O6, `docs/EXPLOITATION.md` §3.13).
+
+Codes de sortie (`Sortie`) : 0, oublie : chaque copie retiree sur stdout,
+`oublie <date>_<session>.json` ; 1, refus ou panne, ou oubli fait avec une copie qui
+avait un autre lien dur (decision O5) : stdout porte ce qui a ete retire, peut-etre
+rien, et stderr dit ce qui est sur (ligne ecrite, ou "peut etre ecrite") ; 2, arguments invalides, rien
+touche ; 3, aucun souvenir de cette session, rien touche ni journalise. stderr : un
+message fixe `sophia-oublier : ...`, un code ferme et le nom d'un errno au plus ;
+jamais un chemin, ni l'identifiant recu, ni le texte d'une exception.
+"""
+
+import enum
+import errno
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NoReturn
+
+from sophia.depot import (
+    _Analyseur,
+    _annoncer,
+    _ArgumentsInvalides,
+    _sortir,
+    _terminer,
+    _UneFois,
+)
+from sophia.journal import (
+    ABSENT,
+    SESSION,
+    Constat,
+    Entree,
+    Evenement,
+    JournalIndisponible,
+    SansObjet,
+    ecrire,
+)
+from sophia.souvenirs import CodeOubli, Oubli, OubliRefuse, oublier_souvenir
+
+_PROG = "sophia-oublier"
+_OPTIONS = ("--memoire", "--journal")
+
+
+class Sortie(enum.IntEnum):
+    """Codes de sortie ; 1 et 2 ont le sens de ceux de `sophia-reprendre`."""
+
+    OUBLIE = 0
+    REFUS = 1
+    ARGUMENTS = 2
+    ABSENT = 3
+
+
+def _entree(session: str) -> Entree:
+    """La ligne d'oubli de `session` : la session seule, tout le reste `ABSENT`."""
+    return Entree(
+        evenement=Evenement.OUBLI,
+        session=session,
+        principal=ABSENT,
+        appelant=ABSENT,
+        outil=ABSENT,
+        classe=SansObjet.SANS_OBJET,
+        verdict=Constat.CONSTATE,
+        motif=None,
+        mode=ABSENT,
+        empreinte_entree=ABSENT,
+        tool_use_id=ABSENT,
+    )
+
+
+def _cause(code: CodeOubli, cause: int | None) -> str:
+    """Le code ferme, suivi du nom de l'errno s'il y en a un."""
+    if cause is None:
+        return code.value
+    return f"{code.value} {errno.errorcode.get(cause, '?')}"
+
+
+def _prevenir(noms: tuple[str, ...]) -> None:
+    """Avant la ligne : le contenu de `len(noms)` fichiers survivra sous un autre lien
+    dur. Au mieux (`_sortir`) : jamais une exception, jamais un nom ni un chemin."""
+    _sortir(
+        f"{_PROG} : attention, {len(noms)} fichier(s) ont un autre lien dur : "
+        "si l'oubli se poursuit, le contenu survit sous un autre nom",
+        Sortie.REFUS,
+    )
+
+
+def _annoncer_retires(oubli: Oubli) -> str | None:
+    """Ecrit `oublie <nom>` par nom retire sur le descripteur 1 ; `None` si fait,
+    sinon la cause : `indisponible` (ecriture refusee) ou `interrompue` (signal,
+    `KeyboardInterrupt`). Les noms sont ceux de `NOM_SOUVENIR` : ASCII, sans blanc."""
+    if not oubli.retires:
+        return None
+    try:
+        _annoncer("\n".join(f"oublie {nom}" for nom in oubli.retires))
+    except Exception:  # noqa: BLE001 - noms non rendus : le code 1 le dit.
+        return "indisponible"
+    except BaseException:  # noqa: BLE001 - interruption : meme issue, cause dite.
+        return "interrompue"
+    return None
+
+
+def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
+    """stdout puis stderr d'un oubli journalise, et son code.
+
+    Les trois alertes se cumulent : refus (`relancer`), noms non listes sur stdout,
+    contenu survivant sous un autre lien dur. Un refus ne masque pas les deux autres :
+    la relance ne retrouve plus les copies deja retirees (code 3)."""
+    echec = _annoncer_retires(oubli)
+    if refus is None and echec is None and not oubli.autres_liens:
+        return Sortie.OUBLIE
+    message = f"{_PROG} : "
+    if refus is not None:
+        message += f"{_cause(refus, cause)}, "
+    message += f"oubli journalise, {len(oubli.retires)} copie(s) retiree(s)"
+    if echec == "indisponible":
+        message += ", noms non listes : sortie standard indisponible"
+    elif echec == "interrompue":
+        message += ", noms non listes : sortie standard interrompue"
+    if oubli.autres_liens:
+        message += (
+            f", mais {len(oubli.autres_liens)} avai(en)t un autre lien dur : "
+            "le contenu survit sous un autre nom"
+        )
+    if refus is not None:
+        message += ", relancer"
+    return _sortir(message, Sortie.REFUS)
+
+
+def _executer(arguments: Sequence[str] | None) -> int:
+    analyseur = _Analyseur(prog=_PROG, description="Oublie le souvenir d'une session.")
+    for option in _OPTIONS:
+        analyseur.add_argument(option, required=True, action=_UneFois)
+    analyseur.add_argument("session")
+    options = analyseur.parse_args(arguments)
+    # `Path('')` vaut `Path('.')` : une valeur vide designerait le repertoire courant.
+    if not all(
+        valeur and os.path.isabs(valeur)
+        for valeur in (options.memoire, options.journal)
+    ):
+        analyseur.error("chemin vide ou relatif")
+    session = options.session
+    if SESSION.fullmatch(session) is None:
+        analyseur.error("session hors grammaire")
+    journal = Path(options.journal)
+    try:
+        oubli = oublier_souvenir(
+            Path(options.memoire),
+            session,
+            journaliser=lambda: ecrire(journal, _entree(session)),
+            prevenir=_prevenir,
+        )
+    except JournalIndisponible:
+        return _sortir(
+            f"{_PROG} : journal indisponible, rien n'est retire, "
+            "la ligne d'oubli peut etre ecrite",
+            Sortie.REFUS,
+        )
+    except OubliRefuse as refus:
+        if refus.oubli is not None:
+            return _rendre(refus.oubli, refus.code, refus.errno)
+        if refus.code is CodeOubli.ABSENT:
+            return _sortir(
+                f"{_PROG} : aucun souvenir de cette session, rien n'est journalise",
+                Sortie.ABSENT,
+            )
+        return _sortir(
+            f"{_PROG} : {_cause(refus.code, refus.errno)}, "
+            "rien n'est journalise ni retire",
+            Sortie.REFUS,
+        )
+    return _rendre(oubli, None, None)
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    """Oublie une fois le souvenir d'une session ; rend un code de `Sortie`.
+
+    Un seul cadre : toute exception, `KeyboardInterrupt` et `SystemExit` compris, sort
+    par `_sortir`. Ne touche ni aux descripteurs ni aux signaux : un banc l'appelle en
+    processus sans perdre ses flux. La sortie du processus est `point_d_entree`.
+    """
+    try:
+        return _executer(arguments)
+    except _ArgumentsInvalides:
+        return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
+    except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.
+        return _sortir(
+            f"{_PROG} : interrompu, des copies ont pu etre retirees, relancer",
+            Sortie.REFUS,
+        )
+
+
+def point_d_entree() -> NoReturn:
+    """Script `sophia-oublier` : `main`, puis sortie par le code qu'il rend
+    (`depot._terminer` : 1 si une exception lui echappe, jamais 120 sur flux rompu)."""
+    _terminer(main)
+
+
+if __name__ == "__main__":
+    point_d_entree()

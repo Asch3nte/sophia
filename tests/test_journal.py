@@ -710,6 +710,18 @@ ECARTS_ARRET = (None, "outil", "tool_use_id")
 # Un type d'erreur de la liste du cadrage : la grammaire du journal l'admet.
 TYPE_ERREUR = "rate_limit"
 ERREURS_POSEES = (ABSENT, TYPE_ERREUR)
+# V0-3f2 : la ligne `oubli` porte la session seule ; tout le reste a « - ». La grille
+# pose ces bornes sur `oubli` pour juger classe, verdict, motif et erreur sous la
+# forme qui serait conforme (sans elles, toute combinaison serait refusee et la
+# grille ne dirait rien de sa regle).
+BORNES_OUBLI = {
+    "principal": ABSENT,
+    "appelant": ABSENT,
+    "outil": ABSENT,
+    "mode": ABSENT,
+    "empreinte_entree": ABSENT,
+    "tool_use_id": ABSENT,
+}
 
 
 def _attendue(
@@ -723,6 +735,14 @@ def _attendue(
 ):
     # `erreur_interne` pose tous les champs bornes a « - », l'empreinte comprise.
     presente = empreinte_presente and motif is not MotifInterne.ERREUR_INTERNE
+    if evenement is Evenement.OUBLI:
+        # Contrat V0-3f2 : constat sans objet, sans motif, sans type d'erreur.
+        return (
+            verdict is Constat.CONSTATE
+            and classe is SansObjet.SANS_OBJET
+            and motif is None
+            and erreur == ABSENT
+        )
     if evenement is Evenement.ARRET_EN_ERREUR:
         if ecart in ("outil", "tool_use_id"):
             return False
@@ -813,6 +833,8 @@ def _champs(
         # identifiant d'appel.
         champs["outil"] = ABSENT
         champs["tool_use_id"] = ABSENT
+    if evenement is Evenement.OUBLI:
+        champs.update(BORNES_OUBLI)
     if ecart is not None:
         champs[ecart] = ECART_POSE[ecart]
     if not empreinte_presente:
@@ -878,6 +900,8 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
         if evenement in _A_ECARTS:
             champs["outil"] = ABSENT
             champs["tool_use_id"] = ABSENT
+        if evenement is Evenement.OUBLI:
+            champs.update(BORNES_OUBLI)
         if ecart is not None:
             champs[ecart] = ECART_POSE[ecart]
         if not presente:
@@ -1943,6 +1967,11 @@ def test_c2_un_type_d_erreur_hors_arret_en_erreur_est_refuse(rep, evenement):
             "outil": ABSENT,
             "tool_use_id": ABSENT,
         },
+        Evenement.OUBLI: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUBLI,
+        },
     }
     champs = {"evenement": evenement, **formes[evenement]}
     ecrire(rep, _entree(**champs))  # temoin : coherente a « - »
@@ -1976,3 +2005,200 @@ def test_c2_une_ligne_d_arret_coherente_de_chaque_forme_se_chaine(rep):
         ecrire(rep, entree)
     ecrire(rep, _entree())
     assert verifier_chaine(rep / FICHIER) == len(formes) + 1
+
+
+# --- V0-3f2 : la ligne `oubli` (registre sophia-v0-3, « Implementation V0-3f2 »,
+# CONTRAT OBSERVABLE, point « Journal ») -------------------------------------------
+
+SESSION_OUBLIEE = "5e55a0-1c"
+
+
+def _oubli(**champs):
+    """La ligne d'oubli telle que le contrat la decrit : la session seule."""
+    base = {
+        "evenement": Evenement.OUBLI,
+        "session": SESSION_OUBLIEE,
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Constat.CONSTATE,
+        "motif": None,
+        **BORNES_OUBLI,
+    }
+    base.update(champs)
+    return _entree(**base)
+
+
+def test_f2_une_ligne_oubli_conforme_s_ecrit_dans_la_forme_du_contrat(rep):
+    ecrire(rep, _oubli())
+    assert verifier_chaine(rep / FICHIER) == 1
+    (ligne,) = _lignes(rep)
+    donnees = json.loads(ligne)
+    assert list(donnees) == [
+        "v",
+        "t",
+        "evenement",
+        "session",
+        "principal",
+        "appelant",
+        "outil",
+        "classe",
+        "verdict",
+        "motif",
+        "erreur",
+        "mode",
+        "empreinte_entree",
+        "tool_use_id",
+        "prec",
+    ]
+    assert {k: v for k, v in donnees.items() if k not in ("t", "prec")} == {
+        "v": 3,
+        "evenement": "oubli",
+        "session": SESSION_OUBLIEE,
+        "principal": "-",
+        "appelant": "-",
+        "outil": "-",
+        "classe": "sans_objet",
+        "verdict": "constate",
+        "motif": "-",
+        "erreur": "-",
+        "mode": "-",
+        "empreinte_entree": "-",
+        "tool_use_id": "-",
+    }
+
+
+def test_f2_une_session_de_64_caracteres_est_admise_sur_oubli(rep):
+    ecrire(rep, _oubli(session="f" * 64))
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+ECARTS_OUBLI = [
+    {"principal": "sophia"},
+    {"principal": "lecteur"},
+    {"principal": None},
+    {"appelant": APPELANT_PRINCIPAL},
+    {"appelant": "redacteur"},
+    {"outil": "Read"},
+    {"mode": "dontAsk"},
+    {"empreinte_entree": empreinte("contenu")},
+    {"tool_use_id": "toolu_01"},
+    {"session": ABSENT},
+    {"session": "h:" + "1" * 64},
+    {"erreur": None},
+    {"erreur": TYPE_ERREUR},
+    *({"motif": m} for m in (*Motif, *MotifInterne)),
+    *({"verdict": v} for v in Verdict),
+    *({"classe": c} for c in ClasseAction),
+]
+
+
+def _id_ecart(champs):
+    ((cle, valeur),) = champs.items()
+    return f"{cle}={getattr(valeur, 'value', valeur)}"[:40]
+
+
+@pytest.mark.parametrize("champs", ECARTS_OUBLI, ids=_id_ecart)
+def test_f2_tout_champ_de_l_oubli_hors_de_son_contrat_est_refuse(rep, champs):
+    _oubli()  # temoin : la forme du contrat se construit
+    with pytest.raises(ValueError):
+        _oubli(**champs)
+
+
+@pytest.mark.parametrize(
+    "champs", [c for c in ECARTS_OUBLI if None not in c.values()], ids=_id_ecart
+)
+def test_f2_tout_champ_de_l_oubli_hors_contrat_pose_a_la_main_est_altere(rep, champs):
+    ecrire(rep, _oubli())
+    (ligne,) = _lignes(rep)
+    ((cle, valeur),) = champs.items()
+    posee = getattr(valeur, "value", valeur)
+    assert _altere(rep, _modifier(ligne, **{cle: posee})) == 1
+
+
+def test_f2_un_principal_absent_reste_refuse_hors_oubli_et_erreur_interne(rep):
+    formes = {
+        Evenement.AVANT_OUTIL: {},
+        Evenement.DEMANDE_PERMISSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.CHANGEMENT_CONFIG: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.APRES_OUTIL: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+        },
+        Evenement.ECHEC_OUTIL: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+        },
+        Evenement.DEBUT_SESSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+        },
+        Evenement.ARRET_EN_ERREUR: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+            "empreinte_entree": ABSENT,
+            "erreur": TYPE_ERREUR,
+        },
+    }
+    assert set(formes) == set(Evenement) - {Evenement.OUBLI}
+    for evenement, forme in formes.items():
+        ecrire(rep, _entree(evenement=evenement, **forme))  # temoin
+        # Meme avec l'appelant a « - » comme sur une ligne d'oubli.
+        for appelant in (APPELANT_PRINCIPAL, ABSENT):
+            with pytest.raises(ValueError):
+                _entree(
+                    evenement=evenement, principal=ABSENT, appelant=appelant, **forme
+                )
+    for ligne in _lignes(rep):
+        donnees = json.loads(ligne)
+        posee = _rechainer([_modifier(ligne, principal=ABSENT)])[0]
+        assert _altere(rep, posee) == 1, donnees["evenement"]
+
+
+def _vers_v2(ligne):
+    """La meme ligne dans la grammaire v2 : sans la cle `erreur`, `v` a 2, en tete."""
+    (v2,) = _rechainer([_sans_cle(_modifier(ligne, v=2), "erreur")])
+    return v2
+
+
+def _vers_v1(ligne):
+    """La meme ligne dans la grammaire v1 : ni `principal` ni `erreur`, `v` a 1."""
+    sans = _sans_cle(_sans_cle(_modifier(ligne, v=1), "erreur"), "principal")
+    (v1,) = _rechainer([sans])
+    return v1
+
+
+def test_f2_une_ligne_oubli_v1_ou_v2_est_une_alteration(rep):
+    ecrire(rep, _entree(principal="sophia"))
+    ecrire(rep, _oubli())
+    temoin, oubli = _lignes(rep)
+    # Temoin : la meme conversion rend une ligne relisible pour un evenement d'alors.
+    assert verifier_chaine(_poser(rep, _vers_v2(temoin))) == 1
+    assert verifier_chaine(_poser(rep, _vers_v1(temoin))) == 1
+    assert _altere(rep, _vers_v2(oubli)) == 1
+    assert _altere(rep, _vers_v1(oubli)) == 1
+    # Un principal d'alors ne fait pas passer la ligne v2 non plus.
+    for principal in ("sophia", "lecteur"):
+        (forgee,) = _rechainer([_modifier(_vers_v2(oubli), principal=principal)])
+        assert _altere(rep, forgee) == 1
+
+
+def test_f2_une_ligne_oubli_se_relit_dans_une_fenetre_de_relire_depuis(rep):
+    ecrire(rep, _entree())
+    repere = reperer(rep, lire_attributs=avec_append)
+    lignes = [_entree(session=SESSION_OUBLIEE), _oubli(), _entree()]
+    for entree in lignes:
+        ecrire(rep, entree)
+    relues = relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append)
+    assert relues == tuple(lignes)
+    assert verifier_chaine(rep / FICHIER) == 4

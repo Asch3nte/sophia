@@ -372,6 +372,20 @@ def _hors_avant_outil(evenement, **champs):
             empreinte_entree=ABSENT,
             **champs,
         )
+    if evenement is Evenement.OUBLI:
+        # V0-3f2 : la ligne de `sophia-oublier`, de la session meme de la preuve :
+        # constat sans objet, la session seule, tout le reste « - » (principal et
+        # appelant compris : la personne n'est ni un agent ni un fil).
+        champs["tool_use_id"] = ABSENT
+        champs.setdefault("principal", ABSENT)
+        champs.setdefault("appelant", ABSENT)
+        return apres(
+            evenement=evenement,
+            outil=ABSENT,
+            mode=ABSENT,
+            empreinte_entree=ABSENT,
+            **champs,
+        )
     return ligne(
         evenement=evenement,
         classe=SansObjet.SANS_OBJET,
@@ -413,6 +427,15 @@ def test_preuve_une_ligne_hors_avant_outil_au_principal_faux_est_ignoree(
     if evenement is Evenement.ARRET_EN_ERREUR and champs.get("principal", "") is None:
         # V0-2c2 : une ligne v1 (sans principal) ne porte pas de type d'erreur, donc
         # pas d'arret en erreur : refus a la construction, pas une ligne ignoree.
+        with pytest.raises(ValueError):
+            _hors_avant_outil(evenement, **champs)
+        return
+    if evenement is Evenement.OUBLI and (
+        champs.get("principal", ABSENT) != ABSENT
+        or champs.get("appelant", ABSENT) != ABSENT
+    ):
+        # V0-3f2 : une ligne `oubli` n'a ni principal ni appelant ; toute autre
+        # valeur est un refus a la construction, pas une ligne ignoree.
         with pytest.raises(ValueError):
             _hors_avant_outil(evenement, **champs)
         return
@@ -959,3 +982,39 @@ def test_sl4b2b_k1_un_autre_outil_que_read_sur_l_entree_identique_n_est_pas_croc
 
 def test_sl4b2b_k1_un_refus_hors_boite_d_un_autre_outil_est_accepte():
     exiger([lecture(), sortie(), refus(outil="Glob", tool_use_id="toolu_g")])
+
+
+# --- V0-3f2 : une ligne `oubli` relue dans la fenetre ne casse pas la preuve --------
+
+
+def _relues(tmp_path, journal_prive, entrees):
+    """Ecrit `entrees` au vrai journal (append-only injecte), puis les relit par la
+    fenetre de `relire_depuis`, comme le Lecteur."""
+    from sophia.journal import FS_APPEND_FL, ecrire, relire_depuis, reperer
+
+    rep = tmp_path / "journal"
+    rep.mkdir(mode=0o700)
+    journal_prive(rep)
+
+    def attributs(descripteur):
+        return FS_APPEND_FL
+
+    repere = reperer(rep, lire_attributs=attributs)
+    for entree in entrees:
+        ecrire(rep, entree, lire_attributs=attributs)
+    return relire_depuis(rep, repere, maximum=2**20, lire_attributs=attributs)
+
+
+def test_f2_une_ligne_oubli_de_la_session_relue_n_affecte_pas_la_preuve(
+    tmp_path, journal_prive
+):
+    oubli = _hors_avant_outil(Evenement.OUBLI)
+    entrees = [oubli, lecture(), oubli, sortie(), oubli]
+    relues = _relues(tmp_path, journal_prive, entrees)
+    assert tuple(relues) == tuple(entrees)
+    assert exiger(relues) is None
+
+
+def test_f2_des_lignes_oubli_seules_ne_valent_jamais_preuve(tmp_path, journal_prive):
+    relues = _relues(tmp_path, journal_prive, [_hors_avant_outil(Evenement.OUBLI)] * 3)
+    refuse(relues, Code.PREUVE_ABSENTE)
