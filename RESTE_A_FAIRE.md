@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@4145bf0, merge de la PR #47 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@f04e6e9, merge de la PR #48 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -775,6 +775,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
+- [ ] Inodes de /tmp epuises par la suite complete — a faire. Constat 2026-11-16 : chaque
+  passage complet laisse ~220k a 440k inodes dans /tmp/pytest-of-aschnt (pytest garde les 3
+  derniers passages ; bancs a 10 000+ entrees, TROP_ENTREES de souvenirs.py) ; /tmp tmpfs a
+  1 048 576 inodes : au 3e passage ENOSPC, porte rouge massive et harnais bloque. Remede
+  durable : `tmp_path_retention_policy = "failed"` dans la config pytest (pyproject.toml,
+  [tool.pytest.ini_options]) ; a faire par implementeur, porte complete ensuite. En
+  attendant : `rm -rf /tmp/pytest-of-aschnt` avant un push si `df -i /tmp` depasse ~50 %.
 - **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
   lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
   document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
