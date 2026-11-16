@@ -318,3 +318,7 @@
 ### En cours / V0-3 — archive le 2026-11-15
 
 - ~~V0-3b souvenirs (PR #42, e984777) : `src/sophia/souvenirs.py`, format et relecture validee des resumes ; passes hostiles 1 et 2 closes ; porte pre-commit finale : test:delta 8390 reussis, 0 echec~~ ✅ **fait** (2026-11-15) — PR #42 fusionnee, merge e984777
+
+### En cours / V0-3 Memoire par resumes — archive le 2026-11-16
+
+- ~~**V0-3f1 valeurs/style hors paquet** (branche `v0-3f1-valeurs-hors-paquet`). Code et tests faits ; relecture normale faite et corrigee ; passe hostile 1/3 sans constat ; claude-security non lance (fichier local ecrit par la personne, ni reseau ni secret). Decisions de la personne : absent/refuse = refus du lancement ; controles C0 hors `\n\t` et invisibles D10 refuses ; 16 Kio ; gabarit `docs/valeurs_et_style.exemple.md` ; fichier VM `aschnt:sophia` 0640.~~ ✅ **fait** (2026-11-16) — code fusionne, PR #44, bdda8d0 (commit du lot 7665b51) ; non deploye sur la VM ; restes ouverts conserves dans le fichier actif.
