@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@496c01c ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), non deploye ; V0-3f2 `sophia-oublier` : code TERMINE et valide, PR a ouvrir, NON FUSIONNE, non deploye ; prochain lot parmi V0-3c/d/e selon dependances ecrites ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@dfb32a3 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c attend l'echantillon de V0-3a, V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -8,8 +8,8 @@
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42) et V0-3f1 (PR #44, non deploye)
-> fusionnes ; V0-3f2 code termine (portes vertes, relectures closes), PR a ouvrir, non fusionne ;
-> V0-3c, d, e a faire (choix selon les dependances inscrites ci-dessous).
+> fusionnes ; V0-3f2 (PR #46, dfb32a3) fusionne, non deploye ;
+> V0-3c, d, e a faire (V0-3c attend l'echantillon de V0-3a ; V0-3d apres c).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -45,10 +45,8 @@
   - **V0-3c** `transcription_claude_code.py` : a faire, apres V0-3a complet (echantillon).
     **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
-    **V0-3f** decoupe en f1 (valeurs/style hors paquet, fusionne) et f2 (`sophia-oublier` :
-    **termine, valide, NON FUSIONNE, non deploye** ; code dans l'arbre `oubli.py`, `tests/test_oubli.py`,
-    `journal.py`, `souvenirs.py`, docs ; PR a ouvrir).
-  - **Restes de V0-3f2** (termine, NON FUSIONNE : ces restes valent des l'ouverture de la PR) :
+    **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`) fusionnes.
+  - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
     - **O1** : la liste d'oubli est a fixer et a consulter en V0-3d (residu de resurrection :
       un souvenir oublie pourrait etre recree par le resumeur).
     - **(personne, geste)** effacement reel : snapshots du NAS a purger (`docs/EXPLOITATION.md`
