@@ -1,15 +1,15 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@4408abe, merge de la PR #49 ; cadrage infra decide, revision de `docs/cadrage.md` sur la branche `cadrage-capacite-infra`, non fusionnee ; I-1 vient juste apres V0-3 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@6e225ed, merge de la PR #50 : cadrage capacite d'agir sur l'infrastructure FUSIONNE ; I-1 vient juste apres V0-3 ; V0-3 EN COURS : V0-3b (PR #42), V0-3f1 (PR #44), V0-3f2 (PR #46) fusionnes, non deployes ; V0-3c ECRIT sur la branche `v0-3c-transcription`, NON fusionne, PR a ouvrir ; V0-3d est le suivant, puis V0-3e ; V0-2c c1..c3 FUSIONNES, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
-> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42) et V0-3f1 (PR #44, non deploye)
-> fusionnes ; V0-3f2 (PR #46, dfb32a3) fusionne, non deploye ;
-> V0-3c, d, e a faire (V0-3c peut demarrer, echantillon obtenu et releve de structure fait le 2026-11-16, a confirmer sur d'autres echantillons ; V0-3a ouvert : releve J+1 du 2026-11-17 ; V0-3d apres c).
+> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44) et V0-3f2
+> (PR #46) fusionnes, non deployes ; V0-3c ecrit sur branche, non fusionne ; V0-3d, e a faire
+> (V0-3d suivant ; V0-3a ouvert : releve J+1 du 2026-11-17).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -44,12 +44,35 @@
     (registre sophia-v0-3, section « Releve V0-3a sur echantillon (VM, 2026-11-16) »). Ne pas
     lancer `mesure-sl5b fin` avant le releve J+1 (il supprime les transcriptions).
     `/srv/sophia/memoire` n'existe pas (constat du 2026-11-15).
-  - **V0-3c** `transcription_claude_code.py` : peut demarrer (echantillon de V0-3a
-    obtenu, structure relevee le 2026-11-16) ; reste a confirmer sur d'autres echantillons non
-    vus : sous-agents, compaction auto, images, autres versions du moteur.
-    **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
+  - **V0-3c** `transcription_claude_code.py` : FAIT SUR BRANCHE `v0-3c-transcription`
+    (code + `tests/test_transcription_claude_code.py`, non commites a ce jour), **NON FUSIONNE,
+    PR a ouvrir**. Detail au registre sophia-v0-3, section V0-3c. Restes ouverts : voir
+    « Restes de V0-3c » ci-dessous.
+    **V0-3d** resumeur + `sophia-resumer` : a faire, SUIVANT (apres b ; c a fusionner). **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
     **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`) fusionnes.
+  - **Restes de V0-3c** (code sur branche, non fusionne) :
+    - **(personne + agent de releve)** echantillon complementaire sur la VM : Remote Control
+      (entrypoint, turnOrigin/promptSource/origin.kind), rewind, image collee, sous-agents,
+      compaction auto et multiple, reponse AskUserQuestion, taille max ligne/fichier. Les
+      plafonds (TAILLE 64 Mio, LIGNE 8 Mio, LIGNES 250 000, TOURS 2000, TOUR 100 000 car.,
+      TOTAL 400 000 car., 64 types/versions) sont SUPPOSES, a recaler.
+    - **Refus fermes** (decision personne 2026-11-16), a lever par lots ulterieurs une fois la
+      forme mesuree : ramification/rewind (branche active seule), image collee, reponse
+      AskUserQuestion (entree propre), depassement des bornes de texte (fenetre explicite en V0-3d).
+    - **Mesure corpus local** (moteur 2.1.325, comptes seuls) : ~45 % des transcriptions
+      refusees (FORME_INCONNUE surtout) ; sessions avec commande `!`, suggestion acceptee ou
+      message tape pendant le travail (queued_command) refusees entieres -> V0-3d doit
+      journaliser les refus (sans contenu) pour qu'ils se voient.
+    - **Pour V0-3d** : `sophia-resumer` doit tourner sous le compte sophia (ouverture :
+      proprietaire == euid, mode 0600) ; conversion de l'horodatage UTC en date locale
+      (Bruxelles) ; un tour de Sophia peut paraphraser un tool_result (residu accepte, couvert
+      par l'isolement du resumeur + revalidation `souvenirs.py`).
+    - **Residus declares** : vidage des cadres de traceback au mieux (signal/MemoryError pendant
+      le vidage) ; tool_result AskUserQuestion sans son tool_use non detecte ; queue-operation
+      enqueue non traite ; ligne `<synthetic>` controlee sur message/content seulement ; aucune
+      passe de mutation ; claude-security non lance sur V0-3c (choix de l'orchestrateur, deux
+      passes adverses faites).
   - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
     - **O1** : la liste d'oubli est a fixer et a consulter en V0-3d (residu de resurrection :
       un souvenir oublie pourrait etre recree par le resumeur).
@@ -761,15 +784,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **Cadrage : capacite d'agir sur l'infrastructure** — CADRE, decisions de la personne
-  prises le 2026-11-16 (Q1..Q8, toutes en option recommandee) ; revision de
-  `docs/cadrage.md` (§2, §4 et nouveau §4.1, §6, §7, §9) ecrite sur la branche
-  `cadrage-capacite-infra`, **non commitee, non fusionnee**. Aucun code. Registre :
-  `/home/aschnt/projets/registres/sophia-capacite-infra.md` (rapport expert-domaine et
-  decisions).
-  - Origine : session d'echantillon du 2026-11-16 (outil Read seul, impossible de lister
-    un dossier) ; Sophia doit pouvoir agir sur toute l'infrastructure et grandir.
-  - Reste pour clore : relecture par la personne, commit, PR, fusion.
 - [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — a faire, **juste apres V0-3**
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
