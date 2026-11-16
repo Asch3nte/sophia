@@ -67,6 +67,9 @@ TOTAL_MAX = 400_000
 # versions du moteur distincts, rendus a l'appelant. Au-dela, refus entier.
 LIGNES_MAX = 250_000
 INCONNUES_MAX = 64
+# Imbrication JSON maximale d'une ligne. Mesure du 2026-11-16 sur 3802 transcriptions
+# locales : 9 au plus ; 64 laisse plus de sept fois la marge.
+PROFONDEUR_MAX = 64
 VERSIONS_MAX = 64
 
 # Mode et proprietaire releves sur l'echantillon : `sophia:sophia` 0600.
@@ -425,19 +428,42 @@ def _constante_interdite(_: str) -> NoReturn:
     raise _JsonRefuse
 
 
+# Une chaine JSON entiere (avec ses echappements) ou un crochet / une accolade :
+# les delimiteurs dans une chaine ne comptent pas.
+_JETON_IMBRICATION = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
+
+
+def _trop_profonde(ligne: bytes) -> bool:
+    """Vrai si l'imbrication de la ligne depasse `PROFONDEUR_MAX`. Balayage des
+    octets, avant tout decodage : la borne ne depend pas de la pile de la machine."""
+    profondeur = 0
+    for jeton in _JETON_IMBRICATION.finditer(ligne):
+        octet = jeton.group()
+        if octet in (b"[", b"{"):
+            profondeur += 1
+            if profondeur > PROFONDEUR_MAX:
+                return True
+        elif octet in (b"]", b"}"):
+            profondeur -= 1
+    return False
+
+
 def _decoder(ligne: bytes) -> object:
     """Le JSON d'une ligne : UTF-8 strict, cle dupliquee, NaN et Infinity refuses
     (`JSON`). Pas `sortie_lecteur.decoder_strict` : les flottants sont admis, rendus
-    en texte (`parse_float=str`), et l'imbrication n'est bornee que par la pile
-    (`RecursionError`) ; les metadonnees du moteur en portent (`cost-state`, S).
+    en texte (`parse_float=str`), et l'imbrication est bornee par `PROFONDEUR_MAX`
+    (`_trop_profonde`, deterministe), `RecursionError` restant rattrape en ceinture ;
+    les metadonnees du moteur portent des flottants (`cost-state`, S).
 
     Le refus est leve hors de l'`except` : leve dedans, il garderait en
     `__context__` l'exception qui porte la ligne (`decoder_strict`, mesure du
     2026-11-07).
     """
-    code = None
+    code = CodeTranscription.JSON if _trop_profonde(ligne) else None
     donnees = None
     try:
+        if code is not None:
+            raise _JsonRefuse
         donnees = json.loads(
             ligne.decode("utf-8"),
             object_pairs_hook=_sans_doublon,
