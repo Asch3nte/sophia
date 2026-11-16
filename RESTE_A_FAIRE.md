@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@f04e6e9, merge de la PR #48 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@4408abe, merge de la PR #49 ; cadrage infra decide, revision de `docs/cadrage.md` sur la branche `cadrage-capacite-infra`, non fusionnee ; I-1 vient juste apres V0-3 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -625,14 +625,18 @@
 ### v0 — lots (`docs/cadrage.md` §7)
 
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
-V0-4 apres V0-3 ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
+V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 2026-11-16, voir « Cadrage : capacite d'agir sur l'infrastructure ») ; V0-5 apres V0-4 ; V0-9 une fois V0-1 a V0-8 livres. V0-10,
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b et SL5 restants) et V0-2c restent a faire (voir « En cours »), avec les restes de V0-1.
 
-- **Ecrivain/decideur separe sous un autre compte Unix** (non decide dans sa
-  forme) : prealable a **tout outil qui execute du code** (Bash, scripts). Raison :
-  la frontiere du 2026-11-09 exclut le code arbitraire sous le compte `sophia`
-  (journal substituable, FUSE, ptrace ; `docs/EXPLOITATION.md` §1).
+- **Ecrivain/decideur separe sous un autre compte Unix** — forme DECIDEE le 2026-11-16
+  (Q1 (a), registre `/home/aschnt/projets/registres/sophia-capacite-infra.md`), non
+  construite : executant deterministe (programme, pas un modele) sous le compte Unix
+  `sophia-exec` sur la VM, sudoers etroit, journal ecrit hors du perimetre de rollback
+  (dataset NAS dedie) ; NAS par cle d'API restreinte. Se construit en I-1 (voir « Cadrage :
+  capacite d'agir sur l'infrastructure »). Reste prealable a **tout outil qui execute du
+  code** (Bash, scripts). Raison : la frontiere du 2026-11-09 exclut le code arbitraire
+  sous le compte `sophia` (journal substituable, FUSE, ptrace ; `docs/EXPLOITATION.md` §1).
 - **Gestes root du deploiement** : §3.1 a §3.4 FAITS le 2026-11-09 ; §3.7 `ptrace_scope` = 1 FAIT
   le 2026-11-09 (decision de la personne ; le 2 ecarte) ; restent : retrait de FUSE
   au compte `sophia` (§3.6, a decider, personne) et confiance du dossier (§3.8 :
@@ -755,23 +759,33 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **V0-12 Voix** : dictee et lecture a voix haute dans la PWA, faster-whisper
   sur le PC a GPU et Piper, qualite en francais a mesurer. Depend de V0-11.
 
-### Cadrage : capacite d'agir sur l'infrastructure (a cadrer)
+### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **Cadrage : capacite d'agir sur l'infrastructure (a cadrer)** — statut : a cadrer,
-  rien d'implemente.
-  - Origine : session d'echantillon du 2026-11-16 (agent de test mesure-sl5b, outil Read
-    seul) : impossible de lister un dossier. La personne rappelle que Sophia doit pouvoir
-    agir sur l'administratif ET sur toute l'infrastructure (modifier, installer,
-    transformer), et que ses capacites doivent croitre avec de nouveaux outils.
-  - Constat : `docs/cadrage.md` §4 n'a aucun agent pour parcourir/ranger des fichiers ;
-    l'action sur l'infra n'arrive qu'en v3 (§7), en « outils bornes » ; aucun mecanisme
-    d'extension general n'est decrit hors bibliotheque d'outils (§6).
-  - Tension a trancher : regle de deux (§2.4) et validation des suppressions (§2.5)
-    contre liberte d'agir ; installer un logiciel suppose de lire de la documentation
-    tierce (contenu non fiable) puis d'agir avec des droits eleves.
-  - Prochaine etape : `expert-domaine` cadre (agents et droits, paliers d'autonomie par
-    classe d'action, snapshot/retour arriere, place dans la feuille de route), puis
-    decisions de la personne, puis revision de `docs/cadrage.md`. Session dediee.
+- [ ] **Cadrage : capacite d'agir sur l'infrastructure** — CADRE, decisions de la personne
+  prises le 2026-11-16 (Q1..Q8, toutes en option recommandee) ; revision de
+  `docs/cadrage.md` (§2, §4 et nouveau §4.1, §6, §7, §9) ecrite sur la branche
+  `cadrage-capacite-infra`, **non commitee, non fusionnee**. Aucun code. Registre :
+  `/home/aschnt/projets/registres/sophia-capacite-infra.md` (rapport expert-domaine et
+  decisions).
+  - Origine : session d'echantillon du 2026-11-16 (outil Read seul, impossible de lister
+    un dossier) ; Sophia doit pouvoir agir sur toute l'infrastructure et grandir.
+  - Reste pour clore : relecture par la personne, commit, PR, fusion.
+- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — a faire, **juste apres V0-3**
+  (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
+  stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
+  A trancher dans le lot : noms de fichiers = texte tiers (filtre D10 ou references, R5).
+- [ ] **I-2 Snapshot ZFS + ecriture reversible A1** sur un dataset dedie, en P3 — a faire
+  apres I-1. Prealables : scinder l'acces SSH NAS actuel (`claude_cli`, equivalent root),
+  mesure M-a.
+- [ ] **I-3 Bac a sable et recettes d'installation (A4)** — a faire apres I-2. Prealable :
+  mesure M-b. Puis A2, A5, cibles hors ZFS (v3).
+- [ ] **M-a (personne, geste NAS)** : sur TrueNAS 25.04, une cle d'API a role restreint
+  peut-elle `pool.snapshot.create` sans delete ni rollback ? Si non : SSH dedie + `sudo zfs`
+  limite (Q8 (b)). Avant I-2.
+- [ ] **M-b (personne, geste NAS)** : clone de zvol pour le bac a sable de l'Explorateur —
+  temps et espace mesures. Avant I-3.
+- Non couvert par le cadrage, a reprendre : espace du pool pour la retention >= 30 j,
+  inventaire du parc.
 
 ### Autres
 
