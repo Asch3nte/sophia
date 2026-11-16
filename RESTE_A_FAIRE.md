@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@dfb32a3 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c attend l'echantillon de V0-3a, V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@4145bf0, merge de la PR #47 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c peut demarrer (echantillon de V0-3a obtenu le 2026-11-16, releve de structure fait ; reste le releve J+1 du 2026-11-17), V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -9,7 +9,7 @@
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42) et V0-3f1 (PR #44, non deploye)
 > fusionnes ; V0-3f2 (PR #46, dfb32a3) fusionne, non deploye ;
-> V0-3c, d, e a faire (V0-3c attend l'echantillon de V0-3a ; V0-3d apres c).
+> V0-3c, d, e a faire (V0-3c peut demarrer, echantillon obtenu et releve de structure fait le 2026-11-16, a confirmer sur d'autres echantillons ; V0-3a ouvert : releve J+1 du 2026-11-17 ; V0-3d apres c).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -38,11 +38,15 @@
     (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
-  - **V0-3a releve VM** — fait en partie (2026-11-15) : aucune transcription sur la VM
-    (supprimees par `mesure-sl5b fin`, pas par le moteur) ; **structure des transcriptions
-    NON mesuree faute d'echantillon** (script de releve pret, a rejouer) ; `/srv/sophia/memoire`
-    n'existe pas.
-  - **V0-3c** `transcription_claude_code.py` : a faire, apres V0-3a complet (echantillon).
+  - **V0-3a releve VM** — OUVERT, reste le releve J+1 (2026-11-17 : fichier present et
+    inchange). Echantillon obtenu : VM, `/srv/sophia/config/projects/-tmp-mesure-sl5b-p/975e5469-6d5b-4d2e-af28-ab3b4c824533.jsonl`
+    (session du 2026-11-16). **Releve de structure sur echantillon FAIT le 2026-11-16**
+    (registre sophia-v0-3, section « Releve V0-3a sur echantillon (VM, 2026-11-16) »). Ne pas
+    lancer `mesure-sl5b fin` avant le releve J+1 (il supprime les transcriptions).
+    `/srv/sophia/memoire` n'existe pas (constat du 2026-11-15).
+  - **V0-3c** `transcription_claude_code.py` : peut demarrer (echantillon de V0-3a
+    obtenu, structure relevee le 2026-11-16) ; reste a confirmer sur d'autres echantillons non
+    vus : sous-agents, compaction auto, images, autres versions du moteur.
     **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
     **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`) fusionnes.
@@ -68,9 +72,10 @@
       parent et ACL non examines, copie rendue `run/.claude/agents/sophia.md` modifiable entre
       lancements, autres agents sous sophia peuvent lire le fichier.
   - **Restes ouverts de V0-3** :
-    - **(personne)** lancer une session Sophia banale sous Remote Control et la GARDER
-      (ne pas lancer `mesure-sl5b fin`) : echantillon pour V0-3c ; puis releve de structure
-      (V0-3a, script pret), immediat puis J+1.
+    - **(personne)** releve J+1 de V0-3a le 2026-11-17 (fichier d'echantillon present et
+      inchange) ; ne pas lancer `mesure-sl5b fin` avant. Echantillon obtenu et releve de
+      structure fait le 2026-11-16 ; V0-3c n'attend plus. Echantillons complementaires
+      (sous-agents, compaction auto, images, autres versions du moteur) : non vus.
     - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
       (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant V0-3e.
     - **V0-3d** : la date et la session viennent du code, pas du modele ; aucun appelant
@@ -749,6 +754,24 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   remplacer par une voie interne. Depend de V0-2 et V0-10.
 - **V0-12 Voix** : dictee et lecture a voix haute dans la PWA, faster-whisper
   sur le PC a GPU et Piper, qualite en francais a mesurer. Depend de V0-11.
+
+### Cadrage : capacite d'agir sur l'infrastructure (a cadrer)
+
+- [ ] **Cadrage : capacite d'agir sur l'infrastructure (a cadrer)** — statut : a cadrer,
+  rien d'implemente.
+  - Origine : session d'echantillon du 2026-11-16 (agent de test mesure-sl5b, outil Read
+    seul) : impossible de lister un dossier. La personne rappelle que Sophia doit pouvoir
+    agir sur l'administratif ET sur toute l'infrastructure (modifier, installer,
+    transformer), et que ses capacites doivent croitre avec de nouveaux outils.
+  - Constat : `docs/cadrage.md` §4 n'a aucun agent pour parcourir/ranger des fichiers ;
+    l'action sur l'infra n'arrive qu'en v3 (§7), en « outils bornes » ; aucun mecanisme
+    d'extension general n'est decrit hors bibliotheque d'outils (§6).
+  - Tension a trancher : regle de deux (§2.4) et validation des suppressions (§2.5)
+    contre liberte d'agir ; installer un logiciel suppose de lire de la documentation
+    tierce (contenu non fiable) puis d'agir avec des droits eleves.
+  - Prochaine etape : `expert-domaine` cadre (agents et droits, paliers d'autonomie par
+    classe d'action, snapshot/retour arriere, place dans la feuille de route), puis
+    decisions de la personne, puis revision de `docs/cadrage.md`. Session dediee.
 
 ### Autres
 
