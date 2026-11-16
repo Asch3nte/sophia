@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@6e225ed, merge de la PR #50 : cadrage capacite d'agir sur l'infrastructure FUSIONNE ; I-1 vient juste apres V0-3 ; V0-3 EN COURS : V0-3b (PR #42), V0-3f1 (PR #44), V0-3f2 (PR #46) fusionnes, non deployes ; V0-3c ECRIT sur la branche `v0-3c-transcription`, NON fusionne, PR a ouvrir ; V0-3d est le suivant, puis V0-3e ; V0-2c c1..c3 FUSIONNES, aucun deploye ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@40255f6, PR #51 fusionnee : V0-3c `transcription_claude_code.py` FUSIONNE, non deploye ; V0-3 EN COURS : V0-3b (#42), V0-3c (#51), V0-3f1 (#44), V0-3f2 (#46) fusionnes, non deployes ; V0-3d est le suivant, puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -8,7 +8,7 @@
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44) et V0-3f2
-> (PR #46) fusionnes, non deployes ; V0-3c ecrit sur branche, non fusionne ; V0-3d, e a faire
+> (PR #46) et V0-3c (PR #51) fusionnes, non deployes ; V0-3d, e a faire
 > (V0-3d suivant ; V0-3a ouvert : releve J+1 du 2026-11-17).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -44,14 +44,11 @@
     (registre sophia-v0-3, section « Releve V0-3a sur echantillon (VM, 2026-11-16) »). Ne pas
     lancer `mesure-sl5b fin` avant le releve J+1 (il supprime les transcriptions).
     `/srv/sophia/memoire` n'existe pas (constat du 2026-11-15).
-  - **V0-3c** `transcription_claude_code.py` : FAIT SUR BRANCHE `v0-3c-transcription`
-    (code + `tests/test_transcription_claude_code.py`, non commites a ce jour), **NON FUSIONNE,
-    PR a ouvrir**. Detail au registre sophia-v0-3, section V0-3c. Restes ouverts : voir
-    « Restes de V0-3c » ci-dessous.
-    **V0-3d** resumeur + `sophia-resumer` : a faire, SUIVANT (apres b ; c a fusionner). **V0-3e** reinjection
+  - **V0-3d** resumeur + `sophia-resumer` : a faire, SUIVANT (b et c fusionnes). **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
     **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`) fusionnes.
-  - **Restes de V0-3c** (code sur branche, non fusionne) :
+  - **Restes de V0-3c** (V0-3c fusionne, PR #51, main@40255f6 ; non deploye) :
+    - **Dette d'outillage** : la carte `tests.unites` ne rattache pas les gardes transversales (ex. `tests/test_definitions_neutres.py`, liste des adaptateurs) a un nouveau module : faux negatif du delta vu au pre-push de V0-3c.
     - **(personne + agent de releve)** echantillon complementaire sur la VM : Remote Control
       (entrypoint, turnOrigin/promptSource/origin.kind), rewind, image collee, sous-agents,
       compaction auto et multiple, reponse AskUserQuestion, taille max ligne/fichier. Les

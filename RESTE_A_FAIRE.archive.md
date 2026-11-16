@@ -330,3 +330,7 @@
 ### Cadrage : capacite d'agir sur l'infrastructure — archive le 2026-11-16
 
 - ~~**Cadrage : capacite d'agir sur l'infrastructure** — decisions de la personne du 2026-11-16 (Q1..Q8, toutes en option recommandee) ; revision de `docs/cadrage.md` (§2, §4 et nouveau §4.1, §6, §7, §9). Aucun code. Registre : `/home/aschnt/projets/registres/sophia-capacite-infra.md`.~~ ✅ **fait** (2026-11-16) — PR #50 fusionnee, main@6e225ed
+
+### En cours / V0-3 Memoire par resumes — archive le 2026-11-16
+
+- ~~**V0-3c** `transcription_claude_code.py` : FAIT SUR BRANCHE `v0-3c-transcription` (code + `tests/test_transcription_claude_code.py`), NON FUSIONNE, PR a ouvrir. Detail au registre sophia-v0-3, section V0-3c.~~ ✅ **fait** (2026-11-16) — PR #51, main@40255f6
