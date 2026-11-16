@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@dfb32a3 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c attend l'echantillon de V0-3a, V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-16 (main@4145bf0, merge de la PR #47 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 FUSIONNE (PR #44), V0-3f2 `sophia-oublier` FUSIONNE (PR #46), non deploye ; V0-3c, d, e restent : V0-3c attend l'echantillon de V0-3a, V0-3d vient apres c ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -749,6 +749,24 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   remplacer par une voie interne. Depend de V0-2 et V0-10.
 - **V0-12 Voix** : dictee et lecture a voix haute dans la PWA, faster-whisper
   sur le PC a GPU et Piper, qualite en francais a mesurer. Depend de V0-11.
+
+### Cadrage : capacite d'agir sur l'infrastructure (a cadrer)
+
+- [ ] **Cadrage : capacite d'agir sur l'infrastructure (a cadrer)** — statut : a cadrer,
+  rien d'implemente.
+  - Origine : session d'echantillon du 2026-11-16 (agent de test mesure-sl5b, outil Read
+    seul) : impossible de lister un dossier. La personne rappelle que Sophia doit pouvoir
+    agir sur l'administratif ET sur toute l'infrastructure (modifier, installer,
+    transformer), et que ses capacites doivent croitre avec de nouveaux outils.
+  - Constat : `docs/cadrage.md` §4 n'a aucun agent pour parcourir/ranger des fichiers ;
+    l'action sur l'infra n'arrive qu'en v3 (§7), en « outils bornes » ; aucun mecanisme
+    d'extension general n'est decrit hors bibliotheque d'outils (§6).
+  - Tension a trancher : regle de deux (§2.4) et validation des suppressions (§2.5)
+    contre liberte d'agir ; installer un logiciel suppose de lire de la documentation
+    tierce (contenu non fiable) puis d'agir avec des droits eleves.
+  - Prochaine etape : `expert-domaine` cadre (agents et droits, paliers d'autonomie par
+    classe d'action, snapshot/retour arriere, place dans la feuille de route), puis
+    decisions de la personne, puis revision de `docs/cadrage.md`. Session dediee.
 
 ### Autres
 
