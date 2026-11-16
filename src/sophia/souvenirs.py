@@ -11,14 +11,16 @@ caractere refuse par `sortie_lecteur.texte_admis` (decision D10) font refuser le
 souvenir entier, jamais le tronquer.
 
 Le repertoire de memoire est fourni par l'appelant, existant et prive, jamais cree.
-Un souvenir s'y publie sous `<date>_<session>.json`, 0400, sans ecrasement. Ce module
-n'appelle aucun modele, n'ouvre aucun reseau et ne touche rien hors de ce
-repertoire ; le moyen de pousser un souvenir a Sophia est hors de ce module.
+Un souvenir s'y publie sous `<date>_<session>.json`, 0400, sans ecrasement, et s'en
+retire par `oublier_souvenir` (`sophia-oublier`, geste de la personne), apres une
+ligne de journal que l'appelant ecrit. Ce module n'appelle aucun modele, n'ouvre
+aucun reseau et ne touche rien hors de ce repertoire ; le moyen de pousser un
+souvenir a Sophia est hors de ce module.
 
 Les exceptions propres a ce module (`SouvenirInvalide`, `EcritureRefusee`,
-`SouvenirIllisible`) ne portent ni chemin ni contenu, et aucune n'en enchaine une
-autre. Une `OSError` qui traverse la relecture (`stat` ou ouverture d'une entree)
-porte dans son texte le nom de l'entree, `<date>_<session>.json` (mesure le
+`SouvenirIllisible`, `OubliRefuse`) ne portent ni chemin ni contenu, et aucune n'en
+enchaine une autre. Une `OSError` qui traverse la relecture (`stat` ou ouverture d'une
+entree) porte dans son texte le nom de l'entree, `<date>_<session>.json` (mesure le
 2026-11-15, Python 3.14.7 : `os.stat(nom, dir_fd=...)` leve `[Errno 2] ...: 'x'`) :
 pas le chemin du repertoire, pas de contenu.
 
@@ -34,9 +36,11 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date as Date
 from pathlib import Path
+from typing import NamedTuple
 
 from sophia.journal import SESSION
 from sophia.magasin import MODE_SORTIE, _fermer
@@ -158,6 +162,52 @@ class SouvenirIllisible(Exception):
         super().__init__(code)
         self.code = code
         self.errno = cause
+
+
+class CodeOubli(enum.Enum):
+    """Pourquoi l'oubli d'un souvenir est refuse ou inacheve : ensemble ferme.
+
+    Les cinq codes du repertoire ont les memes valeurs que dans `CodeIllisible`."""
+
+    MEMOIRE_ABSENTE = "memoire_absente"
+    MEMOIRE = "memoire"
+    MEMOIRE_PANNE = "memoire_panne"
+    MEMOIRE_RETIREE = "memoire_retiree"
+    TROP_ENTREES = "trop_entrees"
+    ABSENT = "absent"
+    TYPE = "type"
+    MODE = "mode"
+    NON_RETIRE = "non_retire"
+    SYNCHRONISATION = "synchronisation"
+    REAPPARU = "reapparu"
+
+
+@dataclass(frozen=True)
+class Oubli:
+    """Ce que rend `oublier_souvenir` : les noms retires, dans l'ordre du retrait, et
+    parmi eux, un nom par fichier (premiere copie retiree) dont les liens depassaient
+    les copies retirees ici (`st_nlink` au premier `stat` contre copies de meme
+    `(st_dev, st_ino)`) : son contenu survit sous un autre nom, hors de la memoire
+    ou non. Deux copies liees entre elles seules ne comptent pas."""
+
+    retires: tuple[str, ...]
+    autres_liens: tuple[str, ...]
+
+
+class OubliRefuse(Exception):
+    """L'oubli d'un souvenir est refuse, ou inacheve. `args == (code,)` ; `errno` :
+    le numero de l'`OSError` en cause, ou `None`. `oubli` : `None` si rien n'a ete
+    journalise ni retire ; sinon la ligne d'oubli est ecrite et `oubli` porte ce
+    qui a ete retire avant le refus (peut-etre rien). Ne porte ni chemin ni contenu ;
+    aucune exception n'est enchainee."""
+
+    def __init__(
+        self, code: CodeOubli, cause: int | None = None, oubli: Oubli | None = None
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.errno = cause
+        self.oubli = oubli
 
 
 class _MemoireNonPrivee(Exception):
@@ -826,6 +876,227 @@ def relire_souvenirs(
     if retrait is not None:
         raise SouvenirIllisible(CodeIllisible(retrait.code), retrait.cause)
     return Releve(tuple(souvenirs), tuple(ecartes), non_lus)
+
+
+def _copies(repertoire: int, session: str) -> list[str] | None:
+    """Les noms de souvenir de `session` dans `repertoire`, tries ; `None` au-dela
+    de `MAX_ENTREES` entrees. Un nom hors grammaire n'en est jamais un."""
+    noms = _noms(repertoire)
+    if noms is None:
+        return None
+    return sorted(
+        nom
+        for nom in noms
+        if (analyse := _analyser_nom(nom)) is not None and analyse[1] == session
+    )
+
+
+def _retirable(etat: os.stat_result) -> bool:
+    """Un fichier regulier ou un lien symbolique : ce que l'oubli retire. Un
+    repertoire, un FIFO, une socket ou un peripherique ne l'est jamais."""
+    return stat.S_ISREG(etat.st_mode) or stat.S_ISLNK(etat.st_mode)
+
+
+def _noter_lien(
+    groupes: dict[tuple[int, int], list[int]], etat: os.stat_result, indice: int
+) -> None:
+    """Compte une copie reguliere dans son groupe `(st_dev, st_ino)` : `[liens au
+    premier `stat`, copies du groupe, indice de la premiere copie]`."""
+    groupe = groupes.setdefault((etat.st_dev, etat.st_ino), [etat.st_nlink, 0, indice])
+    groupe[1] += 1
+
+
+def _exterieurs(
+    groupes: dict[tuple[int, int], list[int]], noms: Sequence[str]
+) -> tuple[str, ...]:
+    """Un nom par fichier dont les liens depassent ses copies de la session : un
+    autre lien dur n'est signale que s'il n'est pas une copie retiree ici meme."""
+    return tuple(
+        noms[groupe[2]] for groupe in groupes.values() if groupe[0] > groupe[1]
+    )
+
+
+class _Presentes(NamedTuple):
+    """Les copies retirables, et le nom (un par fichier) de celles qui ont un autre
+    lien dur, tel qu'il se voit avant la ligne."""
+
+    noms: list[str]
+    autres_liens: tuple[str, ...]
+
+
+def _presentes(repertoire: int, session: str) -> _Presentes | CodeOubli:
+    """Les copies de `session` presentes et retirables, ou le refus d'avant toute
+    ligne de journal : `TROP_ENTREES`, `ABSENT` (aucune copie, ou toutes disparues
+    entre listage et `stat`), `TYPE` (une copie n'est pas retirable), `MODE` (le
+    repertoire n'est pas inscriptible par l'euid : bits du mode, montage en lecture
+    seule, attribut immuable ; aucun `unlink` ne peut aboutir. Sans `x`, le `stat`
+    echoue d'abord : `EACCES`, donc `memoire_panne`).
+    Une `OSError` du listage ou d'un `stat` traverse."""
+    copies = _copies(repertoire, session)
+    if copies is None:
+        return CodeOubli.TROP_ENTREES
+    presentes = []
+    groupes: dict[tuple[int, int], list[int]] = {}
+    for nom in copies:
+        try:
+            etat = os.stat(nom, dir_fd=repertoire, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not _retirable(etat):
+            return CodeOubli.TYPE
+        if stat.S_ISREG(etat.st_mode):
+            _noter_lien(groupes, etat, len(presentes))
+        presentes.append(nom)
+    if not presentes:
+        return CodeOubli.ABSENT
+    if not os.access(".", os.W_OK, dir_fd=repertoire, effective_ids=True):
+        return CodeOubli.MODE
+    return _Presentes(presentes, _exterieurs(groupes, presentes))
+
+
+def _retirer(
+    repertoire: int, noms: list[str]
+) -> tuple[Oubli, tuple[CodeOubli, int | None] | None]:
+    """Retire chaque nom de `noms` de `repertoire`, sans suivre de lien ; rend ce
+    qui est retire et le premier refus (`NON_RETIRE`), `None` sans refus.
+
+    Chaque nom est relu (`stat` sans suivre) juste avant son `unlink` : devenu non
+    retirable, il n'est pas retire (`NON_RETIRE`, sans errno). Un nom disparu entre
+    les deux n'est ni retire par nous ni un refus. Un fichier n'est dit « a autre lien
+    dur » que si ses liens (`st_nlink` au premier `stat`) depassent le nombre de copies retirees de ce meme `(st_dev, st_ino)` ; le
+    nom rendu est la premiere copie du groupe. Un echec ne fait pas sauter les
+    noms suivants : chacun est essaye. Aucune `OSError` ne traverse."""
+    retires = []
+    groupes: dict[tuple[int, int], list[int]] = {}
+    refus: tuple[CodeOubli, int | None] | None = None
+    for nom in noms:
+        try:
+            etat = os.stat(nom, dir_fd=repertoire, follow_symlinks=False)
+            if not _retirable(etat):
+                refus = refus or (CodeOubli.NON_RETIRE, None)
+                continue
+            os.unlink(nom, dir_fd=repertoire)
+        except FileNotFoundError:
+            continue
+        except OSError as erreur:
+            refus = refus or (CodeOubli.NON_RETIRE, erreur.errno)
+            continue
+        retires.append(nom)
+        if stat.S_ISREG(etat.st_mode):
+            _noter_lien(groupes, etat, len(retires) - 1)
+    return Oubli(tuple(retires), _exterieurs(groupes, retires)), refus
+
+
+def _constater(
+    memoire: Path, repertoire: int, session: str
+) -> tuple[CodeOubli, int | None] | None:
+    """Apres les retraits : le repertoire synchronise, aucune copie de `session`
+    relistee, et `memoire` designe toujours le repertoire ouvert ; sinon le premier
+    refus (`SYNCHRONISATION`, `MEMOIRE_PANNE`, `TROP_ENTREES`, `REAPPARU`,
+    `MEMOIRE_RETIREE`). Aucune `OSError` ne traverse."""
+    try:
+        os.fsync(repertoire)
+    except OSError as erreur:
+        return CodeOubli.SYNCHRONISATION, erreur.errno
+    try:
+        restantes = _copies(repertoire, session)
+    except OSError as erreur:
+        return CodeOubli.MEMOIRE_PANNE, erreur.errno
+    if restantes is None:
+        return CodeOubli.TROP_ENTREES, None
+    if restantes:
+        return CodeOubli.REAPPARU, None
+    retrait = _memoire_retiree(memoire, repertoire)
+    if retrait is not None:
+        return CodeOubli(retrait.code), retrait.cause
+    return None
+
+
+def oublier_souvenir(
+    memoire: Path,
+    session: str,
+    *,
+    journaliser: Callable[[], None],
+    prevenir: Callable[[tuple[str, ...]], None] | None = None,
+) -> Oubli:
+    """Retire de `memoire` toute copie du souvenir de `session`, apres `journaliser`.
+
+    Ce qui est promis : le souvenir n'est plus relu ni rendu depuis `memoire`
+    (decision O6 de la personne, registre `sophia-v0-3`, V0-3f2). Rien n'est
+    efface : les blocs du disque, les instantanes du systeme de fichiers, la
+    transcription source et un autre lien dur gardent le contenu (`Oubli.autres_liens`).
+
+    `session` hors de la grammaire `journal.SESSION` (ou pas une `str`) :
+    `ValueError`, sans rien ouvrir, sans recopier la valeur. Les copies sont les
+    entrees dont le nom est dans `NOM_SOUVENIR` et porte `session`, a toute date :
+    toutes sont retirees (un `DOUBLON` compris) ; un nom hors grammaire n'est jamais
+    touche. Avant toute ligne, `OubliRefuse` avec `oubli` `None` : codes du
+    repertoire (`_ouvrir_memoire`, errno conserve pour la panne, `MEMOIRE_PANNE`
+    aussi pour une `OSError` du listage ou d'un `stat`), `TROP_ENTREES`, `ABSENT`
+    (aucune copie), `TYPE` (une copie est un repertoire, un FIFO, une socket... :
+    rien n'est retire, pas meme les autres), `MODE` (le repertoire n'est pas
+    inscriptible par l'euid : bits du mode, montage en lecture seule, attribut
+    immuable ; sans `x`, `MEMOIRE_PANNE` `EACCES`).
+
+    Puis, si des copies ont un autre lien dur (tel qu'il se voit avant la ligne),
+    `prevenir(noms)` une fois, avant `journaliser` : l'alerte survit a une
+    interruption apres la ligne (SIGTERM, SIGHUP...). Un lien pose entre ce `stat` et
+    le retrait n'y est pas ; `Oubli.autres_liens` le dit, si la fin est atteinte,
+    sauf un lien pose dans l'instant entre la relecture et le `unlink` de la copie
+    (residu, portee du seul compte sophia ou root).
+    Toute exception de `prevenir` traverse, avant la ligne : rien n'est retire.
+
+    Puis `journaliser()`, une fois : il doit rendre une fois la ligne ecrite ; toute
+    exception qu'il leve traverse telle quelle, et rien n'est retire (echec ferme :
+    jamais de retrait sans trace). Puis chaque copie, relue par `stat` sans suivre
+    de lien, est retiree par `unlink` relatif au repertoire ouvert, quels que soient
+    son mode et son proprietaire : un lien symbolique est retire, pas sa cible. Puis
+    le repertoire est synchronise (`fsync`), relu, et `memoire` comparee au
+    repertoire ouvert (`_memoire_retiree`). Apres la ligne, un refus est un
+    `OubliRefuse` dont `oubli` porte ce qui est retire : `NON_RETIRE` (une copie
+    non retiree : `unlink` en echec, errno conserve, ou devenue non retirable),
+    `SYNCHRONISATION`, `MEMOIRE_PANNE` (relisting), `TROP_ENTREES`, `REAPPARU` (une
+    copie de `session` relistee apres les retraits), `MEMOIRE_RETIREE`. Relancer
+    ecrit une seconde ligne d'oubli et retire ce qui reste (`ABSENT` s'il ne reste
+    rien) ; il n'aboutit que si la cause etait passagere : un `NON_RETIRE` par
+    `EPERM` (attribut `a` du repertoire, `i`/`a` de la copie, politique LSM) revient
+    a chaque essai, avec une ligne de plus.
+
+    Pas de verrou : un souvenir ecrit pendant l'oubli peut etre retire ou rester
+    (`REAPPARU` s'il est vu au relisting). Une autre exception (`KeyboardInterrupt`,
+    `TypeError` si `memoire` est de mauvais type) traverse ; apres la ligne, une
+    partie des copies peut alors etre retiree. Le descripteur est ferme par
+    `magasin._fermer`, qui ne leve pas.
+    """
+    if type(session) is not str or SESSION.fullmatch(session) is None:
+        raise ValueError("session hors grammaire")
+    repertoire = _ouvrir_memoire(memoire)
+    if type(repertoire) is _RefusMemoire:
+        raise OubliRefuse(CodeOubli(repertoire.code), repertoire.cause)
+    refus: OubliRefuse | None = None
+    try:
+        try:
+            presentes = _presentes(repertoire, session)
+        except OSError as erreur:
+            refus = OubliRefuse(CodeOubli.MEMOIRE_PANNE, erreur.errno)
+        else:
+            if type(presentes) is CodeOubli:
+                refus = OubliRefuse(presentes)
+        if refus is None:
+            if prevenir is not None and presentes.autres_liens:
+                prevenir(presentes.autres_liens)
+            journaliser()
+            oubli, echec = _retirer(repertoire, presentes.noms)
+            # Constate meme apres `NON_RETIRE` : les retraits faits sont synchronises.
+            constat = _constater(memoire, repertoire, session)
+            echec = echec or constat
+            if echec is not None:
+                refus = OubliRefuse(*echec, oubli=oubli)
+    finally:
+        _fermer(repertoire)
+    if refus is not None:
+        raise refus
+    return oubli
 
 
 def _citer(texte: str) -> str:

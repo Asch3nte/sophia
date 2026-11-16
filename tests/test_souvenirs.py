@@ -1592,6 +1592,9 @@ SURFACE = {
     "ecrire_souvenir",
     "relire_souvenirs",
     "rendre_souvenir",
+    # V0-3f2 : l'oubli d'un souvenir, geste de la personne (decision Q7b). Retire,
+    # n'agrege rien ; ajout decide au registre (Implementation V0-3f2).
+    "oublier_souvenir",
     # types
     "Affirmation",
     "Souvenir",
@@ -1603,6 +1606,9 @@ SURFACE = {
     "EcritureRefusee",
     "CodeIllisible",
     "SouvenirIllisible",
+    "CodeOubli",
+    "Oubli",
+    "OubliRefuse",
 }
 
 

@@ -60,6 +60,7 @@
     {"chemins": ["src/sophia/document.py"], "signaux": ["entree-tierce", "ressource"], "niveau": 2, "raison": "type et nom d'un document tiers, bornes de taille partagees par le depot et le vidage (registre sophia-sl4b2, cadrage SL4b2f du 2026-11-13)"},
     {"chemins": ["src/sophia/declenchement.py"], "signaux": ["concurrence", "temps", "entree-tierce", "etat-externe"], "niveau": 2, "raison": "sophia-deposer : depot puis un vidage sous verrou du Lecteur a attente bornee, aucune ecriture sur flux herite verrou tenu (registre sophia-sl4b2, decisions SL4b2f du 2026-11-13)"},
     {"chemins": ["src/sophia/sorties.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "relecture des sorties publiees pour Sophia : fichiers derives d'un document tiers, revalides contre SCHEMA_SORTIE, bornes, aucun texte (registre sophia-sl5, D6)"},
+    {"chemins": ["src/sophia/oubli.py"], "signaux": ["etat-externe", "invariant"], "niveau": 2, "raison": "sophia-oublier : ligne OUBLI au journal chaine puis retrait des souvenirs d'une session, echec ferme (registre sophia-v0-3, V0-3f2, decision de la personne du 2026-11-16)"},
     {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15)"}
   ]
 }

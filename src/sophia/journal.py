@@ -58,6 +58,11 @@ ligne `ARRET_EN_ERREUR`, `ABSENT` partout ailleurs (registre V0-2c, decision Q3)
 Les lignes de version `VERSION_SANS_ERREUR`, d'avant cette cle, se relisent et se
 chainent de meme, dans leur grammaire d'alors : elles ne s'ecrivent plus, et
 aucune ne suit une ligne de version `VERSION`.
+
+Une ligne `OUBLI` (`sophia-oublier`, V0-3f2) n'est ecrite par aucune session : elle
+ne porte que la session dont le souvenir est oublie, en clair dans sa grammaire, et
+`ABSENT` pour principal, appelant et tout le reste ; ni date, ni nom de fichier, ni
+empreinte du souvenir. Elle n'existe qu'en `VERSION`.
 """
 
 import fcntl
@@ -144,6 +149,10 @@ class Evenement(StrEnum):
     # Hook `StopFailure` des deux profils : le tour s'est arrete sur une erreur de
     # l'API, avec son type (registre V0-2c, contrats S1 a S5, decision Q3).
     ARRET_EN_ERREUR = "arret_en_erreur"
+    # `sophia-oublier` : la personne a fait oublier le souvenir d'une session ; ecrit
+    # avant tout retrait, hors de toute session du moteur (registre `sophia-v0-3`,
+    # V0-3f2, decision Q7b).
+    OUBLI = "oubli"
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -197,8 +206,9 @@ MOTIFS_DEBUT_SESSION = frozenset(
 _MOTIFS_SORTIES = frozenset({MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES})
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas (evenement).
 _EVENEMENTS_APRES_V1 = frozenset({Evenement.DEBUT_SESSION})
-# Ce que la grammaire de `VERSION_SANS_ERREUR` ne connaissait pas (evenement).
-_EVENEMENTS_APRES_V2 = frozenset({Evenement.ARRET_EN_ERREUR})
+# Ce que la grammaire de `VERSION_SANS_ERREUR` ne connaissait pas (evenement). Une
+# ligne v1 n'est pas plus typee qu'une v2 : `_relire` les y refuse aussi.
+_EVENEMENTS_APRES_V2 = frozenset({Evenement.ARRET_EN_ERREUR, Evenement.OUBLI})
 
 
 class JournalIndisponible(Exception):
@@ -275,12 +285,30 @@ def _coherente(entree: Entree) -> bool:
     `TROP_ENTREES` sur lui seul. Arret en erreur : `CONSTATE`, `SANS_OBJET`, ni outil,
     ni identifiant d'appel, ni empreinte d'entree ; un type d'`erreur` si et
     seulement si le motif est absent, sinon `entree_invalide` ou `ERREUR_INTERNE`.
+    Oubli : `CONSTATE`, `SANS_OBJET`, motif absent, `erreur` `ABSENT` (jamais `None`),
+    une session de la grammaire `SESSION` (ni `ABSENT` ni empreinte), et tout le
+    reste `ABSENT`, principal et appelant compris : la ligne n'est ecrite par aucune
+    session du moteur et ne s'attribue a aucune.
     Tout autre evenement : `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
     """
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
         getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
     ):
         return False
+    if entree.evenement is Evenement.OUBLI:
+        return (
+            entree.verdict is Constat.CONSTATE
+            and entree.classe is SansObjet.SANS_OBJET
+            and entree.motif is None
+            and entree.erreur == ABSENT
+            and SESSION.fullmatch(entree.session) is not None
+            and entree.principal == ABSENT
+            and entree.appelant == ABSENT
+            and entree.outil == ABSENT
+            and entree.mode == ABSENT
+            and entree.empreinte_entree == ABSENT
+            and entree.tool_use_id == ABSENT
+        )
     if entree.evenement is Evenement.ARRET_EN_ERREUR:
         return (
             entree.verdict is Constat.CONSTATE
@@ -346,7 +374,8 @@ class Entree:
     Les champs bornes valent `ABSENT`, une valeur de leur grammaire ou `h:<sha256>`
     (`borner`). `appelant` : `APPELANT_PRINCIPAL` ou un nom d'agent. `principal` :
     le principal attendu, dans `PRINCIPAUX` ; `ABSENT` seulement avec
-    `ERREUR_INTERNE` (le crochet n'en avait pas de valide) ; `None` pour une ligne
+    `ERREUR_INTERNE` (le crochet n'en avait pas de valide) et sur `OUBLI`, qui
+    l'exige (aucune session ne l'ecrit) ; `None` pour une ligne
     relue de version `VERSION_SANS_PRINCIPAL`, qui ne s'ecrit plus (`ecrire`).
     `motif` est `None` hors refus et hors constat d'une entree en defaut ; il s'ecrit
     `ABSENT`. `erreur` : `ABSENT` ou un type de la grammaire `ERREUR` (sur un arret
@@ -384,7 +413,10 @@ class Entree:
                 or (type(self.principal) is str and self.principal in PRINCIPAUX)
                 or (
                     self.principal == ABSENT
-                    and self.motif is MotifInterne.ERREUR_INTERNE
+                    and (
+                        self.motif is MotifInterne.ERREUR_INTERNE
+                        or self.evenement is Evenement.OUBLI
+                    )
                 )
             )
             and _borne(self.appelant, NOM_AGENT)
@@ -470,8 +502,9 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     Rebatie puis comparee octet a octet : ordre des cles, blancs et valeurs compris.
     Une ligne de `VERSION_SANS_PRINCIPAL` n'a que sa grammaire d'alors : ni la cle
     `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`,
-    `_EVENEMENTS_APRES_V1`). Une ligne de `VERSION_SANS_ERREUR` n'a ni la cle
-    `erreur`, ni un evenement venu apres elle (`_EVENEMENTS_APRES_V2`).
+    `_EVENEMENTS_APRES_V1`, `_EVENEMENTS_APRES_V2`). Une ligne de
+    `VERSION_SANS_ERREUR` n'a ni la cle `erreur`, ni un evenement venu apres elle
+    (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`).
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
