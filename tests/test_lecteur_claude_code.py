@@ -876,6 +876,7 @@ def test_preparer_lancement_de_sophia_pendant_une_lecture_est_refuse(monde):
             depot=monde.depot,
             home=monde.home,
             base=monde.base,
+            valeurs_et_style="",
             version_moteur=lambda *a: VERSION_OK,
             lire_attributs=lambda f: FS_APPEND_FL,
             parent_modifiable=lambda p: False,

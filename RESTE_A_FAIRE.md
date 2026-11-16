@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-15 (main@e984777 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42) ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
+> Mis a jour le 2026-11-15 (main@e984777 ; V0-3 EN COURS, V0-3b FUSIONNE (PR #42), V0-3f1 sur branche, non commite ; V0-2c c1, c2, c3 FUSIONNES (PR #37, #38, #40), aucun deploye ; SL5b2 fusionne (PR #34), non deploye ; SL4b2 b..f non deployes ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -44,7 +44,25 @@
   - **V0-3c** `transcription_claude_code.py` : a faire, apres V0-3a complet (echantillon).
     **V0-3d** resumeur + `sophia-resumer` : a faire, apres b et c. **V0-3e** reinjection
     (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
-    **V0-3f** valeurs/style hors paquet + `sophia-oublier` : a faire, apres b.
+    **V0-3f** decoupe en f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`, a faire, apres b).
+  - **V0-3f1 valeurs/style hors paquet** — **NON COMMITE, PR PAS OUVERTE, RIEN FUSIONNE**
+    (branche `v0-3f1-valeurs-hors-paquet`). Code et tests faits sur la branche ; relecture
+    normale faite et corrigee ; passe hostile 1/3 sans constat (arret) ; claude-security non
+    lance (fichier local ecrit par la personne, ni reseau ni secret). Detail : registre,
+    sections « V0-3f1 ». Decisions de la personne : absent/refuse = refus du lancement ;
+    controles C0 hors `\n\t` et invisibles D10 refuses ; 16 Kio ; gabarit
+    `docs/valeurs_et_style.exemple.md` ; fichier VM `aschnt:sophia` 0640.
+    - **(personne, geste)** poser `/srv/sophia/valeurs_et_style.md` (`docs/EXPLOITATION.md`
+      §3.12) et ajouter `--valeurs-et-style` a la ligne de lancement sur la VM : le lanceur
+      refuse de demarrer sans, une fois deploye.
+    - A mesurer : vim/nano (edition en place, swap/verrou dans `/srv/sophia` non inscriptible) ;
+      ne pas lancer pendant l'edition (fichier tronque = vide).
+    - Residus declares : F4 (`preparer_lancement` ne revalide pas), F9 (espaces insecables
+      seuls = vide), G4 (bancs main sous geteuid decale : cablage seul), ancetres au-dessus du
+      parent et ACL non examines, copie rendue `run/.claude/agents/sophia.md` modifiable entre
+      lancements, autres agents sous sophia peuvent lire le fichier.
+    - Au merge : retirer « non fusionne, non lance » (`docs/EXPLOITATION.md`, ligne
+      `--valeurs-et-style`) et la mention §3.12 de l'en-tete du §3.
   - **Restes ouverts de V0-3** :
     - **(personne)** lancer une session Sophia banale sous Remote Control et la GARDER
       (ne pas lancer `mesure-sl5b fin`) : echantillon pour V0-3c ; puis releve de structure

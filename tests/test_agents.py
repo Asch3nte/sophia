@@ -1,6 +1,5 @@
 """Definitions neutres des agents : tableau cadrage 4, regle de deux, coherence."""
 
-import os
 from dataclasses import replace
 from itertools import combinations
 
@@ -13,6 +12,8 @@ from sophia.agents import (
     DefinitionInvalide,
     Droit,
     RegleDeDeuxViolee,
+    avec_valeurs_et_style,
+    section_valeurs_et_style,
     verifier_definitions,
     verifier_fermeture,
     verifier_regle_de_deux,
@@ -344,7 +345,7 @@ def test_le_contrat_de_sortie_ne_rend_pas_la_definition_inhachable():
     assert len(set(AGENTS)) == 5
 
 
-# --- constat 16 : ce que la personne ecrit ------------------------------
+# --- constat 16 : ce que la personne ecrit (V0-3f1 : lu par le lanceur, hors paquet) ---
 
 TITRE = "## Valeurs et style de l'utilisateur"
 LIRE_SOPHIA = """
@@ -353,60 +354,148 @@ print(next(a for a in charger_agents() if a.nom == "sophia").prompt, end="")
 """
 
 
-def prompt_de_sophia(copie, contenu: bytes):
-    (copie.prompts / "valeurs_et_style.md").write_bytes(contenu)
-    return copie.lancer(LIRE_SOPHIA)
-
-
 @pytest.mark.parametrize(
     "contenu",
     [
-        b"",
-        b"\xef\xbb\xbf",
-        b"<!-- seul -->\n",
-        b"\xef\xbb\xbf<!-- seul -->\n",
-        b"\xef\xbb\xbf<!-- a --> \n<!-- b -->\n\n",
+        "",
+        "\ufeff",
+        "<!-- seul -->\n",
+        "\ufeff<!-- seul -->\n",
+        "\ufeff<!-- a --> \n<!-- b -->\n\n",
+        " \n\t\n",
     ],
-    ids=["vide", "bom", "commentaire", "bom_commentaire", "bom_deux_commentaires"],
+    ids=["vide", "bom", "commentaire", "bom_commentaire", "deux_commentaires", "blanc"],
 )
-def test_sans_texte_la_section_n_existe_pas(copie, contenu):
-    livre = (copie.prompts / "sophia.md").read_text(encoding="utf-8")
-    sortie = prompt_de_sophia(copie, contenu)
-    assert sortie.returncode == 0, sortie.stderr
-    assert sortie.stdout == livre
+def test_sans_texte_la_section_n_existe_pas(contenu):
+    assert section_valeurs_et_style(contenu) == ""
+    assert avec_valeurs_et_style(AGENTS, "") == tuple(AGENTS)
 
 
 @pytest.mark.parametrize(
     "contenu",
     [
         "Je prefere le vrai.\n",
-        "﻿Je prefere le vrai.\n",
+        "\ufeffJe prefere le vrai.\n",
         "<!-- gabarit -->\nJe prefere le vrai.\n",
-        "﻿<!-- gabarit -->\nJe prefere le vrai.\n",
+        "\ufeff<!-- gabarit -->\nJe prefere le vrai.\n",
+        "\n\n  Je prefere le vrai.  \n\n",
     ],
-    ids=["seul", "bom", "gabarit", "bom_gabarit"],
+    ids=["seul", "bom", "gabarit", "bom_gabarit", "blancs"],
 )
-def test_le_texte_de_la_personne_forme_la_section_sans_bom(copie, contenu):
-    livre = (copie.prompts / "sophia.md").read_text(encoding="utf-8")
-    sortie = prompt_de_sophia(copie, contenu.encode("utf-8"))
-    assert sortie.returncode == 0, sortie.stderr
-    assert sortie.stdout == f"{livre}\n{TITRE}\n\nJe prefere le vrai.\n"
+def test_le_texte_de_la_personne_forme_la_section_sans_bom(contenu):
+    section = section_valeurs_et_style(contenu)
+    assert section == "Je prefere le vrai."
+    sophia = next(a for a in AGENTS if a.nom == "sophia")
+    complete = next(
+        a for a in avec_valeurs_et_style(AGENTS, section) if a.nom == "sophia"
+    )
+    assert complete.prompt == f"{sophia.prompt}\n{TITRE}\n\nJe prefere le vrai.\n"
+
+
+def test_un_seul_bom_de_tete_est_retire():
+    # Un second BOM est un caractere de format (Cf) : refuse, pas avale.
+    with pytest.raises(DefinitionInvalide, match="ligne 1"):
+        section_valeurs_et_style("\ufeff\ufeffTexte")
 
 
 @pytest.mark.parametrize(
     "contenu",
     [
-        b"<!-- jamais ferme\n",
-        b"\xef\xbb\xbf<!-- jamais ferme\n",
-        b"<!-- ferme -->\nTexte\n<!-- jamais ferme\n",
+        "<!-- jamais ferme\n",
+        "\ufeff<!-- jamais ferme\n",
+        "<!-- ferme -->\nTexte\n<!-- jamais ferme\n",
+        "<!--",
     ],
-    ids=["seul", "bom", "second"],
+    ids=["seul", "bom", "second", "nu"],
 )
-def test_un_commentaire_non_ferme_est_refuse(copie, contenu):
-    sortie = prompt_de_sophia(copie, contenu)
-    assert sortie.returncode != 0
-    assert "DefinitionInvalide" in sortie.stderr
-    assert sortie.stdout == ""
+def test_un_commentaire_non_ferme_est_refuse(contenu):
+    with pytest.raises(DefinitionInvalide, match="commentaire non ferme"):
+        section_valeurs_et_style(contenu)
+
+
+def test_un_commentaire_multiligne_est_retire():
+    assert section_valeurs_et_style("a\n<!-- x\ny\nz -->\nb") == "a\n\nb"
+
+
+@pytest.mark.parametrize(
+    "caractere",
+    [
+        "\r",
+        "\u2028",
+        "\u2029",
+        "\x00",
+        "\x1b",
+        "\x7f",
+        "\u200b",
+        "\u202e",
+        "\u0085",
+        "\u034f",
+        "\u3164",
+        "\ufe0f",
+        "\U000e0100",
+    ],
+    ids=lambda c: f"U+{ord(c):04X}",
+)
+def test_un_controle_ou_un_invisible_est_refuse_a_sa_ligne(caractere):
+    with pytest.raises(DefinitionInvalide) as erreur:
+        section_valeurs_et_style(f"a\nb\nc{caractere}d\n")
+    assert f"a la ligne 3, colonne 2 (U+{ord(caractere):04X})" in str(erreur.value)
+
+
+def test_une_fin_de_ligne_crlf_est_refusee():
+    with pytest.raises(DefinitionInvalide, match="CRLF"):
+        section_valeurs_et_style("a\r\nb\r\n")
+
+
+def test_le_saut_de_ligne_et_la_tabulation_sont_admis():
+    assert section_valeurs_et_style("a\tb\n\tc\n\n\nd") == "a\tb\n\tc\n\n\nd"
+
+
+def test_le_controle_porte_aussi_sur_les_commentaires():
+    with pytest.raises(DefinitionInvalide, match="ligne 2"):
+        section_valeurs_et_style("a\n<!-- \u200b -->\n")
+
+
+def test_le_message_ne_recopie_pas_le_contenu():
+    secret = "SECRET-DE-LA-PERSONNE"
+    for texte in (f"{secret}\u200b\n", f"{secret}\r\n", f"<!-- {secret}\n"):
+        with pytest.raises(DefinitionInvalide) as erreur:
+            section_valeurs_et_style(texte)
+        assert secret not in str(erreur.value)
+
+
+def test_avec_valeurs_et_style_ne_change_que_sophia():
+    avant = tuple(AGENTS)
+    apres = avec_valeurs_et_style(AGENTS, "Texte")
+    assert [a.nom for a in apres] == [a.nom for a in avant]
+    for ancien, nouveau in zip(avant, apres, strict=True):
+        if ancien.nom == "sophia":
+            assert nouveau.prompt == f"{ancien.prompt}\n{TITRE}\n\nTexte\n"
+            assert replace(nouveau, prompt=ancien.prompt) == ancien
+        else:
+            assert nouveau == ancien
+
+
+def test_charger_agents_ne_lit_ni_srv_ni_valeurs_et_style(copie):
+    """Le prompt de sophia est exactement prompts/sophia.md ; le paquet ne porte plus
+    de valeurs_et_style.md et charger_agents n'ouvre jamais le chemin de /srv."""
+    assert not (copie.prompts / "valeurs_et_style.md").exists()
+    code = LIRE_SOPHIA.replace(
+        "from sophia.agents",
+        "import builtins, os\n"
+        "_o = os.open\n"
+        "_b = builtins.open\n"
+        "def _garde(f, *a, **k):\n"
+        "    assert 'valeurs_et_style' not in str(f) and not str(f).startswith('/srv'), f\n"
+        "builtins.open = lambda f, *a, **k: (_garde(f), _b(f, *a, **k))[1]\n"
+        "os.open = lambda f, *a, **k: (_garde(f), _o(f, *a, **k))[1]\n"
+        "from sophia.agents",
+    )
+    sortie = copie.lancer(code)
+    assert sortie.returncode == 0, sortie.stderr
+    livre = (copie.prompts / "sophia.md").read_text(encoding="utf-8")
+    assert sortie.stdout == livre
+    assert TITRE not in sortie.stdout
 
 
 # --- un agent sous contrat, meme avec ACTION_EXTERIEURE, reste refuse ---
@@ -502,59 +591,6 @@ def test_le_lecteur_reel_sous_un_principal_sans_action_exterieure_est_accepte():
     verifier_definitions(tuple(sophia if a.nom == "sophia" else a for a in AGENTS))
 
 
-# --- correctif d : lecture bornee des prompts ---------------------------------
-
-CODE_MAIN = """
-import sys
-from pathlib import Path
-from sophia.lanceur import main
-# SL4a1 : Lecteur, magasin et sorties a cote de l'execution de Sophia.
-# D11 : la personne a accepte le dialogue de confiance, une fois, a la main.
-import json
-_c = Path(sys.argv[3])
-_c.mkdir(parents=True, exist_ok=True)
-if not (_c / ".claude.json").exists():
-    (_c / ".claude.json").write_text(json.dumps(
-        {"projects": {str(Path(sys.argv[2]).resolve()): {"hasTrustDialogAccepted": True}}}))
-_r = Path(sys.argv[2]).parent
-sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
-               "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
-               "--sorties", str(_r / "sorties")]))
-"""
-DELAI_PROMPT = 10.0
-
-
-def lancer_main(copie, tmp_path):
-    return copie.lancer(
-        CODE_MAIN,
-        tmp_path / "exec",
-        tmp_path / "config",
-        tmp_path / "journal",
-        chemin=str(tmp_path / "bin"),
-    )
-
-
-def remplacer_valeurs(copie, forme):
-    fichier = copie.prompts / "valeurs_et_style.md"
-    fichier.unlink()
-    if forme == "fifo":
-        os.mkfifo(fichier)
-    else:
-        fichier.symlink_to("/dev/zero")
-
-
-@pytest.mark.parametrize("forme", ["fifo", "lien_dev_zero"])
-def test_un_prompt_fifo_ou_sans_fin_donne_un_refus_net_sans_blocage(
-    copie, tmp_path, forme
-):
-    remplacer_valeurs(copie, forme)
-    sortie = lancer_main(copie, tmp_path)
-    assert sortie.returncode == 1, sortie.stderr
-    assert sortie.stderr.startswith("sophia : "), sortie.stderr
-    assert "Traceback" not in sortie.stderr
-    assert "prompt illisible : valeurs_et_style.md" in sortie.stderr, sortie.stderr
-
-
 # --- F2 : un droit exige la capacite que le rendu lui reconnait --------------------
 
 
@@ -639,3 +675,98 @@ def test_capacites_par_droit_couvre_chaque_droit():
     from sophia.agents import CAPACITES_PAR_DROIT
 
     assert set(CAPACITES_PAR_DROIT) == set(Droit)
+
+
+# --- correctifs V0-3f1 : colonne, point de code, `-->` orphelin, sans sophia ---
+
+
+def _message_controle(texte):
+    with pytest.raises(DefinitionInvalide) as erreur:
+        section_valeurs_et_style(texte)
+    return str(erreur.value)
+
+
+@pytest.mark.parametrize(
+    "texte, position, code",
+    [
+        ("a\r\nb\r\n", "ligne 1, colonne 2", "U+000D"),
+        ("a\nb\nc\u200bd\n", "ligne 3, colonne 2", "U+200B"),
+        ("\t\tx\u200b", "ligne 1, colonne 4", "U+200B"),
+        ("a\n\tb\x1b", "ligne 2, colonne 3", "U+001B"),
+        ("é✓\U000e0100", "ligne 1, colonne 3", "U+E0100"),
+        ("😀\ufe0f", "ligne 1, colonne 2", "U+FE0F"),
+        ("a\u200bb\x1bc\r", "ligne 1, colonne 2", "U+200B"),
+        ("a\n<!-- \u200b -->\n", "ligne 2, colonne 6", "U+200B"),
+        ("\u200b", "ligne 1, colonne 1", "U+200B"),
+    ],
+    ids=[
+        "crlf",
+        "ligne3",
+        "tabs",
+        "tab-ligne2",
+        "hors-bmp",
+        "emoji",
+        "premier",
+        "commentaire",
+        "debut",
+    ],
+)
+def test_le_message_dit_ligne_colonne_et_point_de_code(texte, position, code):
+    message = _message_controle(texte)
+    assert f"a la {position} ({code})" in message
+
+
+def test_seul_le_premier_caractere_refuse_est_cite():
+    message = _message_controle("a\u200bb\x1bc\u202e")
+    assert "U+200B" in message
+    assert "U+001B" not in message and "U+202E" not in message
+
+
+@pytest.mark.parametrize(
+    "texte",
+    [
+        "texte -->",
+        "<!-- a <!-- b --> c -->",
+        "<!-- x --> y -->",
+        "--> debut",
+    ],
+    ids=["nu", "imbrique", "apres-commentaire", "debut"],
+)
+def test_une_fleche_de_fermeture_orpheline_est_refusee(texte):
+    message = _message_controle(texte)
+    assert "-->" in message and "hors commentaire" in message
+    assert "ne s'imbrique pas" in message
+
+
+def test_la_fleche_orpheline_est_jugee_avant_les_caracteres():
+    assert "hors commentaire" in _message_controle("a\u200b -->")
+
+
+def test_l_ouverture_restante_est_jugee_avant_la_fleche_orpheline():
+    # `<!--` sans fermeture restant apres retrait, et un `-->` orphelin avant lui.
+    message = _message_controle("x --> <!-- jamais ferme")
+    assert "commentaire non ferme" in message
+
+
+def test_une_fleche_orpheline_ne_recopie_pas_le_contenu():
+    assert "SECRET" not in _message_controle("SECRET -->")
+
+
+def test_un_commentaire_bien_forme_n_est_pas_une_fleche_orpheline():
+    assert section_valeurs_et_style("a <!-- b --> c") == "a  c"
+
+
+def test_valeurs_non_vides_sans_agent_sophia_sont_refusees():
+    autres = tuple(a for a in AGENTS if a.nom != "sophia")
+    assert autres and len(autres) < len(AGENTS)
+    with pytest.raises(DefinitionInvalide) as erreur:
+        avec_valeurs_et_style(autres, "Texte")
+    assert str(erreur.value) == (
+        "agent principal absent : sophia ; valeurs et style sans destinataire"
+    )
+
+
+def test_section_vide_sans_agent_sophia_laisse_les_agents_inchanges():
+    autres = tuple(a for a in AGENTS if a.nom != "sophia")
+    assert avec_valeurs_et_style(autres, "") == autres
+    assert avec_valeurs_et_style((), "") == ()

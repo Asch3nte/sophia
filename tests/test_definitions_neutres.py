@@ -10,10 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from sophia.agents import AGENTS
+from sophia.agents import AGENTS, section_valeurs_et_style
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "sophia"
 PROMPTS = sorted((SRC / "prompts").glob("*.md"))
+# V0-3f1 : le gabarit de la personne vit dans docs/ (le fichier reel est hors depot).
+# Il reste sous la garde : c'est un texte livre que la personne copie, et son premier
+# commentaire n'entre jamais dans un prompt.
+EXEMPLE = SRC.parents[1] / "docs" / "valeurs_et_style.exemple.md"
 
 # Liste ecrite a la main, independante du code.
 OUTILS = [
@@ -32,7 +36,7 @@ MOTIF_OUTIL = re.compile(r"\b(?:" + "|".join(OUTILS) + r")\b")
 
 # Le texte de la personne est libre : il peut dire `Read` ou `Claude` sans rien
 # coupler au moteur. Ce qui se livre reste garde : le prompt sans la section de la
-# personne, et, dans valeurs_et_style.md, le gabarit, qui est son premier commentaire.
+# personne, et, dans l'exemple de docs/, le gabarit, qui est son premier commentaire.
 SECTION_DE_LA_PERSONNE = "\n## Valeurs et style de l'utilisateur\n"
 GABARIT = re.compile(r"\s*<!--.*?-->", re.DOTALL)
 
@@ -60,7 +64,8 @@ def tous_les_textes():
         yield from textes_de_definition(a).items()
     for p in PROMPTS:
         texte = p.read_text(encoding="utf-8")
-        yield p.name, gabarit_de(texte) if p.stem == "valeurs_et_style" else texte
+        yield p.name, texte
+    yield EXEMPLE.name, gabarit_de(EXEMPLE.read_text(encoding="utf-8"))
 
 
 def test_les_fichiers_de_prompts_existent():
@@ -82,9 +87,16 @@ def test_le_mot_claude_est_absent_des_definitions_et_prompts(nom, texte):
     assert "claude" not in texte.lower(), nom
 
 
+def test_le_paquet_ne_porte_plus_de_valeurs_et_style():
+    assert not [p for p in PROMPTS if p.stem == "valeurs_et_style"]
+
+
 def test_le_gabarit_livre_reste_sous_la_garde():
-    fichier = next(p for p in PROMPTS if p.stem == "valeurs_et_style")
-    assert "<!--" in gabarit_de(fichier.read_text(encoding="utf-8"))
+    texte = EXEMPLE.read_text(encoding="utf-8")
+    assert "<!--" in gabarit_de(texte)
+    # Le gabarit couvre tout ce que le fichier livre contient : copie telle quelle,
+    # il ne donne aucune section.
+    assert section_valeurs_et_style(texte) == ""
     assert MOTIF_OUTIL.search(gabarit_de("<!-- Read -->\nlibre"))
     assert "claude" in gabarit_de("<!-- Claude -->").lower()
 
