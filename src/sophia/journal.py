@@ -76,7 +76,7 @@ import struct
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -105,6 +105,13 @@ APPELANT_PRINCIPAL = "principal"
 
 _EMPREINTE = re.compile(r"h:[0-9a-f]{64}", re.ASCII)
 SESSION = re.compile(r"[0-9a-f][0-9a-f-]{0,63}", re.ASCII)
+# Identifiant complet d'une session (UUID en minuscules). Existe pour l'oubli anticipe
+# (decision Q3 du 2026-11-17) : le resumeur compare l'identifiant exact, un identifiant
+# plus court n'oublierait rien. Doit accepter tout `UUID_MOTEUR` de l'adaptateur du
+# moteur, sans l'importer (module neutre) ; l'accord est garde par un banc d'inclusion.
+SESSION_COMPLETE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
+)
 OUTIL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
 IDENTIFIANT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", re.ASCII)
 MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}", re.ASCII)
@@ -610,25 +617,22 @@ _ECRITURE = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLO
 _LECTURE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 
-def _ouvrir(
-    repertoire: Path, lire_attributs: LireAttributs, drapeaux: int = _ECRITURE
-) -> int:
-    """Ouvre le journal sous `repertoire`, et refuse ce qu'un tiers aurait pu poser.
+def _ouvrir_prive(repertoire: Path, nom: str, drapeaux: int) -> int:
+    """Ouvre `nom` sous `repertoire`, et refuse ce qu'un tiers aurait pu poser.
 
     Le repertoire est ouvert sans suivre de lien et le fichier ouvert relativement a
-    lui (`dir_fd`) : rien ne se substitue entre les deux. Par defaut lecture et
-    ecriture, sans `O_CREAT` : la queue se relit sur le meme descripteur que celui
-    qui ecrit ; `_LECTURE` pour qui ne fait que relire. `O_NONBLOCK` : un FIFO ne
-    bloque pas l'ouverture (`lecture.py`). Le fichier doit etre regulier, a ce
-    compte, en 0600, sans second lien dur, et porter `FS_APPEND_FL`, lu par
-    `lire_attributs` sur ce descripteur.
+    lui (`dir_fd`) : rien ne se substitue entre les deux. `O_NONBLOCK` (dans
+    `_ECRITURE` et `_LECTURE`) : un FIFO ne bloque pas l'ouverture (`lecture.py`). Le
+    repertoire doit etre a ce compte et ferme aux tiers ; le fichier regulier, a ce
+    compte, en 0600, sans second lien dur. L'attribut append-only n'est pas lu ici
+    (`_ouvrir`). `OSError` ou `ValueError`, descripteur ferme.
     """
     dossier = os.open(repertoire, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         etat = os.fstat(dossier)
         if etat.st_uid != os.geteuid() or stat.S_IMODE(etat.st_mode) & 0o077:
             raise ValueError("repertoire du journal ouvert aux tiers")
-        descripteur = os.open(FICHIER, drapeaux, 0o600, dir_fd=dossier)
+        descripteur = os.open(nom, drapeaux, 0o600, dir_fd=dossier)
     finally:
         os.close(dossier)
     try:
@@ -640,6 +644,23 @@ def _ouvrir(
             or etat.st_nlink != 1
         ):
             raise ValueError("journal qui n'est pas un fichier prive")
+    except BaseException:
+        os.close(descripteur)
+        raise
+    return descripteur
+
+
+def _ouvrir(
+    repertoire: Path, lire_attributs: LireAttributs, drapeaux: int = _ECRITURE
+) -> int:
+    """Ouvre le journal sous `repertoire`, avec les controles de `_ouvrir_prive`, et
+    exige `FS_APPEND_FL`, lu par `lire_attributs` sur le descripteur ouvert.
+
+    Par defaut lecture et ecriture, sans `O_CREAT` : la queue se relit sur le meme
+    descripteur que celui qui ecrit ; `_LECTURE` pour qui ne fait que relire.
+    """
+    descripteur = _ouvrir_prive(repertoire, FICHIER, drapeaux)
+    try:
         if not lire_attributs(descripteur) & FS_APPEND_FL:
             raise ValueError("journal sans l'attribut append-only")
     except BaseException:
@@ -703,6 +724,31 @@ def ecrire(
         raise JournalIndisponible(probleme)
 
 
+def _entrees_chainees(lignes: Iterable[bytes]) -> Iterator[Entree]:
+    """Les entrees de `lignes`, lues depuis le debut d'un journal, dans l'ordre.
+
+    Chaque element de `lignes` est une ligne lue comme par `readline(LIGNE_MAX + 1)` :
+    sa fin de ligne comprise, au plus `LIGNE_MAX + 1` octets. Chaque ligne doit etre
+    entiere, conforme et porter l'empreinte de la precedente, la premiere
+    `PREC_INITIAL` ; une ligne d'une version apres une ligne d'une version plus
+    recente est une alteration. `JournalAltere(numero)` sinon, `numero` comptant
+    depuis 1 : les entrees deja rendues ne valent rien sans la fin du parcours. Ce que
+    leve `lignes` traverse tel quel. Partage par `verifier_chaine` et
+    `sessions_oubliees`.
+    """
+    attendu = PREC_INITIAL
+    version_min = VERSION_SANS_PRINCIPAL
+    for numero, ligne in enumerate(lignes, start=1):
+        if len(ligne) > LIGNE_MAX or not ligne.endswith(b"\n"):
+            raise JournalAltere(numero)
+        relue = _relire(ligne[:-1])
+        if relue is None or relue[1] != attendu or relue[0] < version_min:
+            raise JournalAltere(numero)
+        version_min = relue[0]
+        attendu = hashlib.sha256(ligne[:-1]).hexdigest()
+        yield relue[2]
+
+
 def verifier_chaine(fichier: Path) -> int:
     """Nombre de lignes de `fichier` si la chaine tient, `JournalAltere` sinon.
 
@@ -712,24 +758,16 @@ def verifier_chaine(fichier: Path) -> int:
     une ligne entiere ne se voit pas (docstring du module). La chaine traverse les
     passages de `VERSION_SANS_PRINCIPAL` a `VERSION_SANS_ERREUR` puis a `VERSION` ;
     une ligne d'une version apres une ligne d'une version plus recente est une
-    alteration.
+    alteration (`_entrees_chainees`).
     """
     descripteur = os.open(fichier, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descripteur, "rb") as entree:
         if not stat.S_ISREG(os.fstat(descripteur).st_mode):
             raise JournalAltere(0)
-        attendu = PREC_INITIAL
-        version_min = VERSION_SANS_PRINCIPAL
         numero = 0
-        while ligne := entree.readline(LIGNE_MAX + 1):
+        lignes = iter(lambda: entree.readline(LIGNE_MAX + 1), b"")
+        for _ in _entrees_chainees(lignes):
             numero += 1
-            if len(ligne) > LIGNE_MAX or not ligne.endswith(b"\n"):
-                raise JournalAltere(numero)
-            relue = _relire(ligne[:-1])
-            if relue is None or relue[1] != attendu or relue[0] < version_min:
-                raise JournalAltere(numero)
-            version_min = relue[0]
-            attendu = hashlib.sha256(ligne[:-1]).hexdigest()
     return numero
 
 
@@ -994,3 +1032,139 @@ def relire_depuis(
         entrees.append(relue[2])
         attendu = hashlib.sha256(ligne).hexdigest()
     return tuple(entrees)
+
+
+# Octets lus par `pread` a chaque pas du parcours de `sessions_oubliees`. Choisi, non
+# mesure : un multiple de `LIGNE_MAX`.
+_MORCEAU_PARCOURS = 64 * LIGNE_MAX
+
+
+def _lignes_jusqu_a(descripteur: int, taille: int) -> Iterator[bytes]:
+    """Les lignes des `taille` premiers octets de `descripteur`, lues par `pread`,
+    comme les rendrait `readline(LIGNE_MAX + 1)` : fin de ligne comprise, au plus
+    `LIGNE_MAX + 1` octets, la derniere sans fin de ligne si le fichier n'en a pas.
+
+    Le curseur du descripteur n'est pas touche. Un `pread` vide avant `taille` (le
+    fichier a raccourci) : `JournalAltere(0)`, jamais une fin de parcours, qui rendrait
+    une liste partielle. Une `OSError` traverse.
+    """
+    tampon = b""
+    debut = 0
+    lu = 0
+    while True:
+        fin = tampon.find(b"\n", debut, debut + LIGNE_MAX + 1)
+        if fin != -1:
+            yield tampon[debut : fin + 1]
+            debut = fin + 1
+            continue
+        if len(tampon) - debut >= LIGNE_MAX + 1:
+            # Ligne trop longue : rendue tronquee, le parcours la refuse.
+            yield tampon[debut : debut + LIGNE_MAX + 1]
+            return
+        if lu >= taille:
+            if debut < len(tampon):
+                yield tampon[debut:]
+            return
+        morceau = os.pread(descripteur, min(_MORCEAU_PARCOURS, taille - lu), lu)
+        if not morceau:
+            raise JournalAltere(0)
+        lu += len(morceau)
+        tampon = tampon[debut:] + morceau
+        debut = 0
+
+
+def sessions_oubliees(
+    repertoire: Path,
+    *,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    horloge: Callable[[], float] = time.monotonic,
+) -> tuple[frozenset[str], Repere]:
+    """Les sessions qu'une ligne `oubli` du journal de `repertoire` designe, et le
+    `Repere` jusqu'auquel le journal a ete lu.
+
+    Le journal est la liste d'oubli : aucune autre n'existe (registre `sophia-v0-3`,
+    decision Q-G). Meme ouverture et memes controles que `reperer` ; sous verrou
+    partage : taille, et derniere ligne entiere et conforme (`_queue`) ; puis le
+    verrou est relache (`LOCK_UN`) et les octets de 0 a cette taille sont relus par
+    `pread`, sans verrou, ligne a ligne. Ils ne changent plus : le fichier porte
+    l'attribut append-only, controle a l'ouverture (`_ouvrir`), qui n'admet que
+    l'ajout (chattr(1), documente ; non mesure ici, faute de root) ; une ligne
+    arrivee apres le releve de la taille n'est pas lue, `relire_depuis(repere)` la
+    rendra. Toute la chaine est verifiee depuis le debut (`_entrees_chainees`, comme
+    `verifier_chaine`) : la liste n'est rendue que si chaque ligne est entiere,
+    conforme et chainee, jamais en partie, et jamais vide faute d'avoir pu lire.
+    Aucune borne d'octets : le fichier est lu en entier, par morceaux.
+
+    `JournalIndisponible` : ouverture, controle, verrou, lecture ou fermeture.
+    `JournalAltere` : derniere ligne non conforme, fichier raccourci pendant la
+    lecture (ligne 0), ou ligne non conforme ou mal chainee (son rang, depuis 1).
+
+    Piege de la rotation : un fichier neuf dont la premiere ligne porterait comme
+    `prec` la derniere empreinte du precedent (rotation chainee, `docs/EXPLOITATION.md`
+    §3.5, non codee) serait refuse ici a la ligne 1, ce parcours partant de
+    `PREC_INITIAL`. Et un fichier neuf ne porte pas les oublis du precedent : pas de
+    rotation sans report des oublis (meme section, `sophia-reporter-oublis`).
+    """
+    return _oublis_du_descripteur(
+        _ouvrir_relecture(repertoire, lire_attributs), horloge
+    )
+
+
+def sessions_oubliees_archive(
+    fichier: Path,
+    *,
+    horloge: Callable[[], float] = time.monotonic,
+) -> tuple[frozenset[str], Repere]:
+    """Comme `sessions_oubliees`, pour un journal archive par la rotation : le fichier
+    `fichier` lui-meme, et non `FICHIER` sous un repertoire.
+
+    Memes controles d'ouverture que le journal (`_ouvrir_prive` : repertoire parent a
+    ce compte et ferme aux tiers, fichier regulier a ce compte, 0600, un seul lien),
+    sauf l'attribut append-only, qui n'est pas exige (une archive n'a pas `+a` ;
+    la rotation est interdite aujourd'hui, `docs/EXPLOITATION.md` §3.5). Sans lui, les octets deja lus
+    peuvent changer sous ce compte ; la chaine, verifiee depuis `PREC_INITIAL`, le
+    voit, sauf une troncature sur une limite de ligne (docstring du module). Memes
+    exceptions que `sessions_oubliees`.
+    """
+    try:
+        descripteur = _ouvrir_prive(fichier.parent, fichier.name, _LECTURE)
+    except (OSError, ValueError) as erreur:
+        raise JournalIndisponible(
+            f"journal inaccessible ({type(erreur).__name__})"
+        ) from erreur
+    return _oublis_du_descripteur(descripteur, horloge)
+
+
+def _oublis_du_descripteur(
+    descripteur: int, horloge: Callable[[], float]
+) -> tuple[frozenset[str], Repere]:
+    """Le parcours de `sessions_oubliees` sur un journal deja ouvert en lecture, que
+    cette fonction ferme sur tous les chemins."""
+    try:
+        try:
+            _verrouiller_partage(descripteur, horloge)
+            etat = os.fstat(descripteur)
+            _queue(descripteur, etat.st_size)
+            fcntl.flock(descripteur, fcntl.LOCK_UN)
+        except OSError as erreur:
+            raise JournalIndisponible(
+                f"journal illisible ({type(erreur).__name__})"
+            ) from erreur
+        except ValueError as erreur:
+            raise JournalAltere(0) from erreur
+        oubliees = set()
+        try:
+            for entree in _entrees_chainees(_lignes_jusqu_a(descripteur, etat.st_size)):
+                if entree.evenement is Evenement.OUBLI:
+                    oubliees.add(entree.session)
+        except OSError as erreur:
+            raise JournalIndisponible(
+                f"journal illisible ({type(erreur).__name__})"
+            ) from erreur
+    except BaseException:
+        # L'exception en vol reste celle qui sort, meme si la fermeture echoue.
+        with suppress(OSError):
+            os.close(descripteur)
+        raise
+    _fermer_relecture(descripteur)
+    return frozenset(oubliees), Repere(etat.st_dev, etat.st_ino, etat.st_size)

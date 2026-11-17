@@ -3,18 +3,24 @@
 `sophia-oublier`, lance sous le compte de Sophia, avec `--memoire` (le repertoire des
 souvenirs) et `--journal` (le repertoire du journal), toutes deux requises, une
 fois, absolues et non vides, puis `--` et l'identifiant de la session dont le
-souvenir est a oublier, dans la grammaire `journal.SESSION`. Ni aide, ni
+souvenir est a oublier, dans la grammaire `journal.SESSION` ; une session dont aucune
+copie n'est presente doit etre un identifiant complet
+(`journal.SESSION_COMPLETE`, decision Q3 du 2026-11-17). Ni aide, ni
 abreviation, ni option repetee (`depot._Analyseur`). Aucun outil rendu au moteur ne
 la lance : le modele n'a pas `Bash` (`rendu_claude_code._REFUS_EXPLICITES`) et
 `rendu_claude_code.outils_de` ne rend que `Read`, `Agent(...)` et
 `StructuredOutput`. La lancer est la validation humaine de la suppression
 (registre `sophia-v0-3`, V0-3f2) : aucune confirmation n'est demandee (decision O2).
 
-Sequence, une fois, sans verrou ni relance (`souvenirs.oublier_souvenir`) : les
-copies de la session sont listees ; aucune, rien n'est journalise (code 3,
-decision O3) ; sinon une seule ligne `oubli` au journal pour toutes (decision O4),
-puis chaque copie est retiree. Si une copie a un autre lien dur, stderr le dit
-AVANT la ligne (`_prevenir`) : une interruption apres elle (SIGTERM, SIGHUP) ne le
+Sequence, une fois, sans relance : le verrou de la memoire est pris
+(`souvenirs.verrouiller_memoire`, `ATTENTE_MEMOIRE_S` au plus ; non obtenu, rien
+n'est journalise), puis, sous lui (`souvenirs.oublier_souvenir`), les copies de la
+session sont listees et une seule ligne `oubli` est ecrite au journal pour toutes
+(decision O4), meme sans copie : l'oubli est alors anticipe, et un resume a venir de
+la session la trouve au journal (decision Q1 du 2026-11-17, qui remplace O3).
+Puis chaque copie est retiree, et le verrou rendu avant tout message, sauf
+l'alerte qui suit. Si une copie a un autre lien dur, stderr le dit AVANT la ligne
+(`_prevenir`), verrou tenu : une interruption apres elle (SIGTERM, SIGHUP) ne le
 perd pas. Journal indisponible : rien n'est retire, mais la
 ligne peut etre ecrite (ecriture entiere, `fsync` en echec : `journal.ecrire`). Ce qui est
 promis : le souvenir n'est plus relu ni rendu depuis la memoire ; rien n'est efface
@@ -23,10 +29,12 @@ promis : le souvenir n'est plus relu ni rendu depuis la memoire ; rien n'est eff
 Codes de sortie (`Sortie`) : 0, oublie : chaque copie retiree sur stdout,
 `oublie <date>_<session>.json` ; 1, refus ou panne, ou oubli fait avec une copie qui
 avait un autre lien dur (decision O5) : stdout porte ce qui a ete retire, peut-etre
-rien, et stderr dit ce qui est sur (ligne ecrite, ou "peut etre ecrite") ; 2, arguments invalides, rien
-touche ; 3, aucun souvenir de cette session, rien touche ni journalise. stderr : un
-message fixe `sophia-oublier : ...`, un code ferme et le nom d'un errno au plus ;
-jamais un chemin, ni l'identifiant recu, ni le texte d'une exception.
+rien, et stderr dit ce qui est sur (ligne ecrite, ou "peut etre ecrite") ; memoire
+occupee (verrou non obtenu) : rien n'est journalise ; 2, arguments invalides, ou
+session sans copie qui n'est pas un identifiant du moteur, rien touche ni journalise ;
+3, aucun souvenir de cette session, oubli journalise : elle ne sera pas resumee.
+stderr : un message fixe `sophia-oublier : ...`, un code ferme et le nom d'un errno
+au plus ; jamais un chemin, ni l'identifiant recu, ni le texte d'une exception.
 """
 
 import enum
@@ -47,6 +55,7 @@ from sophia.depot import (
 from sophia.journal import (
     ABSENT,
     SESSION,
+    SESSION_COMPLETE,
     Constat,
     Entree,
     Evenement,
@@ -54,14 +63,24 @@ from sophia.journal import (
     SansObjet,
     ecrire,
 )
-from sophia.souvenirs import CodeOubli, Oubli, OubliRefuse, oublier_souvenir
+from sophia.magasin import _fermer
+from sophia.souvenirs import (
+    CodeOubli,
+    CodeVerrou,
+    Oubli,
+    OubliRefuse,
+    VerrouRefuse,
+    oublier_souvenir,
+    verrouiller_memoire,
+)
 
 _PROG = "sophia-oublier"
 _OPTIONS = ("--memoire", "--journal")
 
 
 class Sortie(enum.IntEnum):
-    """Codes de sortie ; 1 et 2 ont le sens de ceux de `sophia-reprendre`."""
+    """Codes de sortie ; 1 et 2 ont le sens de ceux de `sophia-reprendre`. `ABSENT` :
+    aucune copie, oubli journalise (anticipe)."""
 
     OUBLIE = 0
     REFUS = 1
@@ -86,7 +105,7 @@ def _entree(session: str) -> Entree:
     )
 
 
-def _cause(code: CodeOubli, cause: int | None) -> str:
+def _cause(code: CodeOubli | CodeVerrou, cause: int | None) -> str:
     """Le code ferme, suivi du nom de l'errno s'il y en a un."""
     if cause is None:
         return code.value
@@ -123,7 +142,16 @@ def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
 
     Les trois alertes se cumulent : refus (`relancer`), noms non listes sur stdout,
     contenu survivant sous un autre lien dur. Un refus ne masque pas les deux autres :
-    la relance ne retrouve plus les copies deja retirees (code 3)."""
+    la relance ne retrouve plus les copies deja retirees (code 3).
+
+    Aucune copie retiree et aucun refus : code 3, l'oubli est anticipe (decision Q1
+    du 2026-11-17)."""
+    if refus is None and not oubli.retires:
+        return _sortir(
+            f"{_PROG} : aucun souvenir de cette session, oubli journalise : "
+            "elle ne sera pas resumee",
+            Sortie.ABSENT,
+        )
     echec = _annoncer_retires(oubli)
     if refus is None and echec is None and not oubli.autres_liens:
         return Sortie.OUBLIE
@@ -160,34 +188,63 @@ def _executer(arguments: Sequence[str] | None) -> int:
     session = options.session
     if SESSION.fullmatch(session) is None:
         analyseur.error("session hors grammaire")
+    memoire = Path(options.memoire)
     journal = Path(options.journal)
     try:
-        oubli = oublier_souvenir(
-            Path(options.memoire),
-            session,
-            journaliser=lambda: ecrire(journal, _entree(session)),
-            prevenir=_prevenir,
-        )
-    except JournalIndisponible:
-        return _sortir(
-            f"{_PROG} : journal indisponible, rien n'est retire, "
-            "la ligne d'oubli peut etre ecrite",
-            Sortie.REFUS,
-        )
-    except OubliRefuse as refus:
-        if refus.oubli is not None:
-            return _rendre(refus.oubli, refus.code, refus.errno)
-        if refus.code is CodeOubli.ABSENT:
+        verrou = verrouiller_memoire(memoire)
+    except VerrouRefuse as refus:
+        if refus.code is CodeVerrou.OCCUPEE:
             return _sortir(
-                f"{_PROG} : aucun souvenir de cette session, rien n'est journalise",
-                Sortie.ABSENT,
+                f"{_PROG} : memoire occupee, rien n'est journalise, relancer",
+                Sortie.REFUS,
             )
         return _sortir(
             f"{_PROG} : {_cause(refus.code, refus.errno)}, "
             "rien n'est journalise ni retire",
             Sortie.REFUS,
         )
-    return _rendre(oubli, None, None)
+    except BaseException:  # noqa: BLE001 - interruption pendant l'attente du verrou.
+        # Ni ligne ni retrait avant le verrou : le message de `main` serait faux.
+        return _sortir(
+            f"{_PROG} : interrompu, rien n'est journalise ni retire, relancer",
+            Sortie.REFUS,
+        )
+    # Sous le verrou, l'oubli seul : les messages attendent qu'il soit rendu, sauf
+    # l'alerte de `_prevenir`, qui doit preceder la ligne.
+    issue: Oubli | JournalIndisponible | OubliRefuse
+    try:
+        issue = oublier_souvenir(
+            memoire,
+            session,
+            journaliser=lambda: ecrire(journal, _entree(session)),
+            prevenir=_prevenir,
+            anticipable=lambda valeur: SESSION_COMPLETE.fullmatch(valeur) is not None,
+        )
+    except (JournalIndisponible, OubliRefuse) as probleme:
+        issue = probleme
+    finally:
+        _fermer(verrou)
+    if isinstance(issue, JournalIndisponible):
+        return _sortir(
+            f"{_PROG} : journal indisponible, rien n'est retire, "
+            "la ligne d'oubli peut etre ecrite",
+            Sortie.REFUS,
+        )
+    if isinstance(issue, OubliRefuse):
+        if issue.oubli is not None:
+            return _rendre(issue.oubli, issue.code, issue.errno)
+        if issue.code is CodeOubli.ABSENT:
+            # Aucune copie et pas un identifiant du moteur (decision Q3).
+            return _sortir(
+                f"{_PROG} : arguments invalides, rien n'est journalise",
+                Sortie.ARGUMENTS,
+            )
+        return _sortir(
+            f"{_PROG} : {_cause(issue.code, issue.errno)}, "
+            "rien n'est journalise ni retire",
+            Sortie.REFUS,
+        )
+    return _rendre(issue, None, None)
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -203,7 +260,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
     except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.
         return _sortir(
-            f"{_PROG} : interrompu, des copies ont pu etre retirees, relancer",
+            f"{_PROG} : interrompu, l'oubli a pu etre journalise "
+            "et des copies retirees, relancer",
             Sortie.REFUS,
         )
 

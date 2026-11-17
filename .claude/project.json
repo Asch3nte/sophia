@@ -25,6 +25,9 @@
       "src/sophia/transcription_claude_code.py": "tests/test_transcription_claude_code.py",
       "tests/test_transcription_claude_code.py": "tests/test_transcription_claude_code.py",
       "src/sophia/resumeur_claude_code.py": "tests/test_resumeur_claude_code.py",
+      "src/sophia/oubli.py": "tests/test_oubli.py",
+      "src/sophia/reporter_oublis.py": "tests/test_reporter_oublis.py",
+      "tests/test_reporter_oublis.py": "tests/test_reporter_oublis.py",
       "src/sophia/": "tests/",
       "tests/": "tests/"
     },
@@ -40,7 +43,8 @@
     "Paiements : Sophia prepare, l'utilisateur signe. Suppressions et envois : validation humaine, refus par defaut sans reponse",
     "Rien n'est expose sur Internet : tout passe par le tailnet, sauf Remote Control, canal transitoire sortant via Anthropic jusqu'a la PWA",
     "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee",
-    "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur"
+    "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur",
+    "Le journal est la liste d'oubli : pas de rotation sans report des oublis"
   ],
   "zones_de_risque": [
     {"chemins": ["src/sophia/sortie_lecteur.py"], "signaux": ["entree-tierce", "invariant"], "niveau": 2, "raison": "contrat de sortie du Lecteur : JSON tiers, champs types seulement (avis expert V0-2a §6, valide le 2026-11-08)"},
@@ -63,9 +67,10 @@
     {"chemins": ["src/sophia/document.py"], "signaux": ["entree-tierce", "ressource"], "niveau": 2, "raison": "type et nom d'un document tiers, bornes de taille partagees par le depot et le vidage (registre sophia-sl4b2, cadrage SL4b2f du 2026-11-13)"},
     {"chemins": ["src/sophia/declenchement.py"], "signaux": ["concurrence", "temps", "entree-tierce", "etat-externe"], "niveau": 2, "raison": "sophia-deposer : depot puis un vidage sous verrou du Lecteur a attente bornee, aucune ecriture sur flux herite verrou tenu (registre sophia-sl4b2, decisions SL4b2f du 2026-11-13)"},
     {"chemins": ["src/sophia/sorties.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "relecture des sorties publiees pour Sophia : fichiers derives d'un document tiers, revalides contre SCHEMA_SORTIE, bornes, aucun texte (registre sophia-sl5, D6)"},
-    {"chemins": ["src/sophia/oubli.py"], "signaux": ["etat-externe", "invariant"], "niveau": 2, "raison": "sophia-oublier : ligne OUBLI au journal chaine puis retrait des souvenirs d'une session, echec ferme (registre sophia-v0-3, V0-3f2, decision de la personne du 2026-11-16)"},
+    {"chemins": ["src/sophia/oubli.py"], "signaux": ["etat-externe", "invariant", "concurrence"], "niveau": 2, "raison": "sophia-oublier : ligne OUBLI au journal chaine puis retrait des souvenirs d'une session, echec ferme (registre sophia-v0-3, V0-3f2, decision de la personne du 2026-11-16) ; sous verrou de la memoire, oubli anticipe sans copie (V0-3d2a, decisions Q1-Q3 du 2026-11-17)"},
+    {"chemins": ["src/sophia/reporter_oublis.py"], "signaux": ["etat-externe", "invariant", "concurrence"], "niveau": 2, "raison": "sophia-reporter-oublis : report des oublis d'un journal archive dans le neuf apres rotation, chaine de l'ancien verifiee, relecture si l'ancien change, inclusion verifiee ; pas de rotation sans report (registre sophia-v0-3, decision de la personne du 2026-11-17 apres passe hostile 1 V0-3d2a)"},
     {"chemins": ["src/sophia/transcription_claude_code.py"], "signaux": ["entree-tierce", "ressource", "etat-externe", "invariant"], "niveau": 2, "raison": "adaptateur de transcription du moteur (format non fige) : tours humains et texte de Sophia seuls (Q1 C), chaine parentUuid, echec ferme, bornes sans troncature (registre sophia-v0-3, decisions du 2026-11-15)"},
-    {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15)"},
+    {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant", "concurrence", "etat-externe"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15) ; verrou du repertoire de memoire entre oubli et ecriture (V0-3d2a, cadrage expert V0-3d2 §4)"},
     {"chemins": ["src/sophia/resumeur_claude_code.py"], "signaux": ["entree-tierce", "invariant", "etat-externe", "temps", "ressource"], "niveau": 2, "raison": "lancement -p du resumeur : transcription tierce en stdin, garde d'outils par drapeaux (M1), echeance et sortie bornees, souvenir rebati par notre code (registre sophia-v0-3, cadrage expert V0-3d, decisions du 2026-11-17)"},
     {"chemins": ["src/sophia/prompts/resumeur.md"], "signaux": ["invariant"], "niveau": 1, "raison": "prompt du resumeur : memoire par resumes, aucune extraction sur l'utilisateur (registre sophia-v0-3, cadrage expert V0-3d)"}
   ]

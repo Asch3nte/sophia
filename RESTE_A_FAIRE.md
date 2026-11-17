@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-17 (main@6dcd585 ; V0-3 EN COURS : V0-3b, c, d1, f1, f2 fusionnes, non deployes ; V0-3a clos ; **V0-3d2 prochain lot (A FAIRE)**, puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
+> Mis a jour le 2026-11-17 (main@86b7daa ; V0-3 EN COURS : V0-3b, c, d1, f1, f2 fusionnes, non deployes ; V0-3a clos ; **V0-3d2a (oubli anticipe + liste d'oubli) ecrit, teste, relu (normale + 3 passes hostiles C0 -> C0 -> C3), NON commite, NON fusionne** (branche `v0-3d2a-oubli-anticipe`) ; V0-3d2b (`sophia-resumer`) a faire ; chantier « Outil de rotation root du journal » ouvert (rotation INTERDITE d'ici la) ; puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -9,7 +9,7 @@
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44),
 > V0-3f2 (PR #46), V0-3c (PR #51) et V0-3d1 (PR #54) fusionnes, non deployes ; V0-3a clos ;
-> V0-3d2 puis V0-3e a faire.
+> V0-3d2a ecrit non fusionne, V0-3d2b puis V0-3e a faire.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -38,28 +38,48 @@
     (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
-  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1/d2 (b, c et d1 fusionnes). **V0-3e**
+  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c et d1 fusionnes). **V0-3e**
     reinjection (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste
     root ci-dessous. **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
-    - **V0-3d1 : reste** (d1 fusionne, PR #54, 2881f8a ; non deploye) : claude-security
-      **non lance** (confirmation de cout restee sans reponse).
-      Contenu fusionne : `agents.py`, `prompts/resumeur.md`, `resumeur_claude_code.py`,
-      `_lancer` avec stdin, `souvenirs.souvenir_present`, bancs.
-    - **V0-3d2** (commande `sophia-resumer`) : **A FAIRE** : `resumer.py`, liste d'oubli lue
-      dans le journal + oubli anticipe, verrou resumeur/oubli, docs, geste root
-      `/srv/sophia/resumeur` (sophia, 0700).
+    - **V0-3d2a** (oubli anticipe) : **ECRIT, TESTE, RELU, NON COMMITE, NON FUSIONNE** (branche
+      `v0-3d2a-oubli-anticipe`, base main@86b7daa, PR a ouvrir). Relu : normale + 3 passes
+      hostiles (C0 -> C0 -> C3, budget 3/3 consomme, pas de passe 4). Porte pre-commit :
+      PASS apres `reporter_oublis` (9730 reussis, 0 echec) ; **porte pre-commit finale (apres la
+      prose C5) : PASS** (9735 reussis, 0 echec, 2026-11-17). Contenu : liste d'oubli lue
+      dans le journal (`journal.sessions_oubliees`), verrou de la memoire
+      (`souvenirs.verrouiller_memoire`), `sophia-oublier` Q1-Q3 (oubli anticipe), brique
+      `sophia-reporter-oublis` (`reporter_oublis.py`, script dans `pyproject.toml`),
+      `docs/EXPLOITATION.md`, `docs/DOMAINE.md`, bancs. **Rotation du journal INTERDITE**
+      (procedure retiree d'`docs/EXPLOITATION.md`, renvoi registre H1, H5, H6) ; la brique est
+      gardee, appelee par aucune procedure. Les defauts C3 de la passe 3 et le reste sont au
+      chantier « Outil de rotation root du journal » (section A faire). **A valider par la
+      personne a la PR** (valeurs supposees, non posees) : attente du verrou de la memoire 10 s ;
+      invariant court du manifeste (`.claude/project.json` dit encore « pas de rotation sans
+      report des oublis » : a reformuler avec la rotation interdite).
+    - **V0-3d2b** (commande `sophia-resumer`) : **A FAIRE**. Contrat : registre « Cadrage expert
+      V0-3d2 » §1 (`resumer.py`, `--config --execution --memoire --journal --resumeur -- <session>`,
+      codes 0/1/2/3/4), `FENETRE_OUBLI_MAX` 4 Mio (S, a valider), geste root
+      `/srv/sophia/resumeur` (sophia, 0700), docs. **claude-security : un seul passage, a d2b,
+      couvrant aussi d1** (decision de la personne ; **non lance**). Points d2b (registre,
+      passe hostile 1) : fenetre recreation -> report du journal (un resume y ressusciterait un
+      oubli : refuser si le report n'est pas fait ? a cadrer) ; restauration d'un instantane ZFS
+      de la memoire ramene les souvenirs oublies = meme report, procedure a ecrire ; reparation
+      d'un journal altere non ecrite ; journal sans rotation ni borne -> ENOSPC sans reparation
+      ecrite (voir chantier rotation).
     - **Decisions de la personne (2026-11-16/17)**, registre « V0-3d resumeur + sophia-resumer » :
       modele `claude-haiku-5-5` ; borne d'entree 100 000 caracteres de l'entree citee, refus
       au-dela ; garde par drapeaux/env du moteur (`--tools StructuredOutput`,
       `--strict-mcp-config`, `CLAUDE_CODE_DISABLE_FILE_MENTIONS/CLAUDE_MDS/GIT_INSTRUCTIONS/WORKFLOWS=1`,
-      cwd vide dedie + regle des ancetres) ; journal = liste d'oubli + oubli anticipe (d2) ;
+      cwd vide dedie + regle des ancetres) ; journal = liste d'oubli + oubli anticipe (d2a) ;
       recos de l'expert retenues (session explicite, rattachement par index de tour, refus en
-      stderr + code, pas de fenetre, verrou en d2, oubli definitif, session reprise = residu).
-    - **A mesurer sur la VM en d2** : depot git a marqueur en ancetre avec/sans
+      stderr + code, pas de fenetre, verrou memoire en d2a, oubli definitif, session reprise = residu).
+    - **A mesurer sur la VM en d2b** : depot git a marqueur en ancetre avec/sans
       `GIT_INSTRUCTIONS` ; `ultracode` dans un tour ; `CLAUDE_MDS` sur `config_dir/CLAUDE.md` et
       `/etc/claude-code/CLAUDE.md` ; `_exiger_ancetres` sous sophia sur `/srv/sophia/resumeur` ;
-      non-regression de l'argv final (4 variables) sur le vrai moteur ; **origine des repertoires
+      non-regression de l'argv final (4 variables) sur le vrai moteur ; `flock` concurrents sur
+      `/srv/sophia/memoire` (deja mesure le 2026-11-17 : journal reel 26 lignes, `/srv/sophia`
+      ext4 local, `sudo` n'avale pas stdin sans `-i`) ; **origine des repertoires
       `-tmp-tmp-2m7GQTf50N-cwd/memory` et `-tmp-mesL12-EJzE1J-cwd/memory` apparus le 2026-11-17
       (~01:10 et 01:19) dans `/srv/sophia/config/projects/`, en mode 0775 (parent `projects` en
       0700)** : probablement des mesures VM de d1 avec cwd temporaire, non etabli ; umask du moteur
@@ -76,11 +96,11 @@
       AskUserQuestion (entree propre), depassement des bornes de texte (decision : pas de fenetre).
     - **Mesure corpus local** (moteur 2.1.325, comptes seuls) : ~45 % des transcriptions
       refusees (FORME_INCONNUE surtout) ; sessions avec commande `!`, suggestion acceptee ou
-      message tape pendant le travail (queued_command) refusees entieres -> V0-3d2 doit
-      journaliser les refus (sans contenu) pour qu'ils se voient (d1 : refus en stderr + code).
-    - **Pour V0-3d2** : `sophia-resumer` doit tourner sous le compte sophia (ouverture :
+      message tape pendant le travail (queued_command) refusees entieres -> V0-3d2b doit
+      journaliser les refus (sans contenu) pour qu'ils se voient (d2b ; d1 : refus en stderr + code).
+    - **Pour V0-3d2b** : `sophia-resumer` doit tourner sous le compte sophia (ouverture :
       proprietaire == euid, mode 0600) ; (conversion UTC -> date Bruxelles : traitee par d1,
-      non fusionnee) ; un tour de Sophia peut paraphraser un tool_result (residu accepte, couvert
+      fusionne) ; un tour de Sophia peut paraphraser un tool_result (residu accepte, couvert
       par l'isolement du resumeur + revalidation `souvenirs.py`).
     - **Residus declares** : vidage des cadres de traceback au mieux (signal/MemoryError pendant
       le vidage) ; tool_result AskUserQuestion sans son tool_use non detecte ; queue-operation
@@ -88,9 +108,9 @@
       passe de mutation ; claude-security non lance sur V0-3c (choix de l'orchestrateur, deux
       passes adverses faites).
   - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
-    - **O1** : la liste d'oubli est a fixer et a consulter en V0-3d2 (decision : le journal, plus
-      oubli anticipe ; non fait ; residu de resurrection :
-      un souvenir oublie pourrait etre recree par le resumeur).
+    - **O1** : la liste d'oubli (journal) et l'oubli anticipe sont ECRITS en V0-3d2a (non
+      fusionne) ; la consultation par le resumeur reste a faire en d2b (residu de resurrection :
+      un souvenir oublie pourrait etre recree par le resumeur tant que d2b ne la consulte pas).
     - **(personne, geste)** effacement reel : snapshots du NAS a purger (`docs/EXPLOITATION.md`
       §3.13) ; l'oubli du code ne retire pas les copies de snapshot.
     - Residus declares : lien pose entre `stat` et `unlink` non signale ; avertissement emis
@@ -115,10 +135,10 @@
       nouveau possible, a la personne, le releve J+1 etant clos.
     - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
       (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant V0-3e.
-    - **V0-3d2** : (date/session : voir d1, non fusionne) ; aucun appelant
+    - **V0-3d2b** : aucun appelant
       d'`ecrire_souvenir` n'arme d'alarme aujourd'hui : si V0-3d en arme une (SIGALRM), revoir
-      la fenetre post-link ; course PRESENT entre deux dates resolue en doublon (verrou a voir
-      si la commande peut tourner deux fois en parallele).
+      la fenetre post-link ; course PRESENT entre deux dates resolue en doublon (le verrou memoire de d2a
+      existe ; a verifier en d2b si la commande tourne deux fois en parallele).
     - **V0-3e** : budget SessionStart **par souvenir entier, jamais tronque** (souvenir
       maximal 37 364 o sur disque, jusqu'a 111 612 o dans l'objet) ; objet dedie de 4096 o =
       revision de la decision (A) (a inscrire dans `docs/DOMAINE.md` a ce lot) ; possiblement
@@ -745,7 +765,31 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   V0-2b2b SL4a1, point (c).
 - **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
   `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
-  precedent, rotation par root. Procedure provisoire : `docs/EXPLOITATION.md` §3.5.
+  precedent, rotation par root. **Rotation INTERDITE** tant que l'outil ci-dessous
+  n'existe pas : `docs/EXPLOITATION.md` n'a plus de procedure (retiree a V0-3d2a, non
+  fusionne) et dit pourquoi ; voir le chantier « Outil de rotation root du journal ».
+- **Outil de rotation root du journal** — a faire (ouvert a V0-3d2a ; la rotation est
+  interdite d'ici la). Conception retenue : `renameat2` `NOREPLACE` vers une archive root,
+  creation du neuf + `chattr +a`, puis report des oublis par `sophia-reporter-oublis`. Entree
+  (registre sophia-v0-3, passes hostiles de V0-3d2a) :
+  - **H1, H5, H6** (C0) : la procedure shell jouee par root dans un repertoire a `sophia`
+    ne peut pas garder l'invariant (arret au premier code 3, `mv` en echec suivi d'`install`
+    qui detruit le journal, nom d'archive previsible pose par `sophia`) ; a ne pas rejouer en shell.
+  - **H9** (prose corrigee, defaut de conception reste) : la brique exige un ancien journal et
+    son parent au compte `sophia` (`st_uid != geteuid`) ; une archive root est refusee, et une
+    archive au compte se reecrit par ce compte (levier H6) ; l'outil devra changer la brique
+    (descripteur ouvert par root, ou empreinte de la derniere ligne relevee par root) ou rouvrir H6.
+  - **H8, H10, H11** (C3, defauts connus de `sophia-reporter-oublis`) : H8 une session deja
+    presente avec copie restante et cause durable (TYPE, MODE, EPERM) arrete le report des
+    sessions absentes triees apres elle, a chaque relance (« relancer jusqu'au code 0 » ne termine pas
+    et ajoute une ligne par tour) ; H10 un ancien qui raccourcit entre deux tours rend un
+    compte negatif `-m` avec code 0 (refuser un releve non sur-ensemble du precedent) ; H11
+    `ecrit` reste faux si la ligne d'une session presente est ecrite sans copie comptee
+    (« rien n'est reporte » dit a tort).
+  - **Miroir r8** de H8 : une session ABSENTE a refus durable avant la ligne bloque de meme
+    les suivantes.
+  - **Points d2b** lies : fenetre recreation -> report, restauration d'instantane ZFS = meme
+    report, reparation d'un journal altere non ecrite (voir V0-3d2b).
 - **Mise a jour automatique du moteur** (a decider) : le moteur est installe sous
   le compte `sophia`, le lanceur ne la maitrise pas ; les cles lues dans 2.1.319
   sont a revoir a chaque version. **Reste ouvert (2026-11-10)** : les constats « lus »
