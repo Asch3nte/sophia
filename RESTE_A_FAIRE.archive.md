@@ -334,3 +334,8 @@
 ### En cours / V0-3 Memoire par resumes — archive le 2026-11-16
 
 - ~~**V0-3c** `transcription_claude_code.py` : FAIT SUR BRANCHE `v0-3c-transcription` (code + `tests/test_transcription_claude_code.py`), NON FUSIONNE, PR a ouvrir. Detail au registre sophia-v0-3, section V0-3c.~~ ✅ **fait** (2026-11-16) — PR #51, main@40255f6
+
+### En cours / V0-3 — archive le 2026-11-17
+
+- ~~V0-3a releve VM : releve J+1 (2026-11-17 11:33 CET, VM) : echantillon `-tmp-mesure-sl5b-p/975e5469-...jsonl` present et inchange (sophia:sophia 0600, 125890 o, mtime 2026-11-16 14:31:41) ; aucune purge du moteur a J+1 ; releve de structure fait le 2026-11-16~~ ✅ **fait** (2026-11-17) — comparaison taille+mtime seulement (pas de sha256 initial)
+- ~~V0-3d1 (agent resumeur + lancement : `agents.py`, `prompts/resumeur.md`, `resumeur_claude_code.py`, `_lancer` avec stdin, `souvenirs.souvenir_present`, `docs/EXPLOITATION.md`, bancs)~~ ✅ **fait** (2026-11-17) — PR #54, merge 6dcd585, commit 2881f8a ; non deploye ; claude-security non lance (reste dans l'actif)

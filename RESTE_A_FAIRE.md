@@ -1,15 +1,15 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-17 (main@529b146 ; V0-3 EN COURS : V0-3b (#42), V0-3c (#51), V0-3f1 (#44), V0-3f2 (#46) fusionnes, non deployes ; V0-3d decoupe en d1/d2 : **d1 ecrit, teste, relu, porte pre-commit PASS, NON commite, NON fusionne** (branche `v0-3d-resumeur`, PR a ouvrir) ; d2 a faire ; V0-3e ensuite ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
+> Mis a jour le 2026-11-17 (main@6dcd585 ; V0-3 EN COURS : V0-3b, c, d1, f1, f2 fusionnes, non deployes ; V0-3a clos ; **V0-3d2 prochain lot (A FAIRE)**, puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
 > (gestes VM, puis mesures cgroup, V8, D2). **VM a main@a0b042d** (moteur 2.1.322 ; managed
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
-> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44) et V0-3f2
-> (PR #46) et V0-3c (PR #51) fusionnes, non deployes ; V0-3d1 en cours de PR (non
-> fusionne), V0-3d2 et V0-3e a faire (V0-3a ouvert : releve J+1 du 2026-11-17).
+> non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44),
+> V0-3f2 (PR #46), V0-3c (PR #51) et V0-3d1 (PR #54) fusionnes, non deployes ; V0-3a clos ;
+> V0-3d2 puis V0-3e a faire.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -38,22 +38,14 @@
     (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
-  - **V0-3a releve VM** — OUVERT, reste le releve J+1 (2026-11-17 : fichier present et
-    inchange). Echantillon obtenu : VM, `/srv/sophia/config/projects/-tmp-mesure-sl5b-p/975e5469-6d5b-4d2e-af28-ab3b4c824533.jsonl`
-    (session du 2026-11-16). **Releve de structure sur echantillon FAIT le 2026-11-16**
-    (registre sophia-v0-3, section « Releve V0-3a sur echantillon (VM, 2026-11-16) »). Ne pas
-    lancer `mesure-sl5b fin` avant le releve J+1 (il supprime les transcriptions).
-    `/srv/sophia/memoire` n'existe pas (constat du 2026-11-15).
-  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1/d2 (b et c fusionnes). **V0-3e**
+  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1/d2 (b, c et d1 fusionnes). **V0-3e**
     reinjection (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste
     root ci-dessous. **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
-    - **V0-3d1** (agent resumeur + lancement) : **EN COURS, NON COMMITE, NON FUSIONNE**
-      (branche `v0-3d-resumeur`, PR a ouvrir). Ecrit, teste, relu (normale + 3 passes
-      hostiles), porte pre-commit PASS. Contenu : `agents.py`, `prompts/resumeur.md`,
-      `resumeur_claude_code.py`, `_lancer` avec stdin (`lecteur_claude_code.py`),
-      `souvenirs.souvenir_present`, `docs/EXPLOITATION.md`, bancs. claude-security : en cours
-      de lancement apres commit (resultat a inscrire ici).
+    - **V0-3d1 : reste** (d1 fusionne, PR #54, 2881f8a ; non deploye) : claude-security
+      **non lance** (confirmation de cout restee sans reponse).
+      Contenu fusionne : `agents.py`, `prompts/resumeur.md`, `resumeur_claude_code.py`,
+      `_lancer` avec stdin, `souvenirs.souvenir_present`, bancs.
     - **V0-3d2** (commande `sophia-resumer`) : **A FAIRE** : `resumer.py`, liste d'oubli lue
       dans le journal + oubli anticipe, verrou resumeur/oubli, docs, geste root
       `/srv/sophia/resumeur` (sophia, 0700).
@@ -67,7 +59,11 @@
     - **A mesurer sur la VM en d2** : depot git a marqueur en ancetre avec/sans
       `GIT_INSTRUCTIONS` ; `ultracode` dans un tour ; `CLAUDE_MDS` sur `config_dir/CLAUDE.md` et
       `/etc/claude-code/CLAUDE.md` ; `_exiger_ancetres` sous sophia sur `/srv/sophia/resumeur` ;
-      non-regression de l'argv final (4 variables) sur le vrai moteur.
+      non-regression de l'argv final (4 variables) sur le vrai moteur ; **origine des repertoires
+      `-tmp-tmp-2m7GQTf50N-cwd/memory` et `-tmp-mesL12-EJzE1J-cwd/memory` apparus le 2026-11-17
+      (~01:10 et 01:19) dans `/srv/sophia/config/projects/`, en mode 0775 (parent `projects` en
+      0700)** : probablement des mesures VM de d1 avec cwd temporaire, non etabli ; umask du moteur
+      qui cree des repertoires 0775 ; nettoyage a la personne.
   - **Restes de V0-3c** (V0-3c fusionne, PR #51, main@40255f6 ; non deploye) :
     - **Dette d'outillage** : la carte `tests.unites` ne rattache pas les gardes transversales (ex. `tests/test_definitions_neutres.py`, liste des adaptateurs) a un nouveau module : faux negatif du delta vu au pre-push de V0-3c.
     - **(personne + agent de releve)** echantillon complementaire sur la VM : Remote Control
@@ -114,10 +110,9 @@
       parent et ACL non examines, copie rendue `run/.claude/agents/sophia.md` modifiable entre
       lancements, autres agents sous sophia peuvent lire le fichier.
   - **Restes ouverts de V0-3** :
-    - **(personne)** releve J+1 de V0-3a le 2026-11-17 (fichier d'echantillon present et
-      inchange) ; ne pas lancer `mesure-sl5b fin` avant. Echantillon obtenu et releve de
-      structure fait le 2026-11-16 ; V0-3c n'attend plus. Echantillons complementaires
-      (sous-agents, compaction auto, images, autres versions du moteur) : non vus.
+    - **V0-3a, echantillons complementaires** (sous-agents, compaction auto, images, autres
+      versions du moteur) : non vus. `mesure-sl5b fin` (supprime les transcriptions) est de
+      nouveau possible, a la personne, le releve J+1 etant clos.
     - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
       (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant V0-3e.
     - **V0-3d2** : (date/session : voir d1, non fusionne) ; aucun appelant
