@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-17 (main@86b7daa ; V0-3 EN COURS : V0-3b, c, d1, f1, f2 fusionnes, non deployes ; V0-3a clos ; **V0-3d2a (oubli anticipe + liste d'oubli) ecrit, teste, relu (normale + 3 passes hostiles C0 -> C0 -> C3), NON commite, NON fusionne** (branche `v0-3d2a-oubli-anticipe`) ; V0-3d2b (`sophia-resumer`) a faire ; chantier « Outil de rotation root du journal » ouvert (rotation INTERDITE d'ici la) ; puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
+> Mis a jour le 2026-11-17 (main@638a955 ; V0-3 EN COURS : V0-3b, c, d1, d2a, f1, f2 fusionnes, non deployes ; V0-3a clos ; **V0-3d2b (`sophia-resumer`) = prochain lot**, a faire ; chantier « Outil de rotation root du journal » ouvert (rotation INTERDITE d'ici la) ; puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -8,8 +8,8 @@
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44),
-> V0-3f2 (PR #46), V0-3c (PR #51) et V0-3d1 (PR #54) fusionnes, non deployes ; V0-3a clos ;
-> V0-3d2a ecrit non fusionne, V0-3d2b puis V0-3e a faire.
+> V0-3f2 (PR #46), V0-3c (PR #51), V0-3d1 (PR #54) et V0-3d2a (PR #56) fusionnes, non deployes ; V0-3a clos ;
+> V0-3d2b (prochain lot) puis V0-3e a faire.
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -38,25 +38,16 @@
     (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
-  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c et d1 fusionnes). **V0-3e**
+  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1 et d2a fusionnes). **V0-3e**
     reinjection (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste
     root ci-dessous. **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
-    - **V0-3d2a** (oubli anticipe) : **ECRIT, TESTE, RELU, NON COMMITE, NON FUSIONNE** (branche
-      `v0-3d2a-oubli-anticipe`, base main@86b7daa, PR a ouvrir). Relu : normale + 3 passes
-      hostiles (C0 -> C0 -> C3, budget 3/3 consomme, pas de passe 4). Porte pre-commit :
-      PASS apres `reporter_oublis` (9730 reussis, 0 echec) ; **porte pre-commit finale (apres la
-      prose C5) : PASS** (9735 reussis, 0 echec, 2026-11-17). Contenu : liste d'oubli lue
-      dans le journal (`journal.sessions_oubliees`), verrou de la memoire
-      (`souvenirs.verrouiller_memoire`), `sophia-oublier` Q1-Q3 (oubli anticipe), brique
-      `sophia-reporter-oublis` (`reporter_oublis.py`, script dans `pyproject.toml`),
-      `docs/EXPLOITATION.md`, `docs/DOMAINE.md`, bancs. **Rotation du journal INTERDITE**
-      (procedure retiree d'`docs/EXPLOITATION.md`, renvoi registre H1, H5, H6) ; la brique est
-      gardee, appelee par aucune procedure. Les defauts C3 de la passe 3 et le reste sont au
-      chantier « Outil de rotation root du journal » (section A faire). **A valider par la
-      personne a la PR** (valeurs supposees, non posees) : attente du verrou de la memoire 10 s ;
-      invariant court du manifeste (`.claude/project.json` dit encore « pas de rotation sans
-      report des oublis » : a reformuler avec la rotation interdite).
+    - **V0-3d2a** (oubli anticipe) : FUSIONNE (PR #56, 638a955, 2026-11-17), **non deploye** ; entree
+      archivee. Reste ouvert, **acceptees a la fusion, supposees** (non validees par une mesure) :
+      attente du verrou de la memoire 10 s ; invariant court du manifeste (`.claude/project.json`
+      dit encore « pas de rotation sans report des oublis » : a reformuler, rotation interdite).
+      Rotation du journal INTERDITE : voir le chantier « Outil de rotation root du journal »
+      (section A faire), inchange.
     - **V0-3d2b** (commande `sophia-resumer`) : **A FAIRE**. Contrat : registre « Cadrage expert
       V0-3d2 » §1 (`resumer.py`, `--config --execution --memoire --journal --resumeur -- <session>`,
       codes 0/1/2/3/4), `FENETRE_OUBLI_MAX` 4 Mio (S, a valider), geste root
@@ -108,8 +99,8 @@
       passe de mutation ; claude-security non lance sur V0-3c (choix de l'orchestrateur, deux
       passes adverses faites).
   - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
-    - **O1** : la liste d'oubli (journal) et l'oubli anticipe sont ECRITS en V0-3d2a (non
-      fusionne) ; la consultation par le resumeur reste a faire en d2b (residu de resurrection :
+    - **O1** : la liste d'oubli (journal) et l'oubli anticipe sont fusionnes en V0-3d2a (PR #56, non
+      deploye) ; la consultation par le resumeur reste a faire en d2b (residu de resurrection :
       un souvenir oublie pourrait etre recree par le resumeur tant que d2b ne la consulte pas).
     - **(personne, geste)** effacement reel : snapshots du NAS a purger (`docs/EXPLOITATION.md`
       §3.13) ; l'oubli du code ne retire pas les copies de snapshot.
@@ -766,8 +757,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Rotation du journal** : non implementee (`verifier_chaine` part toujours du
   `prec` initial) ; conception : premiere ligne du nouveau fichier chainee au
   precedent, rotation par root. **Rotation INTERDITE** tant que l'outil ci-dessous
-  n'existe pas : `docs/EXPLOITATION.md` n'a plus de procedure (retiree a V0-3d2a, non
-  fusionne) et dit pourquoi ; voir le chantier « Outil de rotation root du journal ».
+  n'existe pas : `docs/EXPLOITATION.md` n'a plus de procedure (retiree a V0-3d2a, fusionne,
+  PR #56) et dit pourquoi ; voir le chantier « Outil de rotation root du journal ».
 - **Outil de rotation root du journal** — a faire (ouvert a V0-3d2a ; la rotation est
   interdite d'ici la). Conception retenue : `renameat2` `NOREPLACE` vers une archive root,
   creation du neuf + `chattr +a`, puis report des oublis par `sophia-reporter-oublis`. Entree
