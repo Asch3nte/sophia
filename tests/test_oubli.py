@@ -14,12 +14,17 @@ jamais par une attente.
 """
 
 import errno
+import fcntl
+import functools
+import inspect
 import json
+import math
 import os
 import socket
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import traceback
 from datetime import date as Date
@@ -33,31 +38,49 @@ from sophia.journal import (
     FICHIER,
     FS_APPEND_FL,
     JournalIndisponible,
+    sessions_oubliees,
     verifier_chaine,
 )
 from sophia.journal import ecrire as ecrire_journal
 from sophia.souvenirs import (
+    ATTENTE_MEMOIRE_S,
     MAX_ENTREES,
+    PAS_VERROU_MEMOIRE_S,
     CodeOubli,
+    CodeVerrou,
     Oubli,
     OubliRefuse,
+    VerrouRefuse,
     canonique_souvenir,
     ecrire_souvenir,
     nom_souvenir,
     oublier_souvenir,
     relire_souvenirs,
     valider_souvenir,
+    verrouiller_memoire,
 )
 
 RACINE_DEPOT = Path(__file__).resolve().parents[1]
 PREFIXE = "sophia-oublier : "
 ARGUMENTS = PREFIXE + "arguments invalides\n"
-ABSENT_MSG = PREFIXE + "aucun souvenir de cette session, rien n'est journalise\n"
+# V0-3d2a (decision Q1 du 2026-11-17) : sans copie, l'oubli est anticipe et journalise.
+ABSENT_MSG = (
+    PREFIXE
+    + "aucun souvenir de cette session, oubli journalise : elle ne sera pas resumee\n"
+)
 INDISPONIBLE = (
     PREFIXE
     + "journal indisponible, rien n'est retire, la ligne d'oubli peut etre ecrite\n"
 )
-INTERROMPU = PREFIXE + "interrompu, des copies ont pu etre retirees, relancer\n"
+# ABSENT non anticipable (aucune copie, pas un identifiant du moteur), apres verrou.
+ARGUMENTS_ABSENT = PREFIXE + "arguments invalides, rien n'est journalise\n"
+# Interruption apres le verrou obtenu : la ligne a pu etre ecrite, des copies retirees.
+INTERROMPU = (
+    PREFIXE
+    + "interrompu, l'oubli a pu etre journalise et des copies retirees, relancer\n"
+)
+# Interruption pendant l'attente du verrou : rien n'a ete fait.
+INTERROMPU_AVANT = PREFIXE + "interrompu, rien n'est journalise ni retire, relancer\n"
 AVERT = (
     PREFIXE + "attention, {} fichier(s) ont un autre lien dur : "
     "si l'oubli se poursuit, le contenu survit sous un autre nom\n"
@@ -66,6 +89,8 @@ LIEN = ", mais {} avai(en)t un autre lien dur : le contenu survit sous un autre 
 RESUME = "Nous avons parle du jardin partage et de la recolte des courges."
 
 S = "5e55a0-1c"
+# V0-3d2a (decision Q3) : sans copie, seul un identifiant du moteur est admis.
+U = "5e55a01c-0000-4000-8000-0000000000c1"
 AUTRE = "5e55a0-1cd"  # S en est un prefixe : jamais touchee
 DATE_1 = "2003-02-01"
 DATE_2 = "2004-05-06"
@@ -227,21 +252,22 @@ def test_un_doublon_retire_toutes_les_copies_sous_une_seule_ligne(memoire):
     assert set(os.listdir(memoire)) == autour
 
 
-def test_aucune_copie_est_absent_sans_journaliser(memoire):
+# V0-3d2a (cadrage V0-3d2 §3, decision Q1) : la bibliotheque sans `anticipable`
+# journalise l'oubli d'une session sans copie (oubli anticipe), une seule fois.
+def test_aucune_copie_journalise_une_fois_et_rend_un_oubli_vide(memoire):
     voisins(memoire)
     avant = instantane(memoire)
     j = Journaliser(memoire)
-    erreur = refus(memoire, journaliser=j)
-    assert erreur.code is CodeOubli.ABSENT
-    assert erreur.oubli is None
-    assert j.appels == 0
+    assert oublier(memoire, journaliser=j) == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
     assert instantane(memoire) == avant
 
 
-def test_une_memoire_vide_est_absent(memoire):
+def test_une_memoire_vide_journalise_l_oubli_anticipe(memoire):
     j = Journaliser(memoire)
-    assert refus(memoire, journaliser=j).code is CodeOubli.ABSENT
-    assert j.appels == 0
+    assert oublier(memoire, journaliser=j) == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
+    assert os.listdir(memoire) == []
 
 
 @pytest.mark.parametrize(
@@ -665,25 +691,48 @@ def test_commande_oublie_toutes_les_copies_code_zero(
         assert interdit not in texte
 
 
-def test_commande_sans_copie_code_trois_rien_journalise(
+# V0-3d2a (decisions Q1 et Q3) : sans copie, un identifiant du moteur est journalise
+# (code 3), toute autre session est un argument invalide (2), rien journalise.
+def test_commande_sans_copie_code_trois_et_une_ligne_d_oubli(
     memoire, journal, append_only, capfd, tmp_path
 ):
     voisins(memoire)
     avant = instantane(memoire)
-    code, out, err = lancer(capfd, argv(memoire, journal))
+    code, out, err = lancer(capfd, argv(memoire, journal, U))
     assert code == commande.Sortie.ABSENT == 3
     assert (out, err) == ("", ABSENT_MSG)
+    (ligne,) = lignes(journal)
+    donnees = json.loads(ligne)
+    assert (donnees["evenement"], donnees["session"]) == ("oubli", U)
+    assert verifier_chaine(journal / FICHIER) == 1
+    assert instantane(memoire) == avant
+    propre(err, tmp_path, U)
+
+
+def test_commande_sans_copie_non_uuid_code_deux_rien_journalise(
+    memoire, journal, append_only, capfd
+):
+    voisins(memoire)  # dont une copie d'AUTRE, dont S est un prefixe
+    avant = instantane(memoire)
+    assert lancer(capfd, argv(memoire, journal)) == (2, "", ARGUMENTS_ABSENT)
     assert (journal / FICHIER).read_bytes() == b""
     assert instantane(memoire) == avant
 
 
-def test_commande_relancee_apres_succes_rend_trois_sans_nouvelle_ligne(
-    memoire, journal, append_only, capfd
+@pytest.mark.parametrize(
+    ("session", "attendu"),
+    [(U, (3, "", ABSENT_MSG)), (S, (2, "", ARGUMENTS_ABSENT))],
+    ids=["uuid", "non-uuid"],
+)
+def test_commande_relancee_apres_succes(
+    memoire, journal, append_only, capfd, session, attendu
 ):
-    poser_souvenir(memoire)
-    assert lancer(capfd, argv(memoire, journal))[0] == 0
-    assert lancer(capfd, argv(memoire, journal)) == (3, "", ABSENT_MSG)
-    assert len(lignes(journal)) == 1
+    poser_souvenir(memoire, session=session)
+    assert lancer(capfd, argv(memoire, journal, session))[0] == 0
+    assert lancer(capfd, argv(memoire, journal, session)) == attendu
+    # Un identifiant du moteur : une nouvelle ligne (oubli anticipe redit) ; sinon
+    # rien de plus.
+    assert len(lignes(journal)) == (2 if session == U else 1)
 
 
 def test_commande_sans_double_tiret_accepte_la_session(
@@ -979,13 +1028,36 @@ def _processus(tmp_path, arguments):
     )
 
 
+# Le point d'entree reel, le nom `ecrire` remplace comme dans `append_only` : seul
+# root pose l'attribut append-only, et le code 3 exige maintenant une ligne ecrite.
+_AJOUT_SEUL = (
+    "from sophia import oubli, journal; "
+    "oubli.ecrire = lambda r, e: journal.ecrire("
+    "r, e, lire_attributs=lambda fd: journal.FS_APPEND_FL); "
+    "oubli.point_d_entree()"
+)
+
+
 def test_le_processus_rend_deux_trois_et_un_par_son_code_de_sortie(
     memoire, journal, tmp_path
 ):
     fini = _processus(tmp_path, argv(memoire, journal, "5E55"))
     assert (fini.returncode, fini.stdout, fini.stderr) == (2, "", ARGUMENTS)
+    # Sans copie, pas un identifiant du moteur : 2 (decision Q3).
     fini = _processus(tmp_path, argv(memoire, journal))
+    assert (fini.returncode, fini.stdout, fini.stderr) == (2, "", ARGUMENTS_ABSENT)
+    assert (journal / FICHIER).read_bytes() == b""
+    # Sans copie, identifiant du moteur : 3, une ligne (decision Q1).
+    fini = subprocess.run(
+        [sys.executable, "-c", _AJOUT_SEUL, *argv(memoire, journal, U)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     assert (fini.returncode, fini.stdout, fini.stderr) == (3, "", ABSENT_MSG)
+    assert len(lignes(journal)) == 1
     copie = poser_souvenir(memoire)
     # Journal reel sans attribut append-only : indisponible, rien retire.
     fini = _processus(tmp_path, argv(memoire, journal))
@@ -1595,3 +1667,1060 @@ def test_h2_commande_memoire_sans_w_ou_x_code_un_sans_ligne_souvenir_intact(
     releve = relire_souvenirs(memoire, maximum=16, aujourd_hui=Date(2003, 2, 2))
     assert [x.session for x in releve.souvenirs] == [S]
     propre(err, tmp_path)
+
+
+# --- V0-3d2a : verrou de la memoire (`verrouiller_memoire`) ----------------------------
+#
+# Contrat : registre sophia-v0-3, « Cadrage expert V0-3d2 » §4 et « Implementation
+# V0-3d2a / Contrat observable ». Le temps est injecte (`horloge`, `sommeil`) : aucune
+# vraie attente de 10 s. Les autres porteurs du verrou sont un second descripteur du
+# meme processus ou un `python -c` qui n'ouvre que la memoire sous `tmp_path`.
+
+
+def fds() -> set[str]:
+    """Descripteurs ouverts, sans celui que le listage de /proc ouvre pour lui-meme."""
+
+    def ouvert(fd: str) -> bool:
+        try:
+            os.fstat(int(fd))
+        except OSError:
+            return False
+        return True
+
+    return {fd for fd in os.listdir("/proc/self/fd") if ouvert(fd)}
+
+
+class Temps:
+    """Horloge et sommeil injectes : le sommeil avance l'horloge (sauf `fixe`), et
+    `rappel(n)` est appele apres le n-ieme sommeil (une course deterministe)."""
+
+    def __init__(self, rappel=None, *, fixe=False, recule=False):
+        self.t = 1000.0
+        self.sommeils: list[float] = []
+        self.rappel = rappel
+        self.fixe = fixe
+        self.recule = recule
+
+    def horloge(self) -> float:
+        return self.t
+
+    def sommeil(self, duree: float) -> None:
+        self.sommeils.append(duree)
+        if len(self.sommeils) > 100_000:
+            raise AssertionError("attente sans borne")
+        if self.recule:
+            self.t -= 5.0
+        elif not self.fixe:
+            self.t += duree
+        if self.rappel is not None:
+            self.rappel(len(self.sommeils))
+
+
+def jamais(_duree):
+    raise AssertionError("sommeil inattendu")
+
+
+def occupee_par_un_autre(memoire: Path) -> bool:
+    """Vrai si une seconde ouverture du repertoire ne prend pas le verrou exclusif."""
+    fd = os.open(memoire, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def refus_verrou(memoire, fermes=(), **kw) -> VerrouRefuse:
+    """Le refus, sans descripteur laisse ouvert (`fermes` : ceux que la course du
+    banc ferme elle-meme pendant l'appel)."""
+    kw.setdefault("sommeil", jamais)
+    avant = fds() - {str(fd) for fd in fermes}
+    with pytest.raises(VerrouRefuse) as info:
+        verrouiller_memoire(memoire, **kw)
+    assert fds() == avant
+    erreur = info.value
+    assert erreur.__cause__ is None and erreur.__context__ is None
+    return erreur
+
+
+def test_verrou_valeurs_par_defaut():
+    assert ATTENTE_MEMOIRE_S == 10.0
+    parametres = inspect.signature(verrouiller_memoire).parameters
+    assert parametres["attente"].default == ATTENTE_MEMOIRE_S
+    assert parametres["horloge"].default is time.monotonic
+    assert parametres["sommeil"].default is time.sleep
+    assert 0 < PAS_VERROU_MEMOIRE_S <= ATTENTE_MEMOIRE_S
+
+
+def test_verrou_rend_un_descripteur_du_repertoire_cloexec_qui_le_tient(memoire):
+    fd = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        etat = os.fstat(fd)
+        assert stat.S_ISDIR(etat.st_mode)
+        assert (etat.st_dev, etat.st_ino) == (
+            memoire.stat().st_dev,
+            memoire.stat().st_ino,
+        )
+        assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+        # L'objet verrouille est le repertoire meme : aucun fichier n'y entre.
+        assert occupee_par_un_autre(memoire)
+        assert os.listdir(memoire) == []
+    finally:
+        os.close(fd)
+    assert not occupee_par_un_autre(memoire)
+
+
+def test_verrou_exclut_un_second_descripteur_puis_la_fermeture_le_libere(memoire):
+    premier = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        assert refus_verrou(memoire, attente=0).code is CodeVerrou.OCCUPEE
+    finally:
+        os.close(premier)
+    second = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    os.close(second)
+
+
+PORTEUR = """
+import os, sys
+from pathlib import Path
+from sophia.souvenirs import verrouiller_memoire
+fd = verrouiller_memoire(Path(sys.argv[1]), attente=0)
+os.write(1, b"pret\\n")
+sys.stdin.read()
+"""
+
+ESSAYEUR = """
+import os, sys
+from pathlib import Path
+from sophia.souvenirs import VerrouRefuse, verrouiller_memoire
+try:
+    os.close(verrouiller_memoire(Path(sys.argv[1]), attente=0))
+except VerrouRefuse as refus:
+    print(refus.code.value)
+else:
+    print("pris")
+"""
+
+
+def test_verrou_exclut_un_autre_processus_et_sa_mort_le_libere(memoire):
+    porteur = subprocess.Popen(
+        [sys.executable, "-c", PORTEUR, str(memoire)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert porteur.stdout.readline() == b"pret\n"
+        assert refus_verrou(memoire, attente=0).code is CodeVerrou.OCCUPEE
+        porteur.kill()  # mort du porteur, sans fermeture explicite
+        porteur.wait(timeout=30)
+        os.close(verrouiller_memoire(memoire, attente=0, sommeil=jamais))
+    finally:
+        if porteur.poll() is None:
+            porteur.kill()
+            porteur.wait(timeout=30)
+        porteur.stdin.close()
+        porteur.stdout.close()
+
+
+def test_verrou_tenu_ici_est_refuse_a_un_autre_processus(memoire):
+    def essayer():
+        return subprocess.run(
+            [sys.executable, "-c", ESSAYEUR, str(memoire)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        ).stdout
+
+    fd = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        assert essayer() == "occupee\n"
+    finally:
+        os.close(fd)
+    assert essayer() == "pris\n"
+
+
+@pytest.mark.parametrize("attente", [0.35, 2.0, ATTENTE_MEMOIRE_S])
+def test_verrou_tenu_jusqu_a_l_echeance_est_occupee(memoire, attente):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    temps = Temps()
+    debut = time.monotonic()
+    try:
+        erreur = refus_verrou(
+            memoire, attente=attente, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    finally:
+        os.close(porteur)
+    assert erreur.code is CodeVerrou.OCCUPEE and erreur.errno is None
+    # L'attente se mesure sur l'horloge injectee : ni abandon avant l'echeance, ni
+    # sommeil au-dela ; chaque pas au plus `PAS_VERROU_MEMOIRE_S`.
+    total = math.fsum(temps.sommeils)
+    assert total <= attente + 1e-9
+    assert total >= attente - PAS_VERROU_MEMOIRE_S - 1e-9
+    assert all(0 < pas <= PAS_VERROU_MEMOIRE_S + 1e-9 for pas in temps.sommeils)
+    assert time.monotonic() - debut < 5
+
+
+@pytest.mark.parametrize("derive", ["fixe", "recule"])
+def test_verrou_une_horloge_qui_n_avance_pas_ne_rend_pas_l_attente_infinie(
+    memoire, derive
+):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    temps = Temps(**{derive: True})
+    try:
+        erreur = refus_verrou(
+            memoire, attente=1.0, horloge=temps.horloge, sommeil=temps.sommeil
+        )
+    finally:
+        os.close(porteur)
+    assert erreur.code is CodeVerrou.OCCUPEE
+    assert math.fsum(temps.sommeils) <= 1.0 + 1e-9
+
+
+def test_verrou_attente_nulle_un_seul_essai_sans_sommeil(memoire):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        assert refus_verrou(memoire, attente=0.0).code is CodeVerrou.OCCUPEE
+    finally:
+        os.close(porteur)
+
+
+def test_verrou_libere_pendant_l_attente_est_pris(memoire):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def rappel(n):
+        if n == 3:
+            os.close(porteur)
+
+    temps = Temps(rappel)
+    fd = verrouiller_memoire(
+        memoire, attente=5.0, horloge=temps.horloge, sommeil=temps.sommeil
+    )
+    try:
+        assert len(temps.sommeils) == 3
+        assert occupee_par_un_autre(memoire)
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("attente", ["1", None, True, [1], b"1", 1j], ids=repr)
+def test_verrou_attente_non_numerique_type_error_avant_toute_ouverture(
+    tmp_path, attente
+):
+    # Memoire absente : une ouverture tentee rendrait `VerrouRefuse`, pas TypeError.
+    with pytest.raises(TypeError):
+        verrouiller_memoire(tmp_path / "absente", attente=attente, sommeil=jamais)
+
+
+@pytest.mark.parametrize(
+    "attente", [-1, -0.001, math.nan, math.inf, -math.inf, 10**400], ids=repr
+)
+def test_verrou_attente_hors_plage_value_error_avant_toute_ouverture(tmp_path, attente):
+    with pytest.raises(ValueError) as info:
+        verrouiller_memoire(tmp_path / "absente", attente=attente, sommeil=jamais)
+    assert not isinstance(info.value, VerrouRefuse)
+
+
+def test_verrou_memoire_absente(tmp_path):
+    erreur = refus_verrou(tmp_path / "absente")
+    assert erreur.code is CodeVerrou.MEMOIRE_ABSENTE
+    assert not (tmp_path / "absente").exists()
+    assert str(tmp_path) not in texte_exc(erreur)
+
+
+def test_verrou_memoire_en_lien_symbolique(memoire, tmp_path):
+    lien = tmp_path / "lien"
+    lien.symlink_to(memoire)
+    assert refus_verrou(lien).code is CodeVerrou.MEMOIRE
+    assert not occupee_par_un_autre(memoire)
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o755, 0o707, 0o777, 0o770])
+def test_verrou_memoire_ouverte_aux_tiers(memoire, mode):
+    memoire.chmod(mode)
+    assert refus_verrou(memoire).code is CodeVerrou.MEMOIRE
+    assert not occupee_par_un_autre(memoire)
+
+
+def test_verrou_memoire_qui_est_un_fichier(tmp_path):
+    fichier = deposer(tmp_path, "pas-un-repertoire", mode=0o600)
+    assert refus_verrou(fichier).code in (CodeVerrou.MEMOIRE, CodeVerrou.MEMOIRE_PANNE)
+
+
+class EspionFcntl:
+    """Remplace `fcntl` dans `sophia.souvenirs` ; `flock` leve `erreur`."""
+
+    def __init__(self, erreur):
+        self.erreur = erreur
+        self.flocks = 0
+
+    def __getattr__(self, attribut):
+        return getattr(fcntl, attribut)
+
+    def flock(self, fd, operation):
+        self.flocks += 1
+        raise self.erreur
+
+
+@pytest.mark.parametrize(
+    "erreur",
+    [
+        OSError(errno.ENOLCK, "No locks available"),
+        OSError(errno.EBADF, "Bad file descriptor"),
+        InterruptedError(errno.EINTR, "Interrupted system call"),
+        PermissionError(errno.EPERM, "Operation not permitted"),
+    ],
+    ids=lambda e: errno.errorcode[e.errno],
+)
+def test_verrou_seul_blocking_io_error_est_reessaye(memoire, monkeypatch, erreur):
+    espion = EspionFcntl(erreur)
+    monkeypatch.setattr(mod, "fcntl", espion)
+    erreur_rendue = refus_verrou(memoire, attente=5.0)  # sommeil : `jamais`
+    assert erreur_rendue.code is CodeVerrou.MEMOIRE_PANNE
+    assert erreur_rendue.errno == erreur.errno
+    assert espion.flocks == 1
+    assert erreur.strerror not in texte_exc(erreur_rendue)
+
+
+def test_verrou_memoire_renommee_pendant_l_attente_est_memoire_retiree(
+    memoire, tmp_path
+):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    ailleurs = tmp_path / "ailleurs"
+
+    def rappel(n):
+        if n == 2:
+            os.rename(memoire, ailleurs)
+            os.close(porteur)
+
+    temps = Temps(rappel)
+    erreur = refus_verrou(
+        memoire,
+        fermes=(porteur,),
+        attente=5.0,
+        horloge=temps.horloge,
+        sommeil=temps.sommeil,
+    )
+    assert erreur.code is CodeVerrou.MEMOIRE_RETIREE
+    # Aucun descripteur ne garde le verrou du repertoire deplace.
+    assert not occupee_par_un_autre(ailleurs)
+
+
+def test_verrou_memoire_remplacee_pendant_l_attente_est_memoire_retiree(
+    memoire, tmp_path
+):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def rappel(n):
+        if n == 2:
+            os.rename(memoire, tmp_path / "ailleurs")
+            memoire.mkdir(mode=0o700)  # meme chemin, autre repertoire, prive
+            os.close(porteur)
+
+    temps = Temps(rappel)
+    erreur = refus_verrou(
+        memoire,
+        fermes=(porteur,),
+        attente=5.0,
+        horloge=temps.horloge,
+        sommeil=temps.sommeil,
+    )
+    assert erreur.code is CodeVerrou.MEMOIRE_RETIREE
+    assert not occupee_par_un_autre(memoire)
+    assert not occupee_par_un_autre(tmp_path / "ailleurs")
+
+
+def test_verrou_interruption_pendant_le_sommeil_traverse_descripteur_ferme(memoire):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def interrompre(_duree):
+        raise KeyboardInterrupt
+
+    avant = fds()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            verrouiller_memoire(memoire, attente=5.0, sommeil=interrompre)
+        assert fds() == avant
+    finally:
+        os.close(porteur)
+    assert not occupee_par_un_autre(memoire)
+
+
+def test_verrou_codes_enumeres():
+    assert {c.value for c in CodeVerrou} == {
+        "memoire_absente",
+        "memoire",
+        "memoire_panne",
+        "memoire_retiree",
+        "occupee",
+    }
+
+
+# --- V0-3d2a : oubli anticipe, bibliotheque (cadrage V0-3d2 §3, decisions Q1 et Q3) ----
+
+
+class Anticipable:
+    def __init__(self, reponse):
+        self.reponse = reponse
+        self.recues: list[str] = []
+
+    def __call__(self, session):
+        self.recues.append(session)
+        if isinstance(self.reponse, BaseException):
+            raise self.reponse
+        return self.reponse
+
+
+def test_anticipable_vrai_sans_copie_journalise_une_fois(memoire):
+    voisins(memoire)
+    avant = instantane(memoire)
+    j = Journaliser(memoire)
+    a = Anticipable(True)
+    resultat = oublier_souvenir(memoire, S, journaliser=j, anticipable=a)
+    assert resultat == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
+    assert a.recues == [S]
+    assert instantane(memoire) == avant
+
+
+def test_anticipable_faux_sans_copie_est_absent_sans_journaliser(memoire):
+    voisins(memoire)
+    avant = instantane(memoire)
+    j = Journaliser(memoire)
+    a = Anticipable(False)
+    with pytest.raises(OubliRefuse) as info:
+        oublier_souvenir(memoire, S, journaliser=j, anticipable=a)
+    assert info.value.code is CodeOubli.ABSENT
+    assert info.value.oubli is None
+    assert j.appels == 0
+    assert a.recues == [S]
+    assert instantane(memoire) == avant
+
+
+def test_anticipable_faux_avec_copie_l_oubli_se_fait(memoire):
+    """Q3 : la grammaire du moteur n'est exigee que sans copie ; avec une copie, un
+    identifiant qui n'est pas du moteur (ancienne session) s'oublie."""
+    copie = poser_souvenir(memoire)
+    j = Journaliser(memoire)
+    resultat = oublier_souvenir(
+        memoire, S, journaliser=j, anticipable=Anticipable(False)
+    )
+    assert resultat.retires == (copie,)
+    assert j.appels == 1
+    assert os.listdir(memoire) == []
+
+
+@pytest.mark.parametrize(
+    "erreur",
+    [RuntimeError("panne"), KeyboardInterrupt()],
+    ids=lambda e: type(e).__name__,
+)
+def test_une_exception_d_anticipable_traverse_avant_la_ligne(memoire, erreur):
+    voisins(memoire)
+    avant = instantane(memoire)
+    j = Journaliser(memoire)
+    with pytest.raises(BaseException) as info:
+        oublier_souvenir(memoire, S, journaliser=j, anticipable=Anticipable(erreur))
+    assert info.value is erreur
+    assert j.appels == 0
+    assert instantane(memoire) == avant
+
+
+@pytest.mark.parametrize("anticipable", [None, True], ids=["defaut", "vrai"])
+def test_sans_copie_une_copie_apparue_apres_la_ligne_est_reapparu(memoire, anticipable):
+    j = Journaliser(memoire, lambda: deposer(memoire, nom(DATE_2)))
+    kw = {} if anticipable is None else {"anticipable": Anticipable(True)}
+    with pytest.raises(OubliRefuse) as info:
+        oublier_souvenir(memoire, S, journaliser=j, **kw)
+    assert info.value.code is CodeOubli.REAPPARU
+    assert info.value.oubli == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
+
+
+def test_sans_copie_memoire_renommee_apres_la_ligne_est_memoire_retiree(
+    memoire, tmp_path
+):
+    j = Journaliser(memoire, lambda: os.rename(memoire, tmp_path / "ailleurs"))
+    with pytest.raises(OubliRefuse) as info:
+        oublier(memoire, journaliser=j)
+    assert info.value.code is CodeOubli.MEMOIRE_RETIREE
+    assert info.value.oubli == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
+
+
+def test_sans_copie_une_synchronisation_en_echec_garde_l_oubli(memoire, espion_os):
+    """« oubli is None <=> journaliser non appele » : une fois la ligne ecrite, tout
+    refus porte l'oubli (vide), jamais `None`."""
+
+    def fsync(fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    espion_os.fsync = fsync
+    j = Journaliser(memoire)
+    try:
+        resultat = oublier(memoire, journaliser=j)
+    except OubliRefuse as refus_:
+        assert refus_.code is CodeOubli.SYNCHRONISATION
+        assert refus_.oubli == Oubli(retires=(), autres_liens=())
+    else:
+        assert resultat == Oubli(retires=(), autres_liens=())
+    assert j.appels == 1
+
+
+def _sans_copie_trop(memoire, monkeypatch):
+    _peupler(memoire, MAX_ENTREES + 1)
+
+
+def _sans_copie_type(memoire, monkeypatch):
+    (memoire / nom()).mkdir()  # une entree de la session, non retirable
+
+
+def _sans_copie_ouverte(memoire, monkeypatch):
+    memoire.chmod(0o755)
+
+
+def _sans_copie_panne(memoire, monkeypatch):
+    espion = EspionOs()
+
+    def scandir(*a, **k):
+        raise OSError(errno.EIO, "Input/output error")
+
+    espion.scandir = scandir
+    monkeypatch.setattr(mod, "os", espion)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passe outre les droits")
+@pytest.mark.parametrize(
+    ("poser", "attendu"),
+    [
+        (_sans_copie_trop, CodeOubli.TROP_ENTREES),
+        (_sans_copie_type, CodeOubli.TYPE),
+        (_sans_copie_ouverte, CodeOubli.MEMOIRE),
+        (_sans_copie_panne, CodeOubli.MEMOIRE_PANNE),
+    ],
+    ids=lambda x: getattr(x, "__name__", str(x)),
+)
+@pytest.mark.parametrize("anticipable", [None, True], ids=["defaut", "vrai"])
+def test_sans_copie_les_autres_refus_restent_sans_ligne(
+    memoire, monkeypatch, poser, attendu, anticipable
+):
+    poser(memoire, monkeypatch)
+    j = Journaliser(memoire)
+    kw = {} if anticipable is None else {"anticipable": Anticipable(True)}
+    try:
+        with pytest.raises(OubliRefuse) as info:
+            oublier_souvenir(memoire, S, journaliser=j, **kw)
+    finally:
+        memoire.chmod(0o700)
+    assert info.value.code is attendu
+    assert info.value.oubli is None and j.appels == 0
+
+
+def test_sans_copie_memoire_absente_sans_ligne(tmp_path):
+    j = Journaliser(tmp_path)
+    with pytest.raises(OubliRefuse) as info:
+        oublier_souvenir(tmp_path / "absente", U, journaliser=j)
+    assert info.value.code is CodeOubli.MEMOIRE_ABSENTE
+    assert info.value.oubli is None and j.appels == 0
+
+
+# --- V0-3d2a : commande (decisions Q1-Q3, verrou §4) ----------------------------------
+
+OCCUPEE_MSG = PREFIXE + "memoire occupee, rien n'est journalise, relancer\n"
+
+
+def verrou_au_temps(monkeypatch, temps: Temps) -> None:
+    """`sophia.oubli` prend le vrai verrou, avec son attente par defaut, mais sur le
+    temps injecte (couplage au nom `verrouiller_memoire` : `main` n'a pas de point
+    d'injection, dette de testabilite deja notee pour `ecrire`)."""
+    monkeypatch.setattr(
+        commande,
+        "verrouiller_memoire",
+        functools.partial(
+            mod.verrouiller_memoire, horloge=temps.horloge, sommeil=temps.sommeil
+        ),
+    )
+
+
+def oubliee(journal: Path) -> frozenset[str]:
+    return sessions_oubliees(journal, lire_attributs=lambda fd: FS_APPEND_FL)[0]
+
+
+def test_c_commande_oubli_anticipe_entre_dans_la_liste_d_oubli(
+    memoire, journal, append_only, capfd
+):
+    """Banc (c) du cadrage §2 : oublier sans copie ecrit la ligne, et la session est
+    alors dans la liste d'oubli que lira le resumeur."""
+    assert oubliee(journal) == frozenset()
+    assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    assert oubliee(journal) == frozenset({U})
+
+
+def test_commande_relance_sans_copie_ajoute_une_ligne_et_rend_trois(
+    memoire, journal, append_only, capfd
+):
+    for n in (1, 2, 3):
+        assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+        assert len(lignes(journal)) == n
+    assert verifier_chaine(journal / FICHIER) == 3
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        S,
+        "5e55a01c",
+        U[:23],
+        U + "0",
+        "0" + U,
+        U.replace("-", ""),
+        U.replace("-", "0", 1)[:36],
+    ],
+    ids=repr,
+)
+def test_commande_sans_copie_hors_grammaire_du_moteur_code_deux_rien_journalise(
+    memoire, journal, append_only, capfd, tmp_path, session
+):
+    voisins(memoire)
+    avant = instantane(memoire)
+    assert lancer(capfd, argv(memoire, journal, session)) == (
+        2,
+        "",
+        ARGUMENTS_ABSENT,
+    )
+    assert (journal / FICHIER).read_bytes() == b""
+    assert instantane(memoire) == avant
+
+
+def test_commande_un_prefixe_d_uuid_avec_copie_est_oublie(
+    memoire, journal, append_only, capfd
+):
+    prefixe = U[:13]
+    copie = poser_souvenir(memoire, session=prefixe)
+    assert lancer(capfd, argv(memoire, journal, prefixe)) == (
+        0,
+        f"oublie {copie}\n",
+        "",
+    )
+    assert oubliee(journal) == frozenset({prefixe})
+
+
+@pytest.mark.parametrize(
+    ("etat", "attendu"),
+    [("absente", "memoire_absente"), ("ouverte", "memoire"), ("lien", "memoire")],
+)
+def test_commande_q2_memoire_refusee_sans_copie_code_un_rien_journalise(
+    memoire, journal, append_only, capfd, tmp_path, etat, attendu
+):
+    cible = memoire
+    if etat == "absente":
+        cible = tmp_path / "absente"
+    elif etat == "ouverte":
+        memoire.chmod(0o755)
+    else:
+        cible = tmp_path / "lien"
+        cible.symlink_to(memoire)
+    code, out, err = lancer(capfd, argv(cible, journal, U))
+    assert (code, out) == (1, "")
+    assert err == PREFIXE + f"{attendu}, rien n'est journalise ni retire\n"
+    assert (journal / FICHIER).read_bytes() == b""
+    assert not (tmp_path / "absente").exists()
+    propre(err, tmp_path, U)
+
+
+@pytest.mark.parametrize("avec_copie", [True, False], ids=["copie", "sans-copie"])
+def test_commande_memoire_occupee_attend_son_echeance_puis_rien_n_est_journalise(
+    memoire, journal, append_only, capfd, tmp_path, monkeypatch, avec_copie
+):
+    session = S if avec_copie else U
+    if avec_copie:
+        poser_souvenir(memoire)
+    avant = instantane(memoire)
+    temps = Temps()
+    verrou_au_temps(monkeypatch, temps)
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        code, out, err = lancer(capfd, argv(memoire, journal, session))
+    finally:
+        os.close(porteur)
+    assert (code, out, err) == (1, "", OCCUPEE_MSG)
+    assert (journal / FICHIER).read_bytes() == b""
+    assert instantane(memoire) == avant
+    # L'attente est celle du contrat, 10 s (sur le temps injecte).
+    total = math.fsum(temps.sommeils)
+    assert ATTENTE_MEMOIRE_S - PAS_VERROU_MEMOIRE_S - 1e-9 <= total
+    assert total <= ATTENTE_MEMOIRE_S + 1e-9
+    propre(err, tmp_path, session)
+    # Relance, verrou rendu : l'oubli se fait.
+    attendu = (0, f"oublie {nom()}\n", "") if avec_copie else (3, "", ABSENT_MSG)
+    assert lancer(capfd, argv(memoire, journal, session)) == attendu
+    assert len(lignes(journal)) == 1
+
+
+def test_commande_memoire_occupee_par_un_autre_processus(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    verrou_au_temps(monkeypatch, Temps())
+    porteur = subprocess.Popen(
+        [sys.executable, "-c", PORTEUR, str(memoire)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert porteur.stdout.readline() == b"pret\n"
+        assert lancer(capfd, argv(memoire, journal, U)) == (1, "", OCCUPEE_MSG)
+    finally:
+        porteur.stdin.close()
+        porteur.wait(timeout=30)
+        porteur.stdout.close()
+    assert (journal / FICHIER).read_bytes() == b""
+
+
+def test_commande_verrou_en_panne_code_un_rien_journalise(
+    memoire, journal, append_only, capfd, monkeypatch, tmp_path
+):
+    copie = poser_souvenir(memoire)
+    monkeypatch.setattr(mod, "fcntl", EspionFcntl(OSError(errno.ENOLCK, "No locks")))
+    code, out, err = lancer(capfd, argv(memoire, journal))
+    assert (code, out) == (1, "")
+    assert err == PREFIXE + "memoire_panne ENOLCK, rien n'est journalise ni retire\n"
+    assert (journal / FICHIER).read_bytes() == b""
+    assert os.listdir(memoire) == [copie]
+    propre(err, tmp_path)
+
+
+def test_commande_memoire_renommee_pendant_l_attente_rien_journalise(
+    memoire, journal, append_only, capfd, monkeypatch, tmp_path
+):
+    poser_souvenir(memoire)
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def rappel(n):
+        if n == 2:
+            os.rename(memoire, tmp_path / "ailleurs")
+            os.close(porteur)
+
+    verrou_au_temps(monkeypatch, Temps(rappel))
+    code, out, err = lancer(capfd, argv(memoire, journal))
+    assert (code, out) == (1, "")
+    assert err == PREFIXE + "memoire_retiree, rien n'est journalise ni retire\n"
+    assert (journal / FICHIER).read_bytes() == b""
+    assert os.listdir(tmp_path / "ailleurs") == [nom()]
+
+
+def _memoire_libre(memoire: Path) -> bool:
+    return not occupee_par_un_autre(memoire)
+
+
+@pytest.mark.parametrize("session", [S, U], ids=["copie", "sans-copie"])
+def test_commande_la_ligne_s_ecrit_sous_le_verrou_de_la_memoire(
+    memoire, journal, capfd, monkeypatch, session
+):
+    if session == S:
+        poser_souvenir(memoire)
+    vu = []
+
+    def ecrire(rep, entree):
+        vu.append(occupee_par_un_autre(memoire))
+        return ecrire_journal(rep, entree, lire_attributs=lambda fd: FS_APPEND_FL)
+
+    monkeypatch.setattr(commande, "ecrire", ecrire)
+    assert lancer(capfd, argv(memoire, journal, session))[0] in (0, 3)
+    assert vu == [True]
+    assert _memoire_libre(memoire)
+
+
+def _journal_libre(journal: Path) -> bool:
+    fd = os.open(journal / FICHIER, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def test_commande_ordre_memoire_puis_journal_aucun_verrou_du_journal_pendant_l_attente(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    """Ordre du §4 : pendant l'attente du verrou de la memoire, la commande ne tient
+    pas celui du journal (un ecrivain du journal n'est jamais bloque par elle)."""
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    vu = []
+
+    def rappel(n):
+        vu.append(_journal_libre(journal))
+        if n == 3:
+            os.close(porteur)
+
+    verrou_au_temps(monkeypatch, Temps(rappel))
+    assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    assert vu == [True, True, True]
+
+
+TENANT_JOURNAL_BREF = """
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.write(1, b"pret\\n")
+time.sleep(0.3)
+"""
+
+
+def test_commande_un_ecrivain_du_journal_ne_l_interbloque_pas(
+    memoire, journal, append_only, capfd
+):
+    """Un ecrivain du journal (crochet) ne demande pas le verrou de la memoire : la
+    commande l'attend, puis journalise."""
+    ecrivain = subprocess.Popen(
+        [sys.executable, "-I", "-c", TENANT_JOURNAL_BREF, str(journal / FICHIER)],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert ecrivain.stdout.readline() == b"pret\n"
+        assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    finally:
+        ecrivain.wait(timeout=30)
+        ecrivain.stdout.close()
+    assert len(lignes(journal)) == 1
+
+
+def test_un_ecrivain_du_journal_ne_demande_pas_le_verrou_de_la_memoire(
+    memoire, journal
+):
+    from aide_echeance import echeance
+
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        with echeance():
+            ecrire_journal(
+                journal, commande._entree(U), lire_attributs=lambda fd: FS_APPEND_FL
+            )
+    finally:
+        os.close(porteur)
+    assert len(lignes(journal)) == 1
+
+
+def test_course_un_resume_ecrit_pendant_que_l_oubli_attend_est_retire(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    """Course du §4 : le resumeur tient le verrou et publie le souvenir ; l'oubli,
+    qui attendait, le trouve ensuite et le retire (pas de resurrection)."""
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    publie = []
+
+    def rappel(n):
+        if n == 2:
+            publie.append(poser_souvenir(memoire, session=U))
+            os.close(porteur)
+
+    verrou_au_temps(monkeypatch, Temps(rappel))
+    code, out, err = lancer(capfd, argv(memoire, journal, U))
+    assert (code, out, err) == (0, f"oublie {publie[0]}\n", "")
+    assert os.listdir(memoire) == []
+    assert oubliee(journal) == frozenset({U})
+
+
+def test_course_un_oubli_fait_pendant_que_le_resumeur_attend_est_vu_sous_verrou(
+    memoire, journal, append_only, capfd
+):
+    """L'autre ordre : l'oubli passe d'abord (anticipe) ; le resumeur qui prend
+    ensuite le verrou relit le journal et y trouve la session."""
+    _, repere = sessions_oubliees(journal, lire_attributs=lambda fd: FS_APPEND_FL)
+    assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    fd = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+    try:
+        from sophia.journal import relire_depuis
+
+        nouvelles = relire_depuis(
+            journal, repere, maximum=2**20, lire_attributs=lambda fd: FS_APPEND_FL
+        )
+        assert [e.session for e in nouvelles] == [U]
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(
+    "issue", ["oublie", "anticipe", "indisponible", "interrompu", "refus"]
+)
+def test_commande_le_verrou_est_rendu_quelle_que_soit_l_issue(
+    memoire, journal, capfd, monkeypatch, issue
+):
+    session = U if issue == "anticipe" else S
+    if issue != "anticipe":
+        poser_souvenir(memoire)
+    if issue == "refus":
+        _peupler(memoire, MAX_ENTREES)
+
+    def ecrire(rep, entree):
+        if issue == "indisponible":
+            raise JournalIndisponible("banc")
+        if issue == "interrompu":
+            raise KeyboardInterrupt
+        return ecrire_journal(rep, entree, lire_attributs=lambda fd: FS_APPEND_FL)
+
+    monkeypatch.setattr(commande, "ecrire", ecrire)
+    avant = fds()
+    code = lancer(capfd, argv(memoire, journal, session))[0]
+    assert code == {"oublie": 0, "anticipe": 3}.get(issue, 1)
+    assert fds() == avant
+    assert _memoire_libre(memoire)
+
+
+def test_commande_le_verrou_est_rendu_avant_tout_message(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    """Verrou ferme avant `_sortir` et `_annoncer` (couplage aux noms que
+    `sophia.oubli` appelle : point d'observation faute d'injection)."""
+    copie = poser_souvenir(memoire)
+    vu = []
+    sortir, annoncer = commande._sortir, commande._annoncer
+
+    def sortir_(*a, **k):
+        vu.append(("sortir", _memoire_libre(memoire)))
+        return sortir(*a, **k)
+
+    def annoncer_(*a, **k):
+        vu.append(("annoncer", _memoire_libre(memoire)))
+        return annoncer(*a, **k)
+
+    monkeypatch.setattr(commande, "_sortir", sortir_)
+    monkeypatch.setattr(commande, "_annoncer", annoncer_)
+    assert lancer(capfd, argv(memoire, journal)) == (0, f"oublie {copie}\n", "")
+    assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    assert vu and all(libre for _, libre in vu)
+
+
+def test_commande_interruption_pendant_l_attente_du_verrou_rien_journalise(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def rappel(n):
+        if n == 2:
+            raise KeyboardInterrupt
+
+    verrou_au_temps(monkeypatch, Temps(rappel))
+    try:
+        code, out, err = lancer(capfd, argv(memoire, journal, U))
+    finally:
+        os.close(porteur)
+    assert (code, out) == (1, "")
+    assert err == INTERROMPU_AVANT
+    assert (journal / FICHIER).read_bytes() == b""
+    assert _memoire_libre(memoire)
+
+
+def test_commande_interruption_pendant_l_attente_du_verrou_ne_retire_rien(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    copie = poser_souvenir(memoire)
+    avant = instantane(memoire)
+    porteur = verrouiller_memoire(memoire, attente=0, sommeil=jamais)
+
+    def rappel(n):
+        if n == 2:
+            raise KeyboardInterrupt
+
+    verrou_au_temps(monkeypatch, Temps(rappel))
+    try:
+        assert lancer(capfd, argv(memoire, journal)) == (1, "", INTERROMPU_AVANT)
+    finally:
+        os.close(porteur)
+    assert (journal / FICHIER).read_bytes() == b""
+    assert os.listdir(memoire).count(copie) == 1
+    assert instantane(memoire) == avant
+
+
+def test_commande_oserror_au_close_du_journal_apres_ecriture_dit_interrompu_apres_verrou(
+    memoire, journal, capfd, monkeypatch
+):
+    """Write et fsync reussis, puis `close` leve OSError : la ligne est ecrite,
+    aucune copie retiree, et le message ne pretend pas `rien n'est journalise`."""
+    copie = poser_souvenir(memoire)
+    from sophia import journal as mj
+
+    class OsClose:
+        def __init__(self):
+            self.fd = None
+
+        def __getattr__(self, nom):
+            return getattr(os, nom)
+
+        def fsync(self, fd):
+            os.fsync(fd)
+            self.fd = fd
+
+        def close(self, fd):
+            os.close(fd)
+            if fd == self.fd:
+                raise OSError(errno.EIO, "close")
+
+    monkeypatch.setattr(mj, "os", OsClose())
+
+    def ecrire(rep, entree):
+        return ecrire_journal(rep, entree, lire_attributs=lambda fd: FS_APPEND_FL)
+
+    monkeypatch.setattr(commande, "ecrire", ecrire)
+    assert lancer(capfd, argv(memoire, journal)) == (1, "", INTERROMPU)
+    assert len(lignes(journal)) == 1
+    assert os.listdir(memoire) == [copie]
+    assert _memoire_libre(memoire)
+
+
+def test_commande_sans_copie_refus_apres_la_ligne_dit_zero_copie_et_relancer(
+    memoire, journal, capfd, monkeypatch, tmp_path
+):
+    def ecrire_puis_deposer(rep, entree):
+        ecrire_journal(rep, entree, lire_attributs=lambda fd: FS_APPEND_FL)
+        deposer(memoire, nom(DATE_2, U))
+
+    monkeypatch.setattr(commande, "ecrire", ecrire_puis_deposer)
+    code, out, err = lancer(capfd, argv(memoire, journal, U))
+    assert (code, out) == (1, "")
+    assert err == (
+        PREFIXE + "reapparu, oubli journalise, 0 copie(s) retiree(s), relancer\n"
+    )
+    assert len(lignes(journal)) == 1
+    propre(err, tmp_path, U)
+
+
+def test_commande_sans_copie_memoire_en_0500_code_trois_une_ligne_memoire_inchangee(
+    memoire, journal, append_only, capfd
+):
+    """Decision orchestrateur (C0) : sans copie, il n'y a rien a retirer, donc rien
+    qui exige d'ecrire dans la memoire ; une memoire en 0500 n'empeche pas l'oubli
+    anticipe."""
+    voisins(memoire)
+    memoire.chmod(0o500)
+    avant = instantane(memoire)
+    assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
+    assert len(lignes(journal)) == 1
+    assert oubliee(journal) == frozenset({U})
+    assert instantane(memoire) == avant
+    assert stat.S_IMODE(memoire.stat().st_mode) == 0o500
+
+
+def test_accord_des_grammaires_session_complete_accepte_tout_uuid_moteur():
+    """`journal.SESSION_COMPLETE` (neutre, sans import de l'adaptateur) doit accepter
+    tout `UUID_MOTEUR`, sinon `sophia-oublier` refuserait (code 2) une session de
+    l'adaptateur. Propriete sur echantillon plutot qu'egalite des motifs : l'egalite
+    interdirait d'elargir legitimement la grammaire neutre ; seule l'inclusion est le
+    contrat."""
+    import uuid
+
+    from sophia.journal import SESSION_COMPLETE
+    from sophia.transcription_claude_code import UUID_MOTEUR
+
+    echantillon = [str(uuid.uuid4()) for _ in range(200)]
+    echantillon += [
+        "0" * 8 + "-0000-0000-0000-" + "0" * 12,
+        "f" * 8 + "-ffff-ffff-ffff-" + "f" * 12,
+        U,
+    ]
+    for ident in echantillon:
+        assert UUID_MOTEUR.fullmatch(ident) is not None
+        assert SESSION_COMPLETE.fullmatch(ident) is not None, ident

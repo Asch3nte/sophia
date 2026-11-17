@@ -1598,6 +1598,13 @@ SURFACE = {
     # V0-3d1 : refus « deja resumee » avant tout appel au modele (cadrage V0-3d,
     # contrat sophia-resumer, code 3). Ne lit que des noms, n'agrege rien.
     "souvenir_present",
+    # V0-3d2a : verrou du repertoire de memoire entre oubli et ecriture (cadrage
+    # expert V0-3d2 §4, `souvenirs.verrouiller_memoire`). Ne lit ni n'agrege rien.
+    # `CodeVerrou`/`VerrouRefuse` : ecart au cadrage declare par l'implementeur
+    # (Implementation V0-3d2a), ajout a confirmer en relecture.
+    "verrouiller_memoire",
+    "CodeVerrou",
+    "VerrouRefuse",
     # types
     "Affirmation",
     "Souvenir",

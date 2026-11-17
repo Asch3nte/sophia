@@ -32,10 +32,13 @@ resterait en tete du tri pour toujours (relecture normale V0-3b, R1).
 
 import enum
 import errno
+import fcntl
 import json
+import math
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date as Date
@@ -65,6 +68,12 @@ LECTURES_MAX = 2 * MAX_RENDUS
 # `sorties.MAX_ENTREES`.
 MAX_ENTREES = 10_000
 MODE_SOUVENIR = MODE_SORTIE
+# Attente par defaut du verrou de la memoire (`verrouiller_memoire`), et pas entre
+# deux essais. Choisis, non mesures (registre `sophia-v0-3`, cadrage expert V0-3d2
+# §4) : le verrou n'est tenu que le temps d'un oubli ou d'une ecriture, jamais
+# pendant l'appel au modele.
+ATTENTE_MEMOIRE_S = 10.0
+PAS_VERROU_MEMOIRE_S = 0.1
 SUFFIXE_SOUVENIR = ".json"
 LIBELLE_MEMOIRE = "memoire"
 
@@ -208,6 +217,30 @@ class OubliRefuse(Exception):
         self.code = code
         self.errno = cause
         self.oubli = oubli
+
+
+class CodeVerrou(enum.Enum):
+    """Pourquoi le verrou de la memoire n'est pas pris : ensemble ferme.
+
+    Les quatre codes du repertoire ont les memes valeurs que dans `CodeIllisible`."""
+
+    MEMOIRE_ABSENTE = "memoire_absente"
+    MEMOIRE = "memoire"
+    MEMOIRE_PANNE = "memoire_panne"
+    MEMOIRE_RETIREE = "memoire_retiree"
+    OCCUPEE = "occupee"
+
+
+class VerrouRefuse(Exception):
+    """Le verrou de la memoire n'est pas pris (`verrouiller_memoire`) ; aucun
+    descripteur ne reste ouvert. `args == (code,)` ; `errno` : le numero de
+    l'`OSError` en cause, ou `None`. Ne porte ni chemin ni contenu ; aucune exception
+    n'est enchainee."""
+
+    def __init__(self, code: CodeVerrou, cause: int | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.errno = cause
 
 
 class _MemoireNonPrivee(Exception):
@@ -515,6 +548,111 @@ def _memoire_retiree(memoire: Path, repertoire: int) -> _RefusMemoire | None:
     return None
 
 
+def _exiger_attente(attente: float) -> float:
+    """`attente` en secondes, nombre fini et positif ou nul ; sinon `TypeError` ou
+    `ValueError`. Reproduit `lanceur._exiger_attente`, sans importer le lanceur."""
+    if type(attente) not in (int, float):
+        raise TypeError("attente : nombre de secondes attendu")
+    try:
+        fini = math.isfinite(attente)
+    except OverflowError:  # un `int` hors de `float`, comme dans le lanceur.
+        fini = False
+    if not fini or attente < 0:
+        raise ValueError("attente : nombre fini, positif ou nul, attendu")
+    return float(attente)
+
+
+def _prendre_verrou(
+    repertoire: int,
+    attente: float,
+    horloge: Callable[[], float],
+    sommeil: Callable[[float], object],
+) -> VerrouRefuse | None:
+    """`flock(LOCK_EX | LOCK_NB)` sur `repertoire`, reessaye tant que le verrou est
+    tenu et que l'attente dure ; `None` une fois pris, le refus sinon (rendu, pas
+    leve : l'appelant ferme d'abord). Boucle de `lanceur._verrouiller`, reproduite."""
+    echeance = horloge() + attente
+    dormi = 0.0
+    while True:
+        try:
+            fcntl.flock(repertoire, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            maintenant = horloge()
+            # `dormi` borne l'attente meme si `horloge` recule.
+            if maintenant >= echeance or dormi >= attente:
+                return VerrouRefuse(CodeVerrou.OCCUPEE)
+            pas = min(PAS_VERROU_MEMOIRE_S, echeance - maintenant, attente - dormi)
+            sommeil(pas)
+            dormi += pas
+            continue
+        except OSError as erreur:
+            return VerrouRefuse(CodeVerrou.MEMOIRE_PANNE, erreur.errno)
+        return None
+
+
+def verrouiller_memoire(
+    memoire: Path,
+    *,
+    attente: float = ATTENTE_MEMOIRE_S,
+    horloge: Callable[[], float] = time.monotonic,
+    sommeil: Callable[[float], object] = time.sleep,
+) -> int:
+    """Prend le verrou exclusif de `memoire` et rend son descripteur ; `os.close` le
+    libere.
+
+    Il exclut l'un de l'autre l'oubli d'une session et l'ecriture de son souvenir :
+    sans lui, un resumeur qui a lu le journal avant la ligne `oubli` publierait le
+    souvenir que l'oubli vient de ne pas trouver (registre `sophia-v0-3`, cadrage
+    expert V0-3d2 §4). Ni `oublier_souvenir` ni `ecrire_souvenir` ne le prennent :
+    l'appelant le tient autour d'eux, et le moins longtemps possible. Ordre : le
+    verrou de la memoire avant celui du journal, jamais l'inverse ; qui tient celui
+    du journal ne demande pas celui-ci.
+
+    L'objet verrouille est le repertoire lui-meme, ouvert comme partout ici
+    (`_ouvrir_memoire` : `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
+    `repertoires.ouvrir_repertoire`, puis `exiger_repertoire_prive`) : aucun fichier
+    de verrou n'entre dans la memoire, et ce n'est ni le verrou d'execution ni celui
+    du journal. `flock` sur un descripteur de repertoire exclut une seconde
+    ouverture du meme repertoire, et la fermeture le libere (mesure le 2026-11-17,
+    tmpfs, Python 3.14.7 ; systeme de fichiers de `/srv/sophia` non mesure). La mort
+    du porteur le libere aussi, ses descripteurs fermes (flock(2), documente).
+
+    `attente` : secondes pendant lesquelles un verrou tenu est reessaye par `flock`
+    non bloquant toutes les `PAS_VERROU_MEMOIRE_S` au plus ; `0`, un seul essai.
+    L'echeance est `horloge()` + `attente`, lue une fois, et la somme des sommeils ne
+    la depasse pas. Seul `BlockingIOError` est reessaye ; aucune issue ne rend un
+    descripteur sans le verrou. Une fois pris, `memoire` doit designer encore le
+    repertoire verrouille (`_memoire_retiree`) : un renommage pendant l'attente est
+    refuse. Reste une fenetre entre ce controle et la reouverture de `memoire` par
+    l'appelant (residu : `/srv/sophia` est a root, 0755, constate, et seul root y
+    renomme la memoire, `docs/EXPLOITATION.md` §3.4).
+
+    `attente` non numerique, non finie ou negative : `TypeError` ou `ValueError`,
+    avant toute ouverture. Leve `VerrouRefuse` : `MEMOIRE_ABSENTE`, `MEMOIRE`,
+    `MEMOIRE_PANNE` (voir `_ouvrir_memoire` ; aussi pour une autre `OSError` de
+    `flock`, errno conserve), `OCCUPEE` (tenu jusqu'a l'echeance), `MEMOIRE_RETIREE`.
+    Une autre exception (`KeyboardInterrupt` pendant le sommeil, `TypeError` si
+    `memoire` est de mauvais type) traverse, descripteur ferme.
+    """
+    attente = _exiger_attente(attente)
+    repertoire = _ouvrir_memoire(memoire)
+    if type(repertoire) is _RefusMemoire:
+        raise VerrouRefuse(CodeVerrou(repertoire.code), repertoire.cause)
+    try:
+        refus = _prendre_verrou(repertoire, attente, horloge, sommeil)
+        if refus is None:
+            retrait = _memoire_retiree(memoire, repertoire)
+            if retrait is not None:
+                refus = VerrouRefuse(CodeVerrou(retrait.code), retrait.cause)
+    except BaseException:
+        _fermer(repertoire)
+        raise
+    if refus is not None:
+        _fermer(repertoire)
+        raise refus
+    return repertoire
+
+
 def _jour(aujourd_hui: Date | None) -> str:
     """Le jour de reference, AAAA-MM-JJ : `aujourd_hui`, ou la date locale du jour
     (`date.today()`) s'il vaut `None`. `TypeError` s'il n'est pas exactement une
@@ -635,9 +773,11 @@ def ecrire_souvenir(
     de souvenir de la meme `session`, a toute date, lien compris : rien n'est
     touche), `ECRITURE` (`OSError` du temporaire, du lien, de la synchronisation ;
     errno conserve). Rien n'est cree hors du succes, sauf le residu de `_publier`.
-    Le controle de `PRESENT` sur une autre date precede le lien sans verrou : deux
-    ecritures simultanees de la meme session a deux dates peuvent passer toutes
-    deux ; la relecture ecarte alors les deux (`DOUBLON`). Une autre exception
+    Le controle de `PRESENT` sur une autre date precede le lien, sans verrou pris
+    ici : deux ecritures simultanees de la meme session a deux dates peuvent passer
+    toutes deux, sauf si chacune tient `verrouiller_memoire` autour de l'appel ; la
+    relecture ecarte alors les deux (`DOUBLON`). Sans ce verrou, l'ecriture peut
+    aussi suivre un oubli de la meme session qui ne l'a pas vue. Une autre exception
     (`KeyboardInterrupt`, `MemoryError`, `TypeError` si `memoire` est de mauvais
     type, `OSError` du listage) traverse.
     """
@@ -966,9 +1106,9 @@ class _Presentes(NamedTuple):
 
 
 def _presentes(repertoire: int, session: str) -> _Presentes | CodeOubli:
-    """Les copies de `session` presentes et retirables, ou le refus d'avant toute
-    ligne de journal : `TROP_ENTREES`, `ABSENT` (aucune copie, ou toutes disparues
-    entre listage et `stat`), `TYPE` (une copie n'est pas retirable), `MODE` (le
+    """Les copies de `session` presentes et retirables, ou ce qui precede toute ligne
+    de journal autrement : `TROP_ENTREES`, `ABSENT` (aucune copie, ou toutes disparues
+    entre listage et `stat` ; l'oubli est alors anticipe), `TYPE` (une copie n'est pas retirable), `MODE` (le
     repertoire n'est pas inscriptible par l'euid : bits du mode, montage en lecture
     seule, attribut immuable ; aucun `unlink` ne peut aboutir. Sans `x`, le `stat`
     echoue d'abord : `EACCES`, donc `memoire_panne`).
@@ -1059,6 +1199,7 @@ def oublier_souvenir(
     *,
     journaliser: Callable[[], None],
     prevenir: Callable[[tuple[str, ...]], None] | None = None,
+    anticipable: Callable[[str], bool] | None = None,
 ) -> Oubli:
     """Retire de `memoire` toute copie du souvenir de `session`, apres `journaliser`.
 
@@ -1074,10 +1215,20 @@ def oublier_souvenir(
     touche. Avant toute ligne, `OubliRefuse` avec `oubli` `None` : codes du
     repertoire (`_ouvrir_memoire`, errno conserve pour la panne, `MEMOIRE_PANNE`
     aussi pour une `OSError` du listage ou d'un `stat`), `TROP_ENTREES`, `ABSENT`
-    (aucune copie), `TYPE` (une copie est un repertoire, un FIFO, une socket... :
-    rien n'est retire, pas meme les autres), `MODE` (le repertoire n'est pas
-    inscriptible par l'euid : bits du mode, montage en lecture seule, attribut
-    immuable ; sans `x`, `MEMOIRE_PANNE` `EACCES`).
+    (aucune copie, et `anticipable(session)` faux), `TYPE` (une copie est un
+    repertoire, un FIFO, une socket... : rien n'est retire, pas meme les autres),
+    `MODE` (le repertoire n'est pas inscriptible par l'euid : bits du mode, montage
+    en lecture seule, attribut immuable ; sans `x`, `MEMOIRE_PANNE` `EACCES`).
+
+    Oubli anticipe (registre `sophia-v0-3`, decisions Q-H et Q1 du 2026-11-17) :
+    aucune copie, la ligne s'ecrit quand meme, pour qu'un resume a venir de la
+    session la trouve au journal et ne la recree pas. `anticipable` decide, sur la
+    session seule, si elle peut etre oubliee sans copie (`None` : toute session de
+    la grammaire) ; il est appele apres le listage, une fois, et ce qu'il leve
+    traverse avant la ligne. Puis `journaliser()` (sans `prevenir`), le repertoire
+    synchronise, relu et compare comme apres des retraits ; rend `Oubli((), ())`, ou
+    `OubliRefuse` avec cet `oubli` vide (`REAPPARU` : une copie est apparue
+    pendant ; et les autres codes d'apres les retraits).
 
     Puis, si des copies ont un autre lien dur (tel qu'il se voit avant la ligne),
     `prevenir(noms)` une fois, avant `journaliser` : l'alerte survit a une
@@ -1098,13 +1249,16 @@ def oublier_souvenir(
     non retiree : `unlink` en echec, errno conserve, ou devenue non retirable),
     `SYNCHRONISATION`, `MEMOIRE_PANNE` (relisting), `TROP_ENTREES`, `REAPPARU` (une
     copie de `session` relistee apres les retraits), `MEMOIRE_RETIREE`. Relancer
-    ecrit une seconde ligne d'oubli et retire ce qui reste (`ABSENT` s'il ne reste
-    rien) ; il n'aboutit que si la cause etait passagere : un `NON_RETIRE` par
+    ecrit une seconde ligne d'oubli et retire ce qui reste (oubli anticipe s'il ne
+    reste rien : une ligne de plus, `Oubli((), ())`) ; il n'aboutit que si la cause etait passagere : un `NON_RETIRE` par
     `EPERM` (attribut `a` du repertoire, `i`/`a` de la copie, politique LSM) revient
     a chaque essai, avec une ligne de plus.
 
-    Pas de verrou : un souvenir ecrit pendant l'oubli peut etre retire ou rester
-    (`REAPPARU` s'il est vu au relisting). Une autre exception (`KeyboardInterrupt`,
+    Pas de verrou pris ici : l'appelant tient `verrouiller_memoire` autour de l'appel
+    (`sophia-oublier` le fait). Sans lui, un souvenir ecrit pendant l'oubli peut
+    etre retire ou rester (`REAPPARU` s'il est vu au relisting), et un resume qui a
+    lu le journal avant la ligne peut publier apres elle le souvenir que l'oubli n'a
+    pas trouve. Ordre : la memoire, puis le journal (`journaliser`). Une autre exception (`KeyboardInterrupt`,
     `TypeError` si `memoire` est de mauvais type) traverse ; apres la ligne, une
     partie des copies peut alors etre retiree. Le descripteur est ferme par
     `magasin._fermer`, qui ne leve pas.
@@ -1121,7 +1275,11 @@ def oublier_souvenir(
         except OSError as erreur:
             refus = OubliRefuse(CodeOubli.MEMOIRE_PANNE, erreur.errno)
         else:
-            if type(presentes) is CodeOubli:
+            if presentes is CodeOubli.ABSENT and (
+                anticipable is None or anticipable(session)
+            ):
+                presentes = _Presentes([], ())
+            elif type(presentes) is CodeOubli:
                 refus = OubliRefuse(presentes)
         if refus is None:
             if prevenir is not None and presentes.autres_liens:
