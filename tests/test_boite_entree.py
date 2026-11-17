@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from sophia import politique
-from sophia.agents import AGENT_PRINCIPAL, Droit, charger_agents
+from sophia.agents import AGENT_PRINCIPAL, NOM_RESUMEUR, Droit, charger_agents
 from sophia.crochet_claude_code import Issue, traiter
 from sophia.document import NOM_DOCUMENT
 from sophia.journal import FICHIER, FS_APPEND_FL, verifier_chaine
@@ -268,13 +268,29 @@ def test_politique_refuse_un_seul_ecart(lieux, monkeypatch, cas):
 
 def test_un_document_conforme_sans_le_droit_est_refuse(lieux):
     chemin = _deposer(lieux.boite)
-    sans_droit = [a for a in AGENTS if Droit.LIRE_DOCUMENTS not in a.droits]
+    # Le resumeur est hors profil : aucun principal ne lui delegue, il n'est donc pas
+    # un appelant connu (banc suivant), et ne peut pas atteindre le refus au droit.
+    sans_droit = [
+        a
+        for a in AGENTS
+        if Droit.LIRE_DOCUMENTS not in a.droits and a.nom != NOM_RESUMEUR
+    ]
     assert sans_droit
     for agent in sans_droit:
         # Chacun dans la session sophia, ou il est reconnu : le refus tient au droit.
         appelant = Appelant(agent.nom, agent.nom == AGENT_PRINCIPAL)
         d = _decider(lieux, chemin, appelant, AGENTS, "sophia")
         assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.DROIT_ABSENT), agent.nom
+
+
+def test_le_resumeur_hors_profil_est_refuse_comme_appelant_inconnu(lieux):
+    chemin = _deposer(lieux.boite)
+    assert NOM_RESUMEUR in {a.nom for a in AGENTS}
+    for principal in (True, False):
+        d = _decider(lieux, chemin, Appelant(NOM_RESUMEUR, principal), AGENTS, "sophia")
+        assert (d.verdict, d.motif) == (Verdict.REFUSE, Motif.APPELANT_INCONNU), (
+            principal
+        )
 
 
 def _sans_blocage(fonction, fifo):

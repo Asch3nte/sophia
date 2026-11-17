@@ -24,6 +24,11 @@ AGENT_PRINCIPAL = "sophia"
 # Le fil principal du profil du Lecteur : l'unique definition de son nom.
 PRINCIPAL_LECTEUR = "lecteur"
 PRINCIPAUX: frozenset[str] = frozenset({AGENT_PRINCIPAL, PRINCIPAL_LECTEUR})
+# L'agent qui resume une conversation en souvenir (V0-3d) : ni principal d'un profil
+# (`PRINCIPAUX`), ni dans un `delegue_a`. Il n'est donc rendu dans aucun profil
+# (`rendu_claude_code.agents_du_profil`) ; `resumeur_claude_code` le lance seul,
+# hors profil, et lit ici son prompt.
+NOM_RESUMEUR = "resumeur"
 
 
 class Capacite(StrEnum):
@@ -286,6 +291,32 @@ def charger_agents() -> tuple[DefinitionAgent, ...]:
             contexte_isole=True,
             contrat_sortie=SCHEMA_LECTEUR,
             prompt=_lire_prompt("lecteur"),
+        ),
+        # Lit une conversation (contenu non fiable : tours de l'utilisateur, texte de
+        # Sophia qui peut paraphraser un resultat d'outil) qui porte des donnees
+        # privees. `droits=frozenset()` DECRIT l'intention ; il n'applique rien : cette
+        # definition n'est rendue dans aucun profil ni passee au moteur (pas de
+        # `--agent`). Les seules gardes effectives sont dans `resumeur_claude_code` :
+        # l'argv (`argv_resumeur` : `OUTILS_RESUMEUR`, `--tools StructuredOutput`, et
+        # `--strict-mcp-config`), `ENVIRONNEMENT_RESUMEUR` et l'echappement de `@`
+        # (`_citer`) contre les mentions `@chemin`, que `--tools` n'arrete pas
+        # (mesure VM V0-3d1 P1), et `_exiger_ancetres` pour les `CLAUDE.md` des
+        # ancetres du repertoire courant (mesure Q1 ; `.git` aussi, lu). Les changer
+        # leve la garde sans que cette definition ni la regle de deux ne bronchent.
+        # `contrat_sortie` reste `None` : il ne vaut que pour un agent de profil
+        # (rendu et politique n'en lisent que la presence), et le contrat du
+        # resumeur (`resumeur_claude_code.schema_json_resumeur`) porte des listes
+        # d'objets que le vocabulaire de `sortie_lecteur` n'exprime pas
+        # (`ListeBornee.element` est une `Enumeration`).
+        DefinitionAgent(
+            nom=NOM_RESUMEUR,
+            role="Resume une conversation en recit, sans rien extraire sur l'utilisateur.",
+            capacites=frozenset(
+                {Capacite.CONTENU_NON_FIABLE, Capacite.DONNEES_PRIVEES}
+            ),
+            droits=frozenset(),
+            contexte_isole=True,
+            prompt=_lire_prompt(NOM_RESUMEUR),
         ),
         DefinitionAgent(
             nom="comptable",

@@ -6076,3 +6076,64 @@ def test_sl5b2_s2_un_interpreteur_a_dollar_est_refuse_profil_sans_moteur(
         assert "dollar$bin" not in texte
     assert monde.versions_lues() == []
     assert monde.lances() == []
+
+
+# --- V0-3d1 : `_lancer` partage avec le resumeur (registre sophia-v0-3, CONTRAT
+# OBSERVABLE V0-3d1) : stdin /dev/null par defaut, aucun verrou herite si None. -----
+
+_SONDE_LANCER = r"""
+import json, os, sys
+fds = {}
+for n in os.listdir("/proc/self/fd"):
+    try:
+        fds[n] = os.readlink("/proc/self/fd/" + n)
+    except OSError:
+        pass
+sys.stdout.write(json.dumps({"fds": fds, "stdin": os.read(0, 64).decode("latin-1")}))
+"""
+
+
+def _lancer_sonde(tmp_path, **k):
+    argv = (sys.executable, "-I", "-c", _SONDE_LANCER)
+    sortie = lc._lancer(
+        argv, {"PATH": "/usr/bin"}, tmp_path, delai_s=DELAI_LONG, sortie_max=2**16, **k
+    )
+    assert type(sortie) is tuple and len(sortie) == 4
+    stdout, code, _, tronque = sortie
+    assert code == 0 and tronque is False
+    return json.loads(stdout)
+
+
+def test_lancer_sans_entree_donne_dev_null_et_sans_verrou_rien_au_dela_de_0_a_2(
+    tmp_path,
+):
+    vu = _lancer_sonde(tmp_path, verrou=None)
+    assert vu["fds"]["0"] == os.devnull
+    assert vu["stdin"] == ""
+    assert set(vu["fds"]) == {"0", "1", "2"}
+
+
+def test_lancer_avec_entree_la_donne_en_stdin(tmp_path):
+    fd = os.memfd_create("sonde", os.MFD_CLOEXEC)
+    try:
+        os.write(fd, b"bonjour")
+        os.lseek(fd, 0, os.SEEK_SET)
+        vu = _lancer_sonde(tmp_path, verrou=None, entree=fd)
+    finally:
+        os.close(fd)
+    assert vu["fds"]["0"].startswith("/memfd:sonde")
+    assert vu["stdin"] == "bonjour"
+    assert set(vu["fds"]) == {"0", "1", "2"}
+
+
+def test_lancer_avec_verrou_le_transmet_seul(tmp_path):
+    verrou = tmp_path / "verrou"
+    fd = os.open(verrou, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        vu = _lancer_sonde(tmp_path, verrou=fd)
+    finally:
+        os.close(fd)
+    assert vu["fds"]["0"] == os.devnull
+    autres = set(vu["fds"]) - {"0", "1", "2"}
+    assert len(autres) == 1
+    assert vu["fds"][autres.pop()] == str(verrou)

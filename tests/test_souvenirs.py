@@ -1595,6 +1595,9 @@ SURFACE = {
     # V0-3f2 : l'oubli d'un souvenir, geste de la personne (decision Q7b). Retire,
     # n'agrege rien ; ajout decide au registre (Implementation V0-3f2).
     "oublier_souvenir",
+    # V0-3d1 : refus « deja resumee » avant tout appel au modele (cadrage V0-3d,
+    # contrat sophia-resumer, code 3). Ne lit que des noms, n'agrege rien.
+    "souvenir_present",
     # types
     "Affirmation",
     "Souvenir",
@@ -2515,3 +2518,161 @@ def test_une_entree_retiree_avant_son_stat_est_retire(memoire, espion):
     releve = relire(memoire)
     assert releve.souvenirs == (voisin,)
     assert releve.ecartes == (Ecart(cible, C.RETIRE),)
+
+
+# --- V0-3d1 : souvenir_present (registre sophia-v0-3, Implementation V0-3d1,
+# CONTRAT OBSERVABLE) -----------------------------------------------------------
+
+
+def present(rep: Path, session: str) -> bool:
+    with echeance(10):
+        return mod.souvenir_present(rep, session)
+
+
+def test_souvenir_present_faux_sur_une_memoire_vide(memoire):
+    assert present(memoire, sess(1)) is False
+
+
+@pytest.mark.parametrize("date", ["2026-11-15", "2000-01-01", "9999-12-31"])
+def test_souvenir_present_vrai_a_toute_date(memoire, date):
+    deposer(memoire, f"{date}_{sess(1)}.json", b"{}")
+    assert present(memoire, sess(1)) is True
+
+
+def test_souvenir_present_vrai_pour_un_souvenir_ecrit_par_ecrire_souvenir(memoire):
+    ecrire(memoire, souvenir(1))
+    assert present(memoire, sess(1)) is True
+    assert present(memoire, sess(2)) is False
+
+
+@pytest.mark.parametrize(
+    "genre", ["lien", "lien_casse", "repertoire", "fifo", "socket"]
+)
+def test_souvenir_present_vrai_quel_que_soit_le_type_de_l_entree(
+    memoire, tmp_path, monkeypatch, genre
+):
+    """N'ouvre aucune entree : un FIFO sans ecrivain au nom du souvenir ne bloque pas
+    (echeance), un lien casse compte."""
+    nom = memoire / f"2026-11-15_{sess(1)}.json"
+    if genre == "lien":
+        cible = tmp_path / "cible"
+        cible.write_bytes(b"{}")
+        os.symlink(cible, nom)
+    elif genre == "lien_casse":
+        os.symlink(tmp_path / "absent", nom)
+    elif genre == "repertoire":
+        nom.mkdir()
+    elif genre == "fifo":
+        os.mkfifo(nom)
+    else:
+        # Chemin relatif : le chemin absolu sous tmp_path depasse sun_path.
+        monkeypatch.chdir(memoire)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(nom.name)
+    assert present(memoire, sess(1)) is True
+
+
+@pytest.mark.parametrize(
+    "nom",
+    [
+        "2026-02-30_{s}.json",  # date hors calendrier
+        "2026-13-01_{s}.json",
+        "26-11-15_{s}.json",
+        "2026-11-15_{s}.json.tmp",
+        "2026-11-15_{s}.JSON",
+        "2026-11-15_{s}",
+        "x2026-11-15_{s}.json",
+        "2026-11-15_{s}0.json",  # autre session, dont la session cherchee est prefixe
+        "2026-11-15-{s}.json",
+        "{s}.json",
+    ],
+)
+def test_souvenir_present_faux_pour_un_nom_qui_n_est_pas_celui_d_un_souvenir_de_la_session(
+    memoire, nom
+):
+    deposer(memoire, nom.format(s=sess(1)), b"{}")
+    assert present(memoire, sess(1)) is False
+
+
+def test_souvenir_present_ne_confond_pas_deux_sessions(memoire):
+    ecrire(memoire, souvenir(2))
+    assert present(memoire, sess(1)) is False
+
+
+@pytest.mark.parametrize(
+    "session", ["", "ABC", "-abc", "../x", "a/b", "a" * 65, "a\n", "é", 12, None, b"ab"]
+)
+def test_souvenir_present_session_hors_grammaire_est_value_error_sans_rien_ouvrir(
+    memoire, espion, session
+):
+    with pytest.raises(ValueError) as info:
+        mod.souvenir_present(memoire, session)
+    assert espion.ouvertures == []
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    if isinstance(session, str) and len(session) > 1:
+        assert session not in texte_exc(info.value)
+
+
+def test_souvenir_present_memoire_absente(tmp_path):
+    with pytest.raises(SouvenirIllisible) as info:
+        present(tmp_path / "absente", sess(1))
+    assert info.value.args == (C.MEMOIRE_ABSENTE,)
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert str(tmp_path) not in texte_exc(info.value)
+
+
+@pytest.mark.parametrize("genre", ["lien", "fichier", "non_prive"])
+def test_souvenir_present_memoire_refusee(memoire, tmp_path, genre):
+    if genre == "lien":
+        chemin = tmp_path / "lien"
+        os.symlink(memoire, chemin)
+    elif genre == "fichier":
+        chemin = tmp_path / "fichier"
+        chemin.write_bytes(b"")
+    else:
+        chemin = memoire
+        memoire.chmod(0o755)
+    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+    with pytest.raises(SouvenirIllisible) as info:
+        present(chemin, sess(1))
+    assert info.value.args == (C.MEMOIRE,)
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert str(tmp_path) not in texte_exc(info.value)
+
+
+def test_souvenir_present_panne_au_listage_est_memoire_panne_errno_garde(
+    memoire, tmp_path, monkeypatch
+):
+    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+    with (
+        panne_os(monkeypatch, "scandir", errno.EIO),
+        pytest.raises(SouvenirIllisible) as info,
+    ):
+        present(memoire, sess(1))
+    assert info.value.args == (C.MEMOIRE_PANNE,)
+    assert info.value.errno == errno.EIO
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert str(tmp_path) not in texte_exc(info.value)
+
+
+def test_souvenir_present_trop_d_entrees_est_refuse_meme_si_le_souvenir_y_est(memoire):
+    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+    peupler(memoire, MAX_ENTREES)  # MAX_ENTREES + 1 entrees
+    with pytest.raises(SouvenirIllisible) as info:
+        present(memoire, sess(1))
+    assert info.value.args == (C.TROP_ENTREES,)
+
+
+def test_souvenir_present_max_entrees_exactement_est_lu(memoire):
+    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+    peupler(memoire, MAX_ENTREES - 1)
+    assert present(memoire, sess(1)) is True
+    assert present(memoire, sess(2)) is False
+
+
+def test_souvenir_present_n_ecrit_rien(memoire):
+    ecrire(memoire, souvenir(1))
+    avant = instantane(memoire)
+    present(memoire, sess(1))
+    present(memoire, sess(2))
+    assert instantane(memoire) == avant

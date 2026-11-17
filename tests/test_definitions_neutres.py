@@ -142,14 +142,16 @@ NEUTRES_DU_LOT = [
 ]
 
 
-def test_les_adaptateurs_sont_exactement_le_rendu_le_crochet_la_sortie_le_lecteur_et_la_transcription():
+def test_les_adaptateurs_sont_exactement_le_rendu_le_crochet_la_sortie_le_lecteur_la_transcription_et_le_resumeur():
     # Decision de la personne (V0-2b2b SL3) : `sortie_claude_code.py` est un adaptateur.
     # Decision de la personne (V0-2b2b SL4b1b1, Q1) : `lecteur_claude_code.py` aussi.
     # Decision de la personne (V0-3c, 2026-11-16) : `transcription_claude_code.py` aussi.
+    # Cadrage V0-3d (2026-11-16, decoupage d1) : `resumeur_claude_code.py` aussi.
     assert [p.name for p in ADAPTATEURS] == [
         "crochet_claude_code.py",
         "lecteur_claude_code.py",
         "rendu_claude_code.py",
+        "resumeur_claude_code.py",
         "sortie_claude_code.py",
         "transcription_claude_code.py",
     ]

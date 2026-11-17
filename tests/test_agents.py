@@ -7,6 +7,9 @@ import pytest
 
 from sophia.agents import (
     AGENTS,
+    NOM_RESUMEUR,
+    PRINCIPAUX,
+    PROMPTS,
     Capacite,
     DefinitionAgent,
     DefinitionInvalide,
@@ -32,6 +35,9 @@ TABLEAU = {
     "comptable": frozenset({DP}),
     "operateur": frozenset({DP, AE}),
     "contradicteur": frozenset({DP}),
+    # V0-3d1 (cadrage V0-3d, agent resumeur) : lit une conversation (non fiable)
+    # qui porte des donnees privees ; aucune action vers l'exterieur.
+    "resumeur": frozenset({CNF, DP}),
 }
 
 
@@ -81,14 +87,51 @@ def test_seul_sophia_delegue_et_a_tous_sauf_le_lecteur():
             assert a.delegue_a == ()
 
 
+def test_seuls_le_lecteur_et_le_resumeur_lisent_du_contenu_non_fiable():
+    # V0-3d1 : le resumeur lit une conversation (cadrage V0-3d, agent resumeur).
+    assert {a.nom for a in AGENTS if CNF in a.capacites} == {"lecteur", "resumeur"}
+
+
+def test_le_resumeur_est_hors_de_tout_profil_et_de_toute_delegation():
+    """Cadrage V0-3d : nom `resumeur`, capacites {CNF, DP}, droits vides, contexte
+    isole, dans aucun `delegue_a`, et pas un principal : il n'est lance que seul,
+    hors profil, par `resumeur_claude_code`."""
+    assert NOM_RESUMEUR == "resumeur"
+    (resumeur,) = (a for a in AGENTS if a.nom == NOM_RESUMEUR)
+    assert resumeur.capacites == {CNF, DP}
+    assert resumeur.droits == frozenset()
+    assert resumeur.contexte_isole is True
+    assert resumeur.delegue_a == ()
+    assert NOM_RESUMEUR not in PRINCIPAUX
+    for a in AGENTS:
+        assert NOM_RESUMEUR not in a.delegue_a, a.nom
+    verifier_regle_de_deux(resumeur)
+
+
+def test_le_contrat_de_sortie_du_resumeur_est_vide_decision_orchestrateur_v0_3d1():
+    # Triage V0-3d1 : son contrat reel est `schema_json_resumeur` (listes d'objets
+    # que `sortie_lecteur` n'exprime pas) ; `contrat_sortie` ne vaut que pour un
+    # agent de profil. Si cela change, c'est une decision, pas un reflexe.
+    (resumeur,) = (a for a in AGENTS if a.nom == NOM_RESUMEUR)
+    assert resumeur.contrat_sortie is None
+
+
+def test_le_prompt_du_resumeur_est_son_fichier_sans_valeurs_ni_style():
+    """Le prompt du resumeur est le fichier livre, tel quel : aucune section de
+    valeurs et style ajoutee (cadrage V0-3d : « jamais valeurs/style »)."""
+    (resumeur,) = (a for a in AGENTS if a.nom == NOM_RESUMEUR)
+    attendu = (PROMPTS / "resumeur.md").read_text(encoding="utf-8")
+    assert resumeur.prompt == attendu
+
+
 def test_seul_le_lecteur_lit_des_documents_et_seul_lui_a_le_droit():
     avec_droit = {a.nom for a in AGENTS if Droit.LIRE_DOCUMENTS in a.droits}
     assert avec_droit == {"lecteur"}
 
 
-def test_lecteur_et_contradicteur_ne_recoivent_aucun_contexte_de_projet():
+def test_lecteur_contradicteur_et_resumeur_ne_recoivent_aucun_contexte_de_projet():
     isoles = {a.nom for a in AGENTS if a.contexte_isole}
-    assert isoles == {"lecteur", "contradicteur"}
+    assert isoles == {"lecteur", "contradicteur", "resumeur"}
 
 
 def test_les_definitions_livrees_passent_la_verification():
@@ -329,8 +372,8 @@ def test_un_delegue_inconnu_reste_une_definition_invalide():
         verifier_definitions((principal("absent"),))
 
 
-def test_les_cinq_agents_reels_passent_la_fermeture():
-    assert len(AGENTS) == 5
+def test_les_six_agents_reels_passent_la_fermeture():
+    assert len(AGENTS) == 6
     verifier_fermeture(AGENTS)
     verifier_definitions(AGENTS)
 
@@ -342,7 +385,7 @@ def test_le_lecteur_reel_porte_le_contrat_et_ne_delegue_pas():
 
 
 def test_le_contrat_de_sortie_ne_rend_pas_la_definition_inhachable():
-    assert len(set(AGENTS)) == 5
+    assert len(set(AGENTS)) == 6
 
 
 # --- constat 16 : ce que la personne ecrit (V0-3f1 : lu par le lanceur, hors paquet) ---

@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-16 (main@40255f6, PR #51 fusionnee : V0-3c `transcription_claude_code.py` FUSIONNE, non deploye ; V0-3 EN COURS : V0-3b (#42), V0-3c (#51), V0-3f1 (#44), V0-3f2 (#46) fusionnes, non deployes ; V0-3d est le suivant, puis V0-3e ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
+> Mis a jour le 2026-11-17 (main@529b146 ; V0-3 EN COURS : V0-3b (#42), V0-3c (#51), V0-3f1 (#44), V0-3f2 (#46) fusionnes, non deployes ; V0-3d decoupe en d1/d2 : **d1 ecrit, teste, relu, porte pre-commit PASS, NON commite, NON fusionne** (branche `v0-3d-resumeur`, PR a ouvrir) ; d2 a faire ; V0-3e ensuite ; V0-2c c1..c3 fusionnes, aucun deploye ; VM inchangee)
 >
 > Etat present : V0-2b2b fusionne entier (SL1 a SL5b2, PR #4 a PR #34 ; claude-security
 > SL5 entier fait, 0 finding, `verified`) ; deploiements SL4b2 b..f et SL5b a la personne
@@ -8,8 +8,8 @@
 > inchange, 6365e908...). Reste aussi `re._cache` (lot a part).
 > V0-2c : code fusionne ; reste deploiement c1+c2+c3 et mesures a la personne, claude-security
 > non lance. **V0-3 en cours**, decoupe en a..f : V0-3b (PR #42), V0-3f1 (PR #44) et V0-3f2
-> (PR #46) et V0-3c (PR #51) fusionnes, non deployes ; V0-3d, e a faire
-> (V0-3d suivant ; V0-3a ouvert : releve J+1 du 2026-11-17).
+> (PR #46) et V0-3c (PR #51) fusionnes, non deployes ; V0-3d1 en cours de PR (non
+> fusionne), V0-3d2 et V0-3e a faire (V0-3a ouvert : releve J+1 du 2026-11-17).
 > Decisions D7, D7bis, D16 a D20 + quarantaine du 2026-11-10 ; geste root D20
 > (managed-settings.json) fait le 2026-11-10. Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Gestes root de SL4a1 (§3.9) et migration D14 faits le 2026-11-10.
@@ -44,9 +44,30 @@
     (registre sophia-v0-3, section « Releve V0-3a sur echantillon (VM, 2026-11-16) »). Ne pas
     lancer `mesure-sl5b fin` avant le releve J+1 (il supprime les transcriptions).
     `/srv/sophia/memoire` n'existe pas (constat du 2026-11-15).
-  - **V0-3d** resumeur + `sophia-resumer` : a faire, SUIVANT (b et c fusionnes). **V0-3e** reinjection
-    (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste root ci-dessous.
-    **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`) fusionnes.
+  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1/d2 (b et c fusionnes). **V0-3e**
+    reinjection (objet dedie + `--sans-memoire`) : a faire, apres b et d, et apres le geste
+    root ci-dessous. **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
+    fusionnes.
+    - **V0-3d1** (agent resumeur + lancement) : **EN COURS, NON COMMITE, NON FUSIONNE**
+      (branche `v0-3d-resumeur`, PR a ouvrir). Ecrit, teste, relu (normale + 3 passes
+      hostiles), porte pre-commit PASS. Contenu : `agents.py`, `prompts/resumeur.md`,
+      `resumeur_claude_code.py`, `_lancer` avec stdin (`lecteur_claude_code.py`),
+      `souvenirs.souvenir_present`, `docs/EXPLOITATION.md`, bancs. claude-security : en cours
+      de lancement apres commit (resultat a inscrire ici).
+    - **V0-3d2** (commande `sophia-resumer`) : **A FAIRE** : `resumer.py`, liste d'oubli lue
+      dans le journal + oubli anticipe, verrou resumeur/oubli, docs, geste root
+      `/srv/sophia/resumeur` (sophia, 0700).
+    - **Decisions de la personne (2026-11-16/17)**, registre « V0-3d resumeur + sophia-resumer » :
+      modele `claude-haiku-5-5` ; borne d'entree 100 000 caracteres de l'entree citee, refus
+      au-dela ; garde par drapeaux/env du moteur (`--tools StructuredOutput`,
+      `--strict-mcp-config`, `CLAUDE_CODE_DISABLE_FILE_MENTIONS/CLAUDE_MDS/GIT_INSTRUCTIONS/WORKFLOWS=1`,
+      cwd vide dedie + regle des ancetres) ; journal = liste d'oubli + oubli anticipe (d2) ;
+      recos de l'expert retenues (session explicite, rattachement par index de tour, refus en
+      stderr + code, pas de fenetre, verrou en d2, oubli definitif, session reprise = residu).
+    - **A mesurer sur la VM en d2** : depot git a marqueur en ancetre avec/sans
+      `GIT_INSTRUCTIONS` ; `ultracode` dans un tour ; `CLAUDE_MDS` sur `config_dir/CLAUDE.md` et
+      `/etc/claude-code/CLAUDE.md` ; `_exiger_ancetres` sous sophia sur `/srv/sophia/resumeur` ;
+      non-regression de l'argv final (4 variables) sur le vrai moteur.
   - **Restes de V0-3c** (V0-3c fusionne, PR #51, main@40255f6 ; non deploye) :
     - **Dette d'outillage** : la carte `tests.unites` ne rattache pas les gardes transversales (ex. `tests/test_definitions_neutres.py`, liste des adaptateurs) a un nouveau module : faux negatif du delta vu au pre-push de V0-3c.
     - **(personne + agent de releve)** echantillon complementaire sur la VM : Remote Control
@@ -56,14 +77,14 @@
       TOTAL 400 000 car., 64 types/versions) sont SUPPOSES, a recaler.
     - **Refus fermes** (decision personne 2026-11-16), a lever par lots ulterieurs une fois la
       forme mesuree : ramification/rewind (branche active seule), image collee, reponse
-      AskUserQuestion (entree propre), depassement des bornes de texte (fenetre explicite en V0-3d).
+      AskUserQuestion (entree propre), depassement des bornes de texte (decision : pas de fenetre).
     - **Mesure corpus local** (moteur 2.1.325, comptes seuls) : ~45 % des transcriptions
       refusees (FORME_INCONNUE surtout) ; sessions avec commande `!`, suggestion acceptee ou
-      message tape pendant le travail (queued_command) refusees entieres -> V0-3d doit
-      journaliser les refus (sans contenu) pour qu'ils se voient.
-    - **Pour V0-3d** : `sophia-resumer` doit tourner sous le compte sophia (ouverture :
-      proprietaire == euid, mode 0600) ; conversion de l'horodatage UTC en date locale
-      (Bruxelles) ; un tour de Sophia peut paraphraser un tool_result (residu accepte, couvert
+      message tape pendant le travail (queued_command) refusees entieres -> V0-3d2 doit
+      journaliser les refus (sans contenu) pour qu'ils se voient (d1 : refus en stderr + code).
+    - **Pour V0-3d2** : `sophia-resumer` doit tourner sous le compte sophia (ouverture :
+      proprietaire == euid, mode 0600) ; (conversion UTC -> date Bruxelles : traitee par d1,
+      non fusionnee) ; un tour de Sophia peut paraphraser un tool_result (residu accepte, couvert
       par l'isolement du resumeur + revalidation `souvenirs.py`).
     - **Residus declares** : vidage des cadres de traceback au mieux (signal/MemoryError pendant
       le vidage) ; tool_result AskUserQuestion sans son tool_use non detecte ; queue-operation
@@ -71,7 +92,8 @@
       passe de mutation ; claude-security non lance sur V0-3c (choix de l'orchestrateur, deux
       passes adverses faites).
   - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
-    - **O1** : la liste d'oubli est a fixer et a consulter en V0-3d (residu de resurrection :
+    - **O1** : la liste d'oubli est a fixer et a consulter en V0-3d2 (decision : le journal, plus
+      oubli anticipe ; non fait ; residu de resurrection :
       un souvenir oublie pourrait etre recree par le resumeur).
     - **(personne, geste)** effacement reel : snapshots du NAS a purger (`docs/EXPLOITATION.md`
       §3.13) ; l'oubli du code ne retire pas les copies de snapshot.
@@ -98,7 +120,7 @@
       (sous-agents, compaction auto, images, autres versions du moteur) : non vus.
     - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
       (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant V0-3e.
-    - **V0-3d** : la date et la session viennent du code, pas du modele ; aucun appelant
+    - **V0-3d2** : (date/session : voir d1, non fusionne) ; aucun appelant
       d'`ecrire_souvenir` n'arme d'alarme aujourd'hui : si V0-3d en arme une (SIGALRM), revoir
       la fenetre post-link ; course PRESENT entre deux dates resolue en doublon (verrou a voir
       si la commande peut tourner deux fois en parallele).
@@ -829,6 +851,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 - **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
+- **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
+  identifiants du config dir).
 - **Dette : `tests.unites` du manifeste trop large** : `{"src/sophia/": "tests/"}` rattache
   tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
   (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a ; le delta de c3 a couru ~7990 bancs, 232 s, soit quasi toute la suite). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.
