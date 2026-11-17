@@ -768,8 +768,8 @@ def ecrire_souvenir(
     `datetime.date` : `TypeError`. Leve `EcritureRefusee` : `FUTUR` (la date du
     souvenir ou d'une affirmation est apres `aujourd_hui` ; controle avant toute
     ouverture), `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir
-    `_ouvrir_memoire` ; errno conserve pour la panne), `TROP_ENTREES` (plus de
-    `MAX_ENTREES` entrees), `PRESENT` (une entree du repertoire porte deja un nom
+    `_ouvrir_memoire` ; errno conserve pour la panne), `TROP_ENTREES` (deja
+    `MAX_ENTREES` entrees ou plus : l'ecriture passerait au-dela), `PRESENT` (une entree du repertoire porte deja un nom
     de souvenir de la meme `session`, a toute date, lien compris : rien n'est
     touche), `ECRITURE` (`OSError` du temporaire, du lien, de la synchronisation ;
     errno conserve). Rien n'est cree hors du succes, sauf le residu de `_publier`.
@@ -793,7 +793,9 @@ def ecrire_souvenir(
     refus: tuple[CodeEcriture, int | None] | None = None
     try:
         noms = _noms(repertoire)
-        if noms is None:
+        # A `MAX_ENTREES` entrees, `_noms` ne rend pas encore `None` : la publication
+        # porterait le repertoire a `MAX_ENTREES + 1`, que la relecture refuse.
+        if noms is None or len(noms) >= MAX_ENTREES:
             refus = CodeEcriture.TROP_ENTREES, None
         elif any(
             (analyse := _analyser_nom(present)) is not None
@@ -1038,13 +1040,16 @@ def souvenir_present(memoire: Path, session: str) -> bool:
 
     Sert a refuser avant tout appel au modele une session deja resumee (V0-3d). Le
     controle est sans verrou : une ecriture de la meme session juste apres reste
-    refusee par `ecrire_souvenir` (`PRESENT`), sauf a une autre date sous la course
+    refusee par `ecrire_souvenir` (`PRESENT`, ou `TROP_ENTREES` si la memoire est alors
+    a `MAX_ENTREES`), sauf a une autre date sous la course
     que decrit `ecrire_souvenir`.
 
     `session` hors de la grammaire `journal.SESSION` (ou pas une `str`) :
     `ValueError`, sans rien ouvrir, sans recopier la valeur. Leve `SouvenirIllisible`
     : `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir `_ouvrir_memoire` ; aussi
-    pour une `OSError` du listage, errno conserve), `TROP_ENTREES`. Un `TypeError`
+    pour une `OSError` du listage, errno conserve), `TROP_ENTREES` (`MAX_ENTREES`
+    entrees ou plus, meme borne que le refus d'`ecrire_souvenir`, y compris si la
+    session est presente). Un `TypeError`
     (`memoire` de mauvais type) traverse. Le descripteur est ferme par
     `magasin._fermer`, qui ne leve pas.
     """
@@ -1058,7 +1063,18 @@ def souvenir_present(memoire: Path, session: str) -> bool:
     erreur_listage = False
     try:
         try:
-            copies = _copies(repertoire, session)
+            noms = _noms(repertoire)
+            # A `MAX_ENTREES` entrees, `_noms` ne rend pas encore `None` mais
+            # `ecrire_souvenir` refuserait : le refus se prend ici, avant le modele.
+            # Le controle est propre a cette fonction (`_noms` et `_copies` servent
+            # aussi l'oubli, qui accepte `MAX_ENTREES` exactement).
+            if noms is not None and len(noms) < MAX_ENTREES:
+                copies = [
+                    nom
+                    for nom in noms
+                    if (analyse := _analyser_nom(nom)) is not None
+                    and analyse[1] == session
+                ]
         except OSError as erreur:
             erreur_listage = True
             panne = erreur.errno

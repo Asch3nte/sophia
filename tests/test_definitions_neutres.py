@@ -186,8 +186,10 @@ def test_politique_validation_journal_sans_outil_ni_mcp_ni_moteur(nom):
 
 # Les compositeurs assemblent les adaptateurs : le lanceur compose le rendu (V0-1),
 # la reprise compose le Lecteur (SL4b2e, E1 tranche par l'orchestrateur le
-# 2026-11-13). Liste fermee, ecrite a la main : un troisieme est une decision.
-COMPOSITEURS = ("lanceur.py", "reprise.py")
+# 2026-11-13), sophia-resumer compose transcription et resumeur (V0-3d2b, decision
+# D1 de la personne le 2026-11-17). Liste fermee, ecrite a la main : un quatrieme
+# est une decision.
+COMPOSITEURS = ("lanceur.py", "reprise.py", "resumer.py")
 
 
 def _adaptateurs_importes(module: Path) -> list[str]:

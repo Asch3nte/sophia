@@ -1,0 +1,398 @@
+"""Resume d'une session en souvenir, par la personne : `sophia-resumer`, hors du modele.
+
+`sophia-resumer`, lance sous le compte de Sophia, avec `--config` (le config dir du
+moteur), `--execution` (le repertoire d'execution de la session resumee),
+`--memoire` (le repertoire des souvenirs), `--journal` (le repertoire du journal)
+et `--resumeur` (le repertoire courant dedie et vide du resumeur,
+`/srv/sophia/resumeur`), toutes requises, une fois, absolues et non vides, puis
+`--` et l'identifiant complet de la session (`UUID_MOTEUR`). `--execution` doit
+s'ecrire `(/[a-z0-9-]+)+` : son encodage de projet est alors `/` remplace par `-`
+(seule regle mesuree, registre `sophia-v0-3`, cadrage expert V0-3d). Ni aide, ni
+abreviation, ni option repetee (`depot._Analyseur`). Compositeur : il assemble la
+transcription et le resumeur, deux adaptateurs du moteur, comme `reprise` compose
+le Lecteur.
+
+Sequence, une fois, sans relance (registre `sophia-v0-3`, cadrage expert V0-3d2
+§1) : la liste d'oubli est lue au journal (`journal.sessions_oubliees`, dont le
+`Repere` est garde) ; une session oubliee s'arrete la. Puis la memoire : un
+souvenir deja present de la session s'arrete la (`souvenirs.souvenir_present`).
+Puis le config dir, ouvert sans suivre de lien, au compte, ferme en ecriture au
+groupe et aux autres, sans `CLAUDE.md` ; la transcription
+`projects/<encodage>/<session>.jsonl`, relative a lui
+(`transcription_claude_code.lire_transcription`). Puis le resume
+(`resumeur_claude_code.resumer`), hors de tout verrou : l'appel au modele dure
+jusqu'a `DELAI_RESUMEUR_S`. Puis, et seulement la, le verrou de la memoire
+(`souvenirs.verrouiller_memoire`, `ATTENTE_MEMOIRE_S` au plus), et sous lui : le
+journal relu depuis le `Repere` (`journal.relire_depuis`, au plus
+`FENETRE_OUBLI_MAX` octets), une session oubliee pendant le resume s'arretant la,
+la memoire exigee encore la meme que celle verrouillee, le jour a Bruxelles, et
+l'ecriture (`souvenirs.ecrire_souvenir`). Le verrou est rendu avant tout message.
+L'oubli prend le meme verrou autour de sa ligne : un oubli journalise apres la
+relecture attend que l'ecriture soit faite, puis trouve le souvenir et le retire
+(cadrage §4). Ordre des verrous : la memoire, puis celui, partage, du journal.
+
+Aucune ligne n'est ecrite au journal (decision Q-E). Tout refus apres l'appel au
+modele perd le resume deja paye, et stderr le dit (`resume perdu`) : sous verrou,
+`session oubliee` (4) et `session deja resumee` (3) comme les autres, pour ne pas
+se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel. Sous
+verrou, l'ordre est : journal, oubli, memoire retiree, jour, ecriture ; un oubli lu
+dans la relecture du journal rend donc 4 meme si la memoire a ete retiree ensuite ;
+une memoire retiree sans oubli lu rend 1 (`memoire memoire_retiree`). Aucun souvenir
+n'est ecrit dans les deux cas.
+
+Codes de sortie (`Sortie`) : 0, souvenir ecrit, `ecrit <nom>` sur stdout ; 1, refus
+ou panne, rien n'est ecrit, sauf trois issues apres le lien : `souvenir ecrit, nom
+non liste`, `ecriture ecriture <ERRNO>, resume perdu` (fermeture du temporaire ou
+`fsync` du repertoire en echec, puis retrait en echec) et `interrompu, relancer`,
+souvenir publie malgre le 1 seulement si l'interruption tombe entre le lien et le
+retrait, sinon la relance resume de nouveau ; quand il est publie, la relance rend 3
+(1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ; 2,
+arguments invalides, rien lu ; 3, session deja resumee ; 4, session oubliee.
+stderr : un message fixe `sophia-resumer : ...`, un code ferme et le nom d'un errno
+au plus ; jamais un chemin, ni l'identifiant recu, ni le texte d'une exception, ni
+un contenu de la transcription ou du modele.
+"""
+
+import argparse
+import enum
+import errno
+import os
+import re
+import stat
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import NoReturn
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sophia.depot import (
+    _Analyseur,
+    _annoncer,
+    _ArgumentsInvalides,
+    _sortir,
+    _terminer,
+    _UneFois,
+)
+from sophia.journal import (
+    Entree,
+    Evenement,
+    JournalAltere,
+    JournalIndisponible,
+    Repere,
+    relire_depuis,
+    sessions_oubliees,
+)
+from sophia.lanceur import CONTEXTE_INTERDIT
+from sophia.magasin import _fermer
+from sophia.repertoires import ECRITURE_TIERCE, ouvrir_repertoire
+from sophia.resumeur_claude_code import FUSEAU, ResumeRefuse, resumer
+from sophia.souvenirs import (
+    CodeEcriture,
+    CodeVerrou,
+    EcritureRefusee,
+    Souvenir,
+    SouvenirIllisible,
+    VerrouRefuse,
+    _memoire_retiree,
+    ecrire_souvenir,
+    souvenir_present,
+    verrouiller_memoire,
+)
+from sophia.transcription_claude_code import (
+    UUID_MOTEUR,
+    Transcription,
+    TranscriptionIllisible,
+    lire_transcription,
+)
+
+_PROG = "sophia-resumer"
+_OPTIONS = ("--config", "--execution", "--memoire", "--journal", "--resumeur")
+
+# Octets du journal relus sous le verrou de la memoire, apres le resume : les lignes
+# ecrites pendant l'appel au modele (decision P3 de la personne, 2026-11-17). Au-dela,
+# le journal est dit indisponible et le resume perdu : jamais une fenetre tronquee.
+FENETRE_OUBLI_MAX = 4 * 1024 * 1024
+
+# Repertoire d'execution dont l'encodage de projet est connu : `/` devient `-`
+# (mesure, registre `sophia-v0-3`, cadrage expert V0-3d) ; `.`, majuscules et autres
+# caracteres non mesures, refuses. Ni `/` final, ni `//`, ni la racine seule.
+_EXECUTION = re.compile(r"(?:/[a-z0-9-]+)+", re.ASCII)
+_PROJETS = "projects"
+
+
+class Sortie(enum.IntEnum):
+    """Codes de sortie ; 1 et 2 ont le sens de ceux de `sophia-oublier`."""
+
+    ECRIT = 0
+    REFUS = 1
+    ARGUMENTS = 2
+    DEJA_RESUMEE = 3
+    OUBLIEE = 4
+
+
+class _Refus(Exception):
+    """Un refus de la sequence : `raison` est le texte apres `sophia-resumer : `,
+    `code` le code de sortie. Ne porte ni chemin ni contenu."""
+
+    def __init__(self, raison: str, code: int = Sortie.REFUS) -> None:
+        super().__init__(raison)
+        self.raison = raison
+        self.code = code
+
+
+def _nom_errno(cause: int | None) -> str:
+    """Le nom de l'errno `cause`, `?` s'il n'en a pas."""
+    if cause is None:
+        return "?"
+    return errno.errorcode.get(cause, "?")
+
+
+def _avec_errno(code: str, cause: int | None) -> str:
+    """Le code ferme, suivi du nom de l'errno s'il y en a un."""
+    if cause is None:
+        return code
+    return f"{code} {_nom_errno(cause)}"
+
+
+def _oubliee_dans(entrees: Sequence[Entree], session: str) -> bool:
+    """Vrai si une des `entrees` est la ligne `oubli` de `session`, a l'identique."""
+    return any(
+        entree.evenement is Evenement.OUBLI and entree.session == session
+        for entree in entrees
+    )
+
+
+def _ouvrir_config(config: Path) -> int:
+    """Descripteur du config dir, ou `_Refus` `config`.
+
+    Ceinture propre a cette commande (cadrage V0-3d2 §1, etape 4 ;
+    `lanceur.verifier_config_dir` n'est pas reutilise, qui resout le chemin et
+    porte les controles du profil de Sophia) : ouvert sans suivre de lien
+    (`repertoires.ouvrir_repertoire`), repertoire, au compte, sans ecriture du
+    groupe ni des autres, et sans entree `CLAUDE.md`, a tout type : le moteur la
+    chargerait comme memoire utilisateur, que les ancetres du repertoire courant
+    (`resumeur_claude_code._exiger_ancetres`) ne couvrent pas (mesure Q1, registre
+    `sophia-v0-3` ; `CLAUDE_CODE_DISABLE_CLAUDE_MDS` non mesure)."""
+    try:
+        descripteur = ouvrir_repertoire(config)
+    except OSError, ValueError:
+        raise _Refus("config") from None
+    refuse = True
+    try:
+        etat = os.fstat(descripteur)
+        if (
+            stat.S_ISDIR(etat.st_mode)
+            and etat.st_uid == os.geteuid()
+            and not stat.S_IMODE(etat.st_mode) & ECRITURE_TIERCE
+        ):
+            try:
+                os.stat(CONTEXTE_INTERDIT, dir_fd=descripteur, follow_symlinks=False)
+            except FileNotFoundError:
+                refuse = False
+    except OSError:
+        pass
+    finally:
+        if refuse:
+            _fermer(descripteur)
+    if refuse:
+        raise _Refus("config")
+    return descripteur
+
+
+def _lire(config: Path, encodage: str, session: str) -> Transcription:
+    """La transcription de `session`, lue dans `projects/<encodage>` du config dir ;
+    `_Refus` sinon. Chaque descripteur est ferme avant de rendre."""
+    racine = _ouvrir_config(config)
+    try:
+        try:
+            projets = ouvrir_repertoire(_PROJETS, dir_fd=racine)
+            try:
+                projet = ouvrir_repertoire(encodage, dir_fd=projets)
+            finally:
+                _fermer(projets)
+            try:
+                return lire_transcription(projet, session)
+            finally:
+                _fermer(projet)
+        except TranscriptionIllisible as refus:
+            code = refus.code.value
+        except FileNotFoundError:
+            code = "absente"
+        except OSError as erreur:
+            code = f"panne {_nom_errno(erreur.errno)}"
+    finally:
+        _fermer(racine)
+    # Hors de tout `except` : ni l'`OSError` (qui porte un nom) ni la cause enchainee.
+    raise _Refus(f"transcription {code}")
+
+
+def _resume(refus: ResumeRefuse) -> str:
+    """`resume <code>`, suivi du code ferme de la couche qui refuse s'il y en a un ;
+    jamais `chemin`."""
+    if refus.detail is None:
+        return f"resume {refus.code.value}"
+    return f"resume {refus.code.value} {refus.detail.value}"
+
+
+def _ecrire_sous_verrou(
+    memoire: Path, verrou: int, journal: Path, repere: Repere, souvenir: Souvenir
+) -> str:
+    """Etape 8, sous le verrou de la memoire que l'appelant tient en `verrou` : la
+    fin de la liste d'oubli, puis l'ecriture ; rend le nom ecrit, ou leve `_Refus`.
+    Rien n'y attend le modele ; seul le verrou partage du journal y est attendu, au
+    plus `journal.ATTENTE_VERROU_S`."""
+    try:
+        recentes = relire_depuis(journal, repere, maximum=FENETRE_OUBLI_MAX)
+    except JournalIndisponible:
+        raise _Refus("journal indisponible, resume perdu") from None
+    except JournalAltere:
+        # Autre fichier que celui du repere (rotation), fichier raccourci, ou ligne
+        # non conforme : la liste d'oubli n'est pas lue en entier.
+        raise _Refus("journal altere, resume perdu") from None
+    if _oubliee_dans(recentes, souvenir.session):
+        raise _Refus("session oubliee, resume perdu", Sortie.OUBLIEE)
+    # `verrouiller_memoire` a deja exige que `memoire` designe le repertoire
+    # verrouille (souvenirs.py, `_memoire_retiree` apres `_prendre_verrou`) ; refait
+    # ici, juste avant `ecrire_souvenir` qui rouvre `memoire` par son chemin, pour
+    # couvrir la relecture du journal. Reste la fenetre jusqu'a cette reouverture
+    # (residu de `verrouiller_memoire`, frontiere root).
+    retrait = _memoire_retiree(memoire, verrou)
+    if retrait is not None:
+        raise _Refus(
+            f"memoire {_avec_errno(retrait.code, retrait.cause)}, resume perdu"
+        )
+    try:
+        aujourd_hui = datetime.now(ZoneInfo(FUSEAU)).date()
+    except ZoneInfoNotFoundError, ValueError:
+        raise _Refus("fuseau, resume perdu") from None
+    except OSError as erreur:
+        # tzdata illisible : sans cela, `interrompu, relancer` (relecture C3).
+        raise _Refus(f"fuseau {_nom_errno(erreur.errno)}, resume perdu") from None
+    try:
+        return ecrire_souvenir(memoire, souvenir, aujourd_hui=aujourd_hui)
+    except EcritureRefusee as refus:
+        if refus.code is CodeEcriture.PRESENT:
+            raise _Refus(
+                "session deja resumee, resume perdu", Sortie.DEJA_RESUMEE
+            ) from None
+        raise _Refus(
+            f"ecriture {_avec_errno(refus.code.value, refus.errno)}, resume perdu"
+        ) from None
+    except OSError as erreur:
+        # `OSError` du listage, qui traverse `ecrire_souvenir` (souvenirs.py:782,
+        # docstring, lu) ; elle precede le lien, rien n'est ecrit.
+        raise _Refus(
+            f"ecriture panne {_nom_errno(erreur.errno)}, resume perdu"
+        ) from None
+
+
+def _sequence(options: argparse.Namespace) -> str:
+    """Les etapes 2 a 8 du cadrage V0-3d2 §1 ; rend le nom ecrit, ou leve `_Refus`."""
+    session = options.session
+    memoire = Path(options.memoire)
+    journal = Path(options.journal)
+    config = Path(options.config)
+    try:
+        oubliees, repere = sessions_oubliees(journal)
+    except JournalIndisponible:
+        raise _Refus("journal indisponible") from None
+    except JournalAltere:
+        raise _Refus("journal altere") from None
+    if session in oubliees:
+        raise _Refus("session oubliee", Sortie.OUBLIEE)
+    try:
+        present = souvenir_present(memoire, session)
+    except SouvenirIllisible as refus:
+        raise _Refus(f"memoire {_avec_errno(refus.code.value, refus.errno)}") from None
+    if present:
+        raise _Refus("session deja resumee", Sortie.DEJA_RESUMEE)
+    transcription = _lire(config, options.execution.replace("/", "-"), session)
+    try:
+        souvenir = resumer(
+            transcription,
+            repertoire=Path(options.resumeur),
+            config_dir=config,
+            base=os.environ,
+        )
+    except ResumeRefuse as refus:
+        raise _Refus(_resume(refus)) from None
+    del transcription
+    try:
+        verrou = verrouiller_memoire(memoire)
+    except VerrouRefuse as refus:
+        if refus.code is CodeVerrou.OCCUPEE:
+            raise _Refus("memoire occupee, resume perdu, relancer") from None
+        raise _Refus(
+            f"memoire {_avec_errno(refus.code.value, refus.errno)}, resume perdu"
+        ) from None
+    try:
+        return _ecrire_sous_verrou(memoire, verrou, journal, repere, souvenir)
+    finally:
+        # Rendu avant tout message : `main` n'ecrit qu'apres ce retour.
+        _fermer(verrou)
+
+
+def _executer(arguments: Sequence[str] | None) -> int:
+    analyseur = _Analyseur(prog=_PROG, description="Resume une session en souvenir.")
+    for option in _OPTIONS:
+        analyseur.add_argument(option, required=True, action=_UneFois)
+    analyseur.add_argument("session")
+    options = analyseur.parse_args(arguments)
+    # `Path('')` vaut `Path('.')` : une valeur vide designerait le repertoire courant.
+    if not all(
+        valeur and os.path.isabs(valeur)
+        for valeur in (
+            options.config,
+            options.execution,
+            options.memoire,
+            options.journal,
+            options.resumeur,
+        )
+    ):
+        analyseur.error("chemin vide ou relatif")
+    if _EXECUTION.fullmatch(options.execution) is None:
+        analyseur.error("repertoire d'execution sans encodage connu")
+    if UUID_MOTEUR.fullmatch(options.session) is None:
+        analyseur.error("session hors grammaire")
+    try:
+        nom = _sequence(options)
+    except _Refus as refus:
+        return _sortir(f"{_PROG} : {refus.raison}", refus.code)
+    try:
+        _annoncer(f"ecrit {nom}")
+    except Exception:  # noqa: BLE001 - nom non rendu : le code 1 le dit.
+        return _sortir(
+            f"{_PROG} : souvenir ecrit, nom non liste : sortie standard indisponible",
+            Sortie.REFUS,
+        )
+    except BaseException:  # noqa: BLE001 - interruption : meme issue, cause dite.
+        return _sortir(
+            f"{_PROG} : souvenir ecrit, nom non liste : sortie standard interrompue",
+            Sortie.REFUS,
+        )
+    return Sortie.ECRIT
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    """Resume une fois une session en souvenir ; rend un code de `Sortie`.
+
+    Un seul cadre : toute exception, `KeyboardInterrupt` et `SystemExit` compris, sort
+    par `_sortir`. Ne touche ni aux descripteurs ni aux signaux : un banc l'appelle en
+    processus sans perdre ses flux. La sortie du processus est `point_d_entree`.
+    """
+    try:
+        return _executer(arguments)
+    except _ArgumentsInvalides:
+        return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
+    except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.
+        return _sortir(f"{_PROG} : interrompu, relancer", Sortie.REFUS)
+
+
+def point_d_entree() -> NoReturn:
+    """Script `sophia-resumer` : `main`, puis sortie par le code qu'il rend
+    (`depot._terminer` : 1 si une exception lui echappe, jamais 120 sur flux rompu)."""
+    _terminer(main)
+
+
+if __name__ == "__main__":
+    point_d_entree()

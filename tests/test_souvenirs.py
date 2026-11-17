@@ -772,10 +772,20 @@ def test_les_refus_d_ecriture_ne_portent_pas_le_chemin(memoire, tmp_path):
     assert str(tmp_path) not in texte_exc(info.value)
 
 
-def test_l_ecriture_a_max_entrees_exactement_passe(memoire):
-    peupler(memoire, MAX_ENTREES)  # 10 000 entrees : pas au-dela de la borne
+def test_l_ecriture_sous_max_entrees_passe(memoire):
+    peupler(memoire, MAX_ENTREES - 1)  # 9 999 entrees : la derniere place est libre
     nom = ecrire(memoire, souvenir(1))
     assert (memoire / nom).read_bytes() == canonique_souvenir(souvenir(1))
+    assert len(os.listdir(memoire)) == MAX_ENTREES
+
+
+def test_l_ecriture_a_max_entrees_exactement_est_trop_entrees(memoire):
+    peupler(memoire, MAX_ENTREES)  # 10 000 : l'ecriture ne produirait plus 10 001
+    avant = sorted(os.listdir(memoire))
+    with pytest.raises(EcritureRefusee) as info:
+        ecrire(memoire, souvenir(1))
+    assert info.value.args == (CodeEcriture.TROP_ENTREES,)
+    assert sorted(os.listdir(memoire)) == avant
 
 
 def test_l_ecriture_au_dela_de_max_entrees_est_trop_entrees(memoire):
@@ -2670,9 +2680,18 @@ def test_souvenir_present_trop_d_entrees_est_refuse_meme_si_le_souvenir_y_est(me
     assert info.value.args == (C.TROP_ENTREES,)
 
 
-def test_souvenir_present_max_entrees_exactement_est_lu(memoire):
+def test_souvenir_present_a_max_entrees_exactement_est_refuse(memoire):
     deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
-    peupler(memoire, MAX_ENTREES - 1)
+    peupler(memoire, MAX_ENTREES - 1)  # MAX_ENTREES entrees
+    for numero in (1, 2):  # session presente ou non : meme refus
+        with pytest.raises(SouvenirIllisible) as info:
+            present(memoire, sess(numero))
+        assert info.value.args == (C.TROP_ENTREES,)
+
+
+def test_souvenir_present_a_max_entrees_moins_un_est_lu(memoire):
+    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+    peupler(memoire, MAX_ENTREES - 2)  # MAX_ENTREES - 1 entrees
     assert present(memoire, sess(1)) is True
     assert present(memoire, sess(2)) is False
 
