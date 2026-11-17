@@ -602,15 +602,15 @@ def _lancer_lecteur_sous(
         repere = reperer(chemins.journal, lire_attributs=lire_attributs_journal)
     except (JournalIndisponible, JournalAltere, OSError) as erreur:
         raise LectureRefusee(CodeLecture.JOURNAL) from erreur
-    return _lancer(
+    stdout, code, stderr, stderr_tronque = _lancer(
         _argv(preparation.commande[0], chemins.lecteur, nom),
         environnement,
         chemins.lecteur,
         verrou=preparation.verrou,
         delai_s=delai_s,
         sortie_max=sortie_max,
-        repere=repere,
     )
+    return ResultatMoteur(stdout, code, stderr, stderr_tronque, repere)
 
 
 def _identite_config(config: Path) -> Identite:
@@ -864,14 +864,22 @@ def _lancer(
     environnement: Mapping[str, str],
     repertoire: Path,
     *,
-    verrou: int,
+    verrou: int | None,
     delai_s: float,
     sortie_max: int,
-    repere: Repere,
-) -> ResultatMoteur:
+    entree: int | None = None,
+) -> tuple[bytes, int, bytes, bool]:
     """Lance `argv` dans son propre groupe, lit stdout et stderr bornes, arrete le
-    groupe. `repere` (pris par `lancer_lecteur` avant l'appel) est rendu tel quel
-    dans `ResultatMoteur`.
+    groupe. Rend `(stdout, code, stderr, stderr_tronque)`, les champs de
+    `ResultatMoteur` hors `repere`, que `_lancer_lecteur_sous` ajoute.
+
+    Partage par le Lecteur et le resumeur (`resumeur_claude_code`, V0-3d) : le
+    Lecteur passe son `verrou` et laisse `entree` a `None` (stdin sur `/dev/null`,
+    comme avant le partage) ; le resumeur ne passe aucun verrou (`None` : aucun
+    descripteur herite au-dela de 0 a 2) et donne en `entree` le descripteur dont
+    le chef lit son stdin. `Popen` le duplique en 0 dans le fils ; le parent le
+    garde ouvert et ne le ferme pas : il est a l'appelant. Ce qui est dit du verrou
+    ci-dessous ne vaut que s'il est passe.
 
     `start_new_session` : le chef est seul de son groupe, de pgid son pid, des le
     retour de `Popen` (qui attend l'`exec` sur son tube d'erreur : lu dans
@@ -963,13 +971,13 @@ def _lancer(
             signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
             processus = subprocess.Popen(
                 argv,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if entree is None else entree,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=repertoire,
                 env=dict(environnement),
                 close_fds=True,
-                pass_fds=(verrou,),
+                pass_fds=() if verrou is None else (verrou,),
                 start_new_session=True,
                 preexec_fn=_mourir_avec_le_parent(  # noqa: PLW1509 - mono-fil.
                     os.getpid(), masque - ARRETS_DU_TERMINAL, prctl
@@ -1035,13 +1043,7 @@ def _lancer(
         lu.clear()
         erreurs.octets.clear()
         raise LectureRefusee(refus) from cause
-    return ResultatMoteur(
-        bytes(lu),
-        processus.returncode,
-        bytes(erreurs.octets),
-        erreurs.tronque,
-        repere,
-    )
+    return bytes(lu), processus.returncode, bytes(erreurs.octets), erreurs.tronque
 
 
 def _compte(entree: Entree, annules: frozenset[str]) -> bool:

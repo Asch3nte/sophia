@@ -24,6 +24,7 @@
     "unites": {
       "src/sophia/transcription_claude_code.py": "tests/test_transcription_claude_code.py",
       "tests/test_transcription_claude_code.py": "tests/test_transcription_claude_code.py",
+      "src/sophia/resumeur_claude_code.py": "tests/test_resumeur_claude_code.py",
       "src/sophia/": "tests/",
       "tests/": "tests/"
     },
@@ -64,6 +65,8 @@
     {"chemins": ["src/sophia/sorties.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "relecture des sorties publiees pour Sophia : fichiers derives d'un document tiers, revalides contre SCHEMA_SORTIE, bornes, aucun texte (registre sophia-sl5, D6)"},
     {"chemins": ["src/sophia/oubli.py"], "signaux": ["etat-externe", "invariant"], "niveau": 2, "raison": "sophia-oublier : ligne OUBLI au journal chaine puis retrait des souvenirs d'une session, echec ferme (registre sophia-v0-3, V0-3f2, decision de la personne du 2026-11-16)"},
     {"chemins": ["src/sophia/transcription_claude_code.py"], "signaux": ["entree-tierce", "ressource", "etat-externe", "invariant"], "niveau": 2, "raison": "adaptateur de transcription du moteur (format non fige) : tours humains et texte de Sophia seuls (Q1 C), chaine parentUuid, echec ferme, bornes sans troncature (registre sophia-v0-3, decisions du 2026-11-15)"},
-    {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15)"}
+    {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15)"},
+    {"chemins": ["src/sophia/resumeur_claude_code.py"], "signaux": ["entree-tierce", "invariant", "etat-externe", "temps", "ressource"], "niveau": 2, "raison": "lancement -p du resumeur : transcription tierce en stdin, garde d'outils par drapeaux (M1), echeance et sortie bornees, souvenir rebati par notre code (registre sophia-v0-3, cadrage expert V0-3d, decisions du 2026-11-17)"},
+    {"chemins": ["src/sophia/prompts/resumeur.md"], "signaux": ["invariant"], "niveau": 1, "raison": "prompt du resumeur : memoire par resumes, aucune extraction sur l'utilisateur (registre sophia-v0-3, cadrage expert V0-3d)"}
   ]
 }

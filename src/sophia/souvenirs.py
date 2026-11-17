@@ -891,6 +891,47 @@ def _copies(repertoire: int, session: str) -> list[str] | None:
     )
 
 
+def souvenir_present(memoire: Path, session: str) -> bool:
+    """Vrai si une entree de `memoire` porte un nom de souvenir de `session`, a toute
+    date, lien et entree d'un autre type compris : la meme regle que le refus
+    `PRESENT` d'`ecrire_souvenir`, sans rien ecrire ni lire d'autre que les noms.
+
+    Sert a refuser avant tout appel au modele une session deja resumee (V0-3d). Le
+    controle est sans verrou : une ecriture de la meme session juste apres reste
+    refusee par `ecrire_souvenir` (`PRESENT`), sauf a une autre date sous la course
+    que decrit `ecrire_souvenir`.
+
+    `session` hors de la grammaire `journal.SESSION` (ou pas une `str`) :
+    `ValueError`, sans rien ouvrir, sans recopier la valeur. Leve `SouvenirIllisible`
+    : `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir `_ouvrir_memoire` ; aussi
+    pour une `OSError` du listage, errno conserve), `TROP_ENTREES`. Un `TypeError`
+    (`memoire` de mauvais type) traverse. Le descripteur est ferme par
+    `magasin._fermer`, qui ne leve pas.
+    """
+    if type(session) is not str or SESSION.fullmatch(session) is None:
+        raise ValueError("session hors grammaire")
+    repertoire = _ouvrir_memoire(memoire)
+    if type(repertoire) is _RefusMemoire:
+        raise SouvenirIllisible(CodeIllisible(repertoire.code), repertoire.cause)
+    copies: list[str] | None = None
+    panne: int | None = None
+    erreur_listage = False
+    try:
+        try:
+            copies = _copies(repertoire, session)
+        except OSError as erreur:
+            erreur_listage = True
+            panne = erreur.errno
+    finally:
+        _fermer(repertoire)
+    # Hors de tout `except` : l'`OSError` du listage n'est pas enchainee.
+    if erreur_listage:
+        raise SouvenirIllisible(CodeIllisible.MEMOIRE_PANNE, panne)
+    if copies is None:
+        raise SouvenirIllisible(CodeIllisible.TROP_ENTREES)
+    return bool(copies)
+
+
 def _retirable(etat: os.stat_result) -> bool:
     """Un fichier regulier ou un lien symbolique : ce que l'oubli retire. Un
     repertoire, un FIFO, une socket ou un peripherique ne l'est jamais."""

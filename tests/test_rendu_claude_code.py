@@ -10,6 +10,7 @@ import pytest
 
 from sophia.agents import (
     AGENTS,
+    NOM_RESUMEUR,
     PRINCIPAL_LECTEUR,
     PRINCIPAUX,
     Capacite,
@@ -150,7 +151,47 @@ def interdits_rendus(nom):
     return separer_hors_parentheses(champs(rendu_de(nom))["disallowedTools"])
 
 
-NOMS = [a.nom for a in AGENTS]
+# V0-3d1 : le resumeur n'est rendu dans aucun profil (ni principal, ni delegue :
+# `resumeur_claude_code` le lance seul). Les bancs qui lisent le rendu d'un agent
+# dans son profil l'excluent nommement ; `test_le_resumeur_n_est_rendu_dans_aucun_
+# profil` affirme qu'il n'y est pas, et `test_hors_profil_est_exactement_le_resumeur`
+# que l'exclusion ne s'etend a rien d'autre.
+HORS_PROFIL = frozenset({NOM_RESUMEUR})
+AGENTS_RENDUS = [a for a in AGENTS if a.nom not in HORS_PROFIL]
+NOMS = [a.nom for a in AGENTS_RENDUS]
+
+
+def test_hors_profil_est_exactement_le_resumeur():
+    assert HORS_PROFIL == {"resumeur"}
+    assert {a.nom for a in AGENTS} - set(NOMS) == {"resumeur"}
+
+
+@pytest.mark.parametrize("principal", sorted(PRINCIPAUX))
+def test_le_resumeur_n_est_rendu_dans_aucun_profil(principal):
+    profil = rendre_profil(principal=principal)
+    chemins = set(profil.fichiers_execution)
+    assert f".claude/agents/{NOM_RESUMEUR}.md" not in chemins
+    agents_rendus = {
+        c.removeprefix(".claude/agents/").removesuffix(".md")
+        for c in chemins
+        if c.startswith(".claude/agents/")
+    }
+    assert NOM_RESUMEUR not in agents_rendus
+    # Ni nomme dans un `Agent(...)` : aucun agent rendu ne peut le commander.
+    for chemin, contenu in profil.fichiers_execution.items():
+        if chemin.startswith(".claude/agents/"):
+            assert NOM_RESUMEUR not in champs(contenu)["tools"], chemin
+
+
+def test_les_profils_rendent_ensemble_tous_les_agents_sauf_le_resumeur():
+    rendus = set()
+    for principal in PRINCIPAUX:
+        rendus |= {
+            c.removeprefix(".claude/agents/").removesuffix(".md")
+            for c in rendre_profil(principal=principal).fichiers_execution
+            if c.startswith(".claude/agents/")
+        }
+    assert rendus == set(NOMS)
 
 
 # --- capacites derivees des outils --------------------------------------
@@ -274,7 +315,7 @@ def test_les_outils_du_lecteur_sont_exactement_read_et_structured_output():
 
 
 def test_les_outils_derives_sont_ceux_du_rendu():
-    for a in AGENTS:
+    for a in AGENTS_RENDUS:
         assert list(outils_de(a)) == outils_rendus(a.nom)
 
 
@@ -398,7 +439,7 @@ def decoder_frontmatter(rendu: str) -> tuple[dict, str]:
     return donnees, corps
 
 
-@pytest.mark.parametrize("a", AGENTS, ids=NOMS)
+@pytest.mark.parametrize("a", AGENTS_RENDUS, ids=NOMS)
 def test_chaque_ligne_du_frontmatter_est_une_chaine_json_et_redonne_la_definition(a):
     donnees, corps = decoder_frontmatter(rendu_de(a.nom))
     attendu = {
@@ -414,7 +455,7 @@ def test_chaque_ligne_du_frontmatter_est_une_chaine_json_et_redonne_la_definitio
 
 
 def test_omit_claude_md_vrai_chez_lecteur_et_contradicteur_seulement():
-    for a in AGENTS:
+    for a in AGENTS_RENDUS:
         cles, _ = lire_agent(rendu_de(a.nom))
         if a.nom in ("lecteur", "contradicteur"):
             assert cles["omitClaudeMd"] == "true"
