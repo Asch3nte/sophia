@@ -339,3 +339,22 @@
 
 - ~~V0-3a releve VM : releve J+1 (2026-11-17 11:33 CET, VM) : echantillon `-tmp-mesure-sl5b-p/975e5469-...jsonl` present et inchange (sophia:sophia 0600, 125890 o, mtime 2026-11-16 14:31:41) ; aucune purge du moteur a J+1 ; releve de structure fait le 2026-11-16~~ ✅ **fait** (2026-11-17) — comparaison taille+mtime seulement (pas de sha256 initial)
 - ~~V0-3d1 (agent resumeur + lancement : `agents.py`, `prompts/resumeur.md`, `resumeur_claude_code.py`, `_lancer` avec stdin, `souvenirs.souvenir_present`, `docs/EXPLOITATION.md`, bancs)~~ ✅ **fait** (2026-11-17) — PR #54, merge 6dcd585, commit 2881f8a ; non deploye ; claude-security non lance (reste dans l'actif)
+
+### V0-3 Memoire par resumes / V0-3d — archive le 2026-11-17
+
+- ~~**V0-3d2a** (oubli anticipe) : **ECRIT, TESTE, RELU, NON COMMITE, NON FUSIONNE** (branche
+      `v0-3d2a-oubli-anticipe`, base main@86b7daa, PR a ouvrir). Relu : normale + 3 passes
+      hostiles (C0 -> C0 -> C3, budget 3/3 consomme, pas de passe 4). Porte pre-commit :
+      PASS apres `reporter_oublis` (9730 reussis, 0 echec) ; **porte pre-commit finale (apres la
+      prose C5) : PASS** (9735 reussis, 0 echec, 2026-11-17). Contenu : liste d'oubli lue
+      dans le journal (`journal.sessions_oubliees`), verrou de la memoire
+      (`souvenirs.verrouiller_memoire`), `sophia-oublier` Q1-Q3 (oubli anticipe), brique
+      `sophia-reporter-oublis` (`reporter_oublis.py`, script dans `pyproject.toml`),
+      `docs/EXPLOITATION.md`, `docs/DOMAINE.md`, bancs. **Rotation du journal INTERDITE**
+      (procedure retiree d'`docs/EXPLOITATION.md`, renvoi registre H1, H5, H6) ; la brique est
+      gardee, appelee par aucune procedure. Les defauts C3 de la passe 3 et le reste sont au
+      chantier « Outil de rotation root du journal » (section A faire). **A valider par la
+      personne a la PR** (valeurs supposees, non posees) : attente du verrou de la memoire 10 s ;
+      invariant court du manifeste (`.claude/project.json` dit encore « pas de rotation sans
+      report des oublis » : a reformuler avec la rotation interdite).
+~~ ✅ **fait** (2026-11-17) — PR #56, merge 638a955 (commit 5df7211), non deploye.
