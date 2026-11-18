@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@59a3414). **Etat present** : V0-3 EN COURS, V0-3b, c, d1, d2a, d2b,
-> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. **V0-3d2b fusionne (PR #58), deployable
-> une fois le correctif F_SEAL fusionne** (le code ne s'importait pas sur le Python de la VM ; correctif
-> fait sur la branche `v0-3d-correctif-fseal`, c86e489, **non fusionne, non deploye** : section A faire).
-> **Prochain lot : le correctif F_SEAL tant qu'il n'est pas fusionne ; puis V0-3e** (reinjection). Chantier « Outil de rotation root du journal »
+> Mis a jour le 2026-11-18 (main@48f3827). **Etat present** : V0-3 EN COURS, V0-3b, c, d1, d2a, d2b,
+> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. **V0-3d2b fusionne (PR #58) et correctif F_SEAL
+> fusionne (PR #60, 48f3827, CI verte, garde d'import jouee sur runner) : V0-3d deployable, rien n'est deploye.**
+> **Prochain lot : V0-3e** (reinjection) ; son prealable est le geste root de la personne : creer
+> `/srv/sophia/memoire` (absent sur la VM), requis avant ses mesures VM. Chantier « Outil de rotation root du journal »
 > ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code entierement fusionne (PR #1 a #40), non
 > deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a main@a0b042d** (moteur 2.1.322 ;
 > managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne.
@@ -43,9 +43,9 @@
       avec une fenetre de 4 Mio (voir d2b). Rotation du journal INTERDITE : voir le chantier « Outil de
       rotation root du journal » (section A faire), inchange.
     - **V0-3d2b** (commande `sophia-resumer`) : PR #58 (2e874d4, 2026-11-18) integree a main, **NON DEPLOYE** ;
-      entree archivee. **Le code ne s'importait pas sur le Python de la VM : correctif F_SEAL fait sur
-      branche, non fusionne (section A faire).** Reste ouvert :
-      - **(a) Mesures VM restantes**, a relancer apres la FUSION du correctif F_SEAL **et** apres le
+      entree archivee. **Le code ne s'importait pas sur le Python de la VM : correctif F_SEAL
+      fusionne (PR #60, 48f3827), non deploye ; son deploiement rejoint celui de V0-3d.** Reste ouvert :
+      - **(a) Mesures VM restantes**, a relancer apres le deploiement de V0-3d (correctif F_SEAL inclus) **et** apres le
         2026-11-20 19:00 (limite hebdomadaire du compte sophia : 429, 0 jeton) : bout en bout `sophia-resumer`
         code 0 avec souvenir ecrit ; depot git a marqueur en ancetre du cwd avec/sans
         `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` (la detection du depot est mesuree, la presence du
@@ -685,17 +685,6 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
-- [ ] **Correctif F_SEAL (V0-3d)** — **ETAT : fait sur la branche `v0-3d-correctif-fseal` (c86e489), PR a
-  ouvrir/ouverte, NON FUSIONNE, NON DEPLOYE.** Reste : fusion, puis deploiement (V0-3d deployable alors).
-  Constat d'origine (mesure VM 2026-11-18, registre sophia-v0-3, « Mesures VM V0-3d2b », point 0) :
-  `/opt/sophia/venv` (3.14.10 python-build-standalone) n'expose ni `fcntl.F_SEAL_*` ni
-  `fcntl.F_ADD_SEALS` ; `import sophia.resumeur_claude_code` echouait (`AttributeError`), donc aussi
-  `sophia.resumer`. Fait : repli sur les constantes de `<linux/fcntl.h>` (`_F_ADD_SEALS` 1033,
-  `_SCELLES` 15) dans `resumeur_claude_code.py` ; garde d'import sous python-build-standalone
-  (`.github/importer_tout.py` + etape CI ; **etape CI non encore jouee sur un runner**) ; unite de
-  manifeste pour `tests/test_resumeur_claude_code.py`. Mesure VM 2026-11-18 sur copie (non deployee) :
-  import, 29 modules, scellements 15, EPERM — CONFIRME. Les mesures VM restantes de V0-3d2b attendent
-  la fusion (voir « En cours »).
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
