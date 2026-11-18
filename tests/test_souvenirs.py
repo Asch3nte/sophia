@@ -42,6 +42,7 @@ from sophia.souvenirs import (
     MAX_RENDUS,
     POSITION_MAX,
     POSITIONS_MAX,
+    RENDU_MAX,
     RESUME_MAX,
     TAILLE_MAX_SOUVENIR,
     Affirmation,
@@ -56,6 +57,7 @@ from sophia.souvenirs import (
     SouvenirInvalide,
     canonique_souvenir,
     ecrire_souvenir,
+    longueur_echappee,
     nom_souvenir,
     relire_souvenirs,
     rendre_souvenir,
@@ -98,6 +100,89 @@ def souvenir(i: int = 1, date: str = "2026-11-15", **modif) -> Souvenir:
     defaut = brut(session=sess(i), date=date)
     defaut["affirmations_utilisateur"][0]["date"] = date
     return valider_souvenir(defaut | modif)
+
+
+def cout_cite(car: str) -> int:
+    """Le cout de `car` cite dans le rendu (litteral JSON, `ensure_ascii=False`) puis
+    echappe dans l'objet ASCII (contrat de `rendre_souvenir` et unite de RENDU_MAX)."""
+    cite = json.dumps(car, ensure_ascii=False)[1:-1]
+    return len(json.dumps(cite, ensure_ascii=True)) - 2
+
+
+def a_cout(
+    cible: int,
+    car: str = "x",
+    positions: int = 0,
+    affirmations: int = 0,
+    i: int = 1,
+    date: str = "2026-11-15",
+    session: str | None = None,
+) -> dict:
+    """La forme decodee d'un souvenir dont le rendu coute `cible` echappe : `car`
+    autant que possible, complete de `x`, chaque champ dans sa borne (lue sur le
+    module, pour suivre un RESUME_MAX abaisse). Le calibrage additionne des couts
+    par caractere ; le banc mesure ensuite le rendu reel."""
+    base = brut(
+        session=session or sess(i),
+        date=date,
+        resume="r",
+        positions_sophia=["p"] * positions,
+        affirmations_utilisateur=[{"texte": "a", "date": date}] * affirmations,
+    )
+    cout_base = longueur_echappee(rendre_souvenir(valider_souvenir(base)))
+    textes = ["r"] + ["p"] * positions + ["a"] * affirmations
+    maxima = (
+        [mod.RESUME_MAX] + [POSITION_MAX] * positions + [AFFIRMATION_MAX] * affirmations
+    )
+    manque = cible - cout_base
+    assert manque >= 0, "cible sous le souvenir de base"
+    for signe, nombre in (
+        (car, manque // cout_cite(car)),
+        ("x", manque % cout_cite(car)),
+    ):
+        for j in range(len(textes)):
+            ajout = min(nombre, maxima[j] - len(textes[j]))
+            textes[j] += signe * ajout
+            nombre -= ajout
+        assert nombre == 0, "cible non atteignable dans les bornes des champs"
+    return base | {
+        "resume": textes[0],
+        "positions_sophia": textes[1 : 1 + positions],
+        "affirmations_utilisateur": [
+            {"texte": t, "date": date} for t in textes[1 + positions :]
+        ],
+    }
+
+
+def construit(donnees: dict) -> Souvenir:
+    """`Souvenir(...)` direct, sans `valider_souvenir`."""
+    return Souvenir(
+        session=donnees["session"],
+        date=donnees["date"],
+        resume=donnees["resume"],
+        positions_sophia=tuple(donnees["positions_sophia"]),
+        affirmations_utilisateur=tuple(
+            Affirmation(**a) for a in donnees["affirmations_utilisateur"]
+        ),
+    )
+
+
+def sans_regle(donnees: dict) -> Souvenir:
+    """Un `Souvenir` dont la construction n'a pas verifie la regle (object.__new__) :
+    pour poser a la main les octets canoniques d'un souvenir invalide."""
+    s = object.__new__(Souvenir)
+    for cle, valeur in (
+        ("session", donnees["session"]),
+        ("date", donnees["date"]),
+        ("resume", donnees["resume"]),
+        ("positions_sophia", tuple(donnees["positions_sophia"])),
+        (
+            "affirmations_utilisateur",
+            tuple(Affirmation(**a) for a in donnees["affirmations_utilisateur"]),
+        ),
+    ):
+        object.__setattr__(s, cle, valeur)
+    return s
 
 
 def code_invalide(donnees) -> CodeSouvenir:
@@ -315,11 +400,23 @@ def test_le_refus_ne_porte_aucun_contenu_ni_exception_enchainee():
 # --- 1. bornes : la borne est admise entiere, borne + 1 est refusee -----------------
 
 
-@pytest.mark.parametrize("signe", ["a", "é", "\U0001f600"])
-def test_le_resume_a_la_borne_est_admis_entier_et_borne_plus_un_refuse(signe):
-    s = valider_souvenir(brut(resume=signe * RESUME_MAX))
-    assert s.resume == signe * RESUME_MAX
-    assert json.loads(canonique_souvenir(s))["resume"] == signe * RESUME_MAX
+def test_le_resume_a_la_borne_est_admis_entier_et_borne_plus_un_refuse():
+    s = valider_souvenir(brut(resume="a" * RESUME_MAX))
+    assert s.resume == "a" * RESUME_MAX
+    assert json.loads(canonique_souvenir(s))["resume"] == "a" * RESUME_MAX
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(brut(resume="a" * (RESUME_MAX + 1)))
+    assert info.value.args == (CodeSouvenir.VALEUR, "$.resume")
+
+
+@pytest.mark.parametrize("signe", ["é", "\U0001f600"])
+def test_le_resume_se_borne_en_caracteres_puis_le_rendu_en_octets_echappes(signe):
+    # Adapte (decision K1) : RESUME_MAX accents ou astraux tiennent la borne du champ,
+    # comptee en caracteres (sinon VALEUR), mais pas celle du rendu (TROP_LONG, `$`).
+    # La regle du champ passe avant celle du rendu : RESUME_MAX + 1 reste VALEUR.
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(brut(resume=signe * RESUME_MAX))
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
     with pytest.raises(SouvenirInvalide) as info:
         valider_souvenir(brut(resume=signe * (RESUME_MAX + 1)))
     assert info.value.args == (CodeSouvenir.VALEUR, "$.resume")
@@ -1070,21 +1167,36 @@ def test_un_fichier_a_la_taille_max_n_est_pas_taille(memoire):
 
 
 def test_le_souvenir_maximal_tient_dans_la_borne_de_lecture(memoire):
+    # Adapte (decision K1) : le souvenir maximal champ par champ est desormais
+    # TROP_LONG ; les souvenirs admis au plus long (rendu a RENDU_MAX, session de 64)
+    # tiennent dans la borne de lecture, s'ecrivent et se relisent.
     plein = "\U0001f600"
-    s = valider_souvenir(
-        brut(
-            session="f" * 64,
-            resume=plein * RESUME_MAX,
-            positions_sophia=[plein * POSITION_MAX] * POSITIONS_MAX,
-            affirmations_utilisateur=[
-                {"texte": plein * AFFIRMATION_MAX, "date": "2026-11-15"}
-            ]
-            * AFFIRMATIONS_MAX,
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(
+            brut(
+                session="f" * 64,
+                resume=plein * RESUME_MAX,
+                positions_sophia=[plein * POSITION_MAX] * POSITIONS_MAX,
+                affirmations_utilisateur=[
+                    {"texte": plein * AFFIRMATION_MAX, "date": "2026-11-15"}
+                ]
+                * AFFIRMATIONS_MAX,
+            )
         )
-    )
-    assert len(canonique_souvenir(s)) <= TAILLE_MAX_SOUVENIR
-    ecrire(memoire, s)
-    assert relire(memoire).souvenirs == (s,)
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+    for i, car in enumerate(["x", '"', "\U0001f600"]):
+        s = valider_souvenir(
+            a_cout(
+                RENDU_MAX,
+                car,
+                POSITIONS_MAX,
+                AFFIRMATIONS_MAX,
+                session="f" * 63 + str(i),
+            )
+        )
+        assert len(canonique_souvenir(s)) <= TAILLE_MAX_SOUVENIR
+        ecrire(memoire, s)
+    assert len(relire(memoire).souvenirs) == 3
 
 
 @pytest.mark.parametrize(
@@ -1582,7 +1694,11 @@ def test_aucun_caractere_admis_ne_coupe_une_ligne_ni_une_citation():
     `texte_admis`), par tranches dans le resume : chaque rendu se relit exactement."""
     admis = "".join(c for c in map(chr, range(0x110000)) if _caractere_admis(c))
     assert len(admis) > 100_000  # garde du balayage : la regle n'est pas vide
-    tranche = RESUME_MAX - 2
+    # Adapte (decision K1) : la tranche est bornee par RENDU_MAX, au cout echappe le
+    # plus cher d'un caractere cite (12, un astral), non plus par RESUME_MAX.
+    assert max(cout_cite(c) for c in admis) == 12
+    base = longueur_echappee(rendre_souvenir(souvenir(1, resume="az")))
+    tranche = min(RESUME_MAX - 2, (RENDU_MAX - base) // 12)
     souvenirs = [
         souvenir(i + 1, resume="a" + admis[debut : debut + tranche] + "z")
         for i, debut in enumerate(range(0, len(admis), tranche))
@@ -1602,6 +1718,9 @@ SURFACE = {
     "ecrire_souvenir",
     "relire_souvenirs",
     "rendre_souvenir",
+    # V0-3e1 correctifs (decision K1) : l'unite de RENDU_MAX, que le crochet appelle
+    # pour compter un souvenir rendu ; ne lit ni n'agrege rien (contrat B2).
+    "longueur_echappee",
     # V0-3f2 : l'oubli d'un souvenir, geste de la personne (decision Q7b). Retire,
     # n'agrege rien ; ajout decide au registre (Implementation V0-3f2).
     "oublier_souvenir",
@@ -2702,3 +2821,198 @@ def test_souvenir_present_n_ecrit_rien(memoire):
     present(memoire, sess(1))
     present(memoire, sess(2))
     assert instantane(memoire) == avant
+
+
+# --- V0-3e1 correctifs, decision K1 : borne du rendu (contrat B1-B8) -------------------
+# Registre sophia-v0-3, « Decision personne K1 » et « Correctifs passe hostile 1
+# V0-3e1 / CONTRAT observable ». Constante recopiee, pas importee.
+
+RENDU_MAX_CONTRAT = 3851
+
+# (car, positions, affirmations, session) : ASCII, accents, astraux, `"`, `\`,
+# positions et affirmations au maximum de leur nombre.
+BORNES = {
+    "ascii_positions": ("x", POSITIONS_MAX, 0, None),
+    "ascii_session_longue": ("x", POSITIONS_MAX, 0, "f" * 64),
+    "accent": ("é", 0, 0, None),
+    "astral": ("\U0001f600", 0, 0, None),
+    "guillemet": ('"', 0, 0, None),
+    "barre": ("\\", 0, 0, None),
+    "affirmations_max": ("x", 0, AFFIRMATIONS_MAX, None),
+    "tout_max_accent": ("é", POSITIONS_MAX, AFFIRMATIONS_MAX, None),
+    "tout_max_astral": ("\U0001f600", POSITIONS_MAX, AFFIRMATIONS_MAX, None),
+}
+
+
+def test_v0_3e1k_b1_rendu_max_est_celui_du_contrat():
+    assert mod.RENDU_MAX == RENDU_MAX_CONTRAT
+    assert mod.CodeSouvenir.TROP_LONG.value == "trop_long"
+
+
+@pytest.mark.parametrize("cas", list(BORNES))
+def test_v0_3e1k_b3_a_la_borne_admis_ecrit_relu_un_de_plus_trop_long(
+    memoire, monkeypatch, cas
+):
+    car, positions, affirmations, session = BORNES[cas]
+    a_la_borne = a_cout(
+        RENDU_MAX_CONTRAT, car, positions, affirmations, session=session
+    )
+    s = valider_souvenir(a_la_borne)
+    assert construit(a_la_borne) == s
+    assert longueur_echappee(rendre_souvenir(s)) == RENDU_MAX_CONTRAT
+    nom = ecrire(memoire, s)
+    assert relire(memoire).souvenirs == (s,)
+    assert nom == nom_souvenir(s)
+
+    de_trop = a_cout(
+        RENDU_MAX_CONTRAT + 1, car, positions, affirmations, session=session
+    )
+    # Mesure du rendu reel de `de_trop`, borne levee le temps de la mesure : le banc
+    # n'admet pas son calibrage sur parole.
+    with monkeypatch.context() as m:
+        m.setattr(mod, "RENDU_MAX", 10**6)
+        rendu = rendre_souvenir(valider_souvenir(de_trop))
+    assert longueur_echappee(rendu) == RENDU_MAX_CONTRAT + 1
+    if car != "x":
+        # L'unite est l'octet echappe : ni les caracteres, ni l'UTF-8 n'y arrivent.
+        assert len(rendu.encode("utf-8")) < RENDU_MAX_CONTRAT
+    for construire in (valider_souvenir, construit):
+        with pytest.raises(SouvenirInvalide) as info:
+            construire(de_trop)
+        assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+        assert info.value.__cause__ is None and info.value.__context__ is None
+    assert relire(memoire).souvenirs == (s,)  # rien de plus n'a ete ecrit
+
+
+@pytest.mark.parametrize(
+    "champs",
+    [
+        {"positions_sophia": ["p" * POSITION_MAX] * POSITIONS_MAX},
+        {
+            "affirmations_utilisateur": [
+                {"texte": "a" * AFFIRMATION_MAX, "date": "2026-11-15"}
+            ]
+            * AFFIRMATIONS_MAX
+        },
+        {"resume": "é" * 700},
+        {"resume": "\U0001f600" * 330},
+    ],
+    ids=["positions_12x300", "affirmations_12x300", "recit_accents", "recit_astral"],
+)
+def test_v0_3e1k_b3_les_repros_k1_sont_trop_long_chaque_champ_dans_sa_borne(champs):
+    # Repros de la passe hostile 1 (H1) : chaque champ tient, le rendu non.
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(brut(**champs))
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+
+
+@pytest.mark.parametrize("resume_max", [20, 320, 800, 2000, 100_000])
+def test_v0_3e1k_b5_la_borne_du_rendu_ne_depend_pas_de_resume_max(
+    monkeypatch, resume_max
+):
+    # K1 ferme quel que soit RESUME_MAX (abaisse ou hausse par affectation, comme le
+    # ferait Q-C) : la borne et la frontiere sont inchangees.
+    monkeypatch.setattr(mod, "RESUME_MAX", resume_max)
+    s = valider_souvenir(a_cout(RENDU_MAX_CONTRAT, "x", POSITIONS_MAX))
+    assert longueur_echappee(rendre_souvenir(s)) == RENDU_MAX_CONTRAT
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(a_cout(RENDU_MAX_CONTRAT + 1, "x", POSITIONS_MAX))
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+    with pytest.raises(SouvenirInvalide) as info:
+        valider_souvenir(
+            brut(resume="r", positions_sophia=["p" * POSITION_MAX] * POSITIONS_MAX)
+        )
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+    if resume_max >= 4000:
+        # Un recit ASCII que RESUME_MAX admettrait : refuse par le rendu, pas le champ.
+        with pytest.raises(SouvenirInvalide) as info:
+            valider_souvenir(brut(resume="r" * 4000))
+        assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+
+
+@pytest.mark.parametrize(
+    "cas", ["ascii_positions", "accent", "astral", "tout_max_accent"]
+)
+def test_v0_3e1k_b4_un_fichier_trop_long_pose_a_la_main_est_ecarte_schema(
+    memoire, monkeypatch, cas
+):
+    car, positions, affirmations, session = BORNES[cas]
+    trop = sans_regle(
+        a_cout(RENDU_MAX_CONTRAT + 1, car, positions, affirmations, session=session)
+    )
+    octets = canonique_souvenir(trop)
+    assert len(octets) <= TAILLE_MAX_SOUVENIR  # sinon TAILLE, pas la borne du rendu
+    nom = nom_souvenir(trop)
+    deposer(memoire, nom, octets)
+    _ecart_seul(memoire, nom, C.SCHEMA)
+    # Temoin : les memes octets sont un souvenir relu des que la borne les admet ; seul
+    # RENDU_MAX les ecarte.
+    monkeypatch.setattr(mod, "RENDU_MAX", RENDU_MAX_CONTRAT + 1)
+    releve = relire(memoire)
+    assert releve.ecartes == ()
+    assert len(releve.souvenirs) == 2
+
+
+def test_v0_3e1k_b4_un_ecart_trop_long_n_arrete_pas_la_relecture(memoire):
+    # Plusieurs trop longs, entrelaces de valides : tous ecartes, tous les valides
+    # rendus, plus recents d'abord.
+    valides = []
+    for i in range(4):
+        jour = f"2026-11-{10 + 2 * i:02d}"
+        trop = sans_regle(a_cout(RENDU_MAX_CONTRAT + 1 + i, "é", i=100 + i, date=jour))
+        deposer(memoire, nom_souvenir(trop), canonique_souvenir(trop))
+        s = valider_souvenir(a_cout(RENDU_MAX_CONTRAT, "é", i=200 + i, date=jour))
+        ecrire(memoire, s)
+        valides.append(s)
+    releve = relire(memoire)
+    assert releve.souvenirs == tuple(reversed(valides))
+    assert [e.code for e in releve.ecartes] == [C.SCHEMA] * 4
+
+
+def test_v0_3e1k_b8_une_sous_classe_suit_la_regle_du_rendu():
+    class SouvenirBis(Souvenir):
+        pass
+
+    trop = a_cout(RENDU_MAX_CONTRAT + 1, "x", POSITIONS_MAX)
+    with pytest.raises(SouvenirInvalide) as info:
+        SouvenirBis(
+            session=trop["session"],
+            date=trop["date"],
+            resume=trop["resume"],
+            positions_sophia=tuple(trop["positions_sophia"]),
+            affirmations_utilisateur=(),
+        )
+    assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+    juste = a_cout(RENDU_MAX_CONTRAT, "x", POSITIONS_MAX)
+    bis = SouvenirBis(
+        session=juste["session"],
+        date=juste["date"],
+        resume=juste["resume"],
+        positions_sophia=tuple(juste["positions_sophia"]),
+        affirmations_utilisateur=(),
+    )
+    # La construction admet ; le rendu reste reserve au type exact (ENTREE).
+    with pytest.raises(SouvenirInvalide) as info:
+        rendre_souvenir(bis)
+    assert info.value.code is CodeSouvenir.ENTREE
+
+
+def test_v0_3e1k_b8_le_rendu_d_un_souvenir_admis_est_inchange():
+    # Le corps extrait (`_rendu`) rend les memes octets : forme du contrat de
+    # `rendre_souvenir`, ecrite ici.
+    s = valider_souvenir(
+        brut(
+            session=sess(3),
+            resume='a "b" \\ é \U0001f600',
+            positions_sophia=["p1", 'p"2'],
+            affirmations_utilisateur=[{"texte": "t\\u", "date": "2026-11-16"}],
+        )
+    )
+    assert rendre_souvenir(s) == (
+        f"Souvenir {sess(3)}, conversation du 2026-11-15 (resume ecrit par un agent,"
+        " non verifie) :\n"
+        'Recit : "a \\"b\\" \\\\ é \U0001f600"\n'
+        'Position de Sophia : "p1"\n'
+        'Position de Sophia : "p\\"2"\n'
+        'le 2026-11-16, l\'utilisateur a affirme que "t\\\\u" (non verifie)\n'
+    )

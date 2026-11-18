@@ -63,6 +63,16 @@ Une ligne `OUBLI` (`sophia-oublier`, V0-3f2) n'est ecrite par aucune session : e
 ne porte que la session dont le souvenir est oublie, en clair dans sa grammaire, et
 `ABSENT` pour principal, appelant et tout le reste ; ni date, ni nom de fichier, ni
 empreinte du souvenir. Elle n'existe qu'en `VERSION`.
+
+Une ligne `DEBUT_MEMOIRE` (hook `SessionStart` qui porte `--memoire`, V0-3e) a la
+forme d'une ligne `DEBUT_SESSION` : l'empreinte du texte injecte, ou le motif de
+l'echec, rien des souvenirs. Elle n'existe qu'en `VERSION`, et ses motifs propres
+(`_MOTIFS_MEMOIRE`) sur elle seule. Elle seule porte une cle de plus, `comptes`,
+avant `prec` (`CLES_MEMOIRE`) : sur un succes, quatre entiers de 0 a `COMPTE_MAX`
+(`Comptes` : souvenirs injectes, doublons, autres ecarts, omis), qui distinguent une
+injection vide d'une injection pleine ; `ABSENT` sur un echec (registre
+`sophia-v0-3`, correctifs de relecture V0-3e1, N2 et K1). Ni nom, ni date, ni
+session d'un souvenir.
 """
 
 import fcntl
@@ -82,6 +92,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import NamedTuple
 
 from sophia.agents import AGENT_PRINCIPAL, NOM_AGENT, PRINCIPAUX
 from sophia.politique import ClasseAction, Motif, Verdict
@@ -138,6 +149,13 @@ CLES = (
     "tool_use_id",
     "prec",
 )
+# Les cles d'une ligne `DEBUT_MEMOIRE` de `VERSION` : `comptes` avant `prec`.
+CLES_MEMOIRE = (*CLES[:-1], "comptes", CLES[-1])
+# L'ordre des cles de `comptes`, celui des champs de `Comptes`.
+CLES_COMPTES = ("injectes", "doublons", "ecartes", "omis")
+# Borne de chaque compte d'une ligne `DEBUT_MEMOIRE` : au moins `souvenirs.MAX_ENTREES`,
+# qui borne chacun (relation tenue par un banc ; au-dela, la ligne est refusee).
+COMPTE_MAX = 10_000
 CLES_SANS_ERREUR = tuple(cle for cle in CLES if cle != "erreur")
 CLES_SANS_PRINCIPAL = tuple(cle for cle in CLES_SANS_ERREUR if cle != "principal")
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas.
@@ -160,6 +178,9 @@ class Evenement(StrEnum):
     # avant tout retrait, hors de toute session du moteur (registre `sophia-v0-3`,
     # V0-3f2, decision Q7b).
     OUBLI = "oubli"
+    # Hook `SessionStart` du profil de Sophia qui porte `--memoire` : les souvenirs
+    # injectes, ou pourquoi rien ne l'a ete (registre `sophia-v0-3`, V0-3e, C9).
+    DEBUT_MEMOIRE = "debut_memoire"
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -187,13 +208,22 @@ class MotifInterne(StrEnum):
     traversante du rendu, listage du repertoire ou sortie classee lisible
     (descripteurs epuises, bail, module de securite, erreur d'entree-sortie),
     `TROP_ENTREES` pour un nombre d'entrees depassant la borne (`sorties.CodeIllisible`) ;
-    sur ce seul evenement.
+    sur ce seul evenement, et sur un debut de memoire pour `TROP_ENTREES`.
+    `MEMOIRE_*` : un debut de memoire dont les souvenirs n'ont pas pu se relire
+    (`souvenirs.CodeIllisible` : `MEMOIRE_ABSENTE`, `MEMOIRE` pour
+    `MEMOIRE_REFUSEE`, `MEMOIRE_RETIREE`, `MEMOIRE_PANNE` aussi pour toute `OSError`
+    traversante), sur ce seul evenement ; `TROP_ENTREES` y vaut plus de
+    `souvenirs.MAX_ENTREES` entrees.
     """
 
     REGLE_FIXE = "regle_fixe"
     ERREUR_INTERNE = "erreur_interne"
     SORTIES_REFUSEES = "sorties_refusees"
     TROP_ENTREES = "trop_entrees"
+    MEMOIRE_ABSENTE = "memoire_absente"
+    MEMOIRE_REFUSEE = "memoire_refusee"
+    MEMOIRE_PANNE = "memoire_panne"
+    MEMOIRE_RETIREE = "memoire_retiree"
 
 
 APRES_COUP = frozenset({Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL})
@@ -209,13 +239,55 @@ MOTIFS_DEBUT_SESSION = frozenset(
         MotifInterne.TROP_ENTREES,
     }
 )
-# Ce qu'aucun autre evenement ne porte.
-_MOTIFS_SORTIES = frozenset({MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES})
+# Ce qu'aucun evenement autre qu'un debut ne porte : `SORTIES_REFUSEES` sur
+# `DEBUT_SESSION` seul, `TROP_ENTREES` sur `DEBUT_SESSION` et `DEBUT_MEMOIRE`.
+_MOTIFS_DES_DEBUTS = frozenset(
+    {MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES}
+)
+# Ce qu'aucun autre evenement que `DEBUT_MEMOIRE` ne porte.
+_MOTIFS_MEMOIRE = frozenset(
+    {
+        MotifInterne.MEMOIRE_ABSENTE,
+        MotifInterne.MEMOIRE_REFUSEE,
+        MotifInterne.MEMOIRE_PANNE,
+        MotifInterne.MEMOIRE_RETIREE,
+    }
+)
+# Motifs d'une ligne `DEBUT_MEMOIRE`, `None` : souvenirs injectes.
+MOTIFS_DEBUT_MEMOIRE = frozenset(
+    {
+        None,
+        Motif.ENTREE_INVALIDE,
+        Motif.APPELANT_INCONNU,
+        MotifInterne.ERREUR_INTERNE,
+        MotifInterne.TROP_ENTREES,
+        *_MOTIFS_MEMOIRE,
+    }
+)
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas (evenement).
 _EVENEMENTS_APRES_V1 = frozenset({Evenement.DEBUT_SESSION})
 # Ce que la grammaire de `VERSION_SANS_ERREUR` ne connaissait pas (evenement). Une
 # ligne v1 n'est pas plus typee qu'une v2 : `_relire` les y refuse aussi.
-_EVENEMENTS_APRES_V2 = frozenset({Evenement.ARRET_EN_ERREUR, Evenement.OUBLI})
+_EVENEMENTS_APRES_V2 = frozenset(
+    {Evenement.ARRET_EN_ERREUR, Evenement.OUBLI, Evenement.DEBUT_MEMOIRE}
+)
+
+
+class Comptes(NamedTuple):
+    """Les comptes d'un debut de memoire reussi, chacun de 0 a `COMPTE_MAX` : les
+    souvenirs injectes, les ecarts `DOUBLON`, les autres ecarts, les omis (valides non
+    injectes et candidats non lus). Ordre des champs : `CLES_COMPTES`."""
+
+    injectes: int
+    doublons: int
+    ecartes: int
+    omis: int
+
+
+def _comptes_bornes(comptes: object) -> bool:
+    return type(comptes) is Comptes and all(
+        type(compte) is int and 0 <= compte <= COMPTE_MAX for compte in comptes
+    )
 
 
 class JournalIndisponible(Exception):
@@ -296,8 +368,15 @@ def _coherente(entree: Entree) -> bool:
     une session de la grammaire `SESSION` (ni `ABSENT` ni empreinte), et tout le
     reste `ABSENT`, principal et appelant compris : la ligne n'est ecrite par aucune
     session du moteur et ne s'attribue a aucune.
-    Tout autre evenement : `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
+    Debut de memoire : comme un debut de session, a ses motifs pres
+    (`MOTIFS_DEBUT_MEMOIRE`) ; `_MOTIFS_MEMOIRE` sur lui seul ; des `comptes` si et
+    seulement si le motif est absent. Tout autre evenement : `comptes` `None`, et
+    `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
     """
+    if (entree.comptes is not None) != (
+        entree.evenement is Evenement.DEBUT_MEMOIRE and entree.motif is None
+    ):
+        return False
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
         getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
     ):
@@ -330,11 +409,15 @@ def _coherente(entree: Entree) -> bool:
         )
     if entree.erreur not in (None, ABSENT):
         return False
-    if entree.evenement is Evenement.DEBUT_SESSION:
+    debut = {
+        Evenement.DEBUT_SESSION: MOTIFS_DEBUT_SESSION,
+        Evenement.DEBUT_MEMOIRE: MOTIFS_DEBUT_MEMOIRE,
+    }.get(entree.evenement)
+    if debut is not None:
         return (
             entree.verdict is Constat.CONSTATE
             and entree.classe is SansObjet.SANS_OBJET
-            and entree.motif in MOTIFS_DEBUT_SESSION
+            and entree.motif in debut
             and (entree.empreinte_entree != ABSENT) == (entree.motif is None)
             and entree.outil == ABSENT
             and entree.tool_use_id == ABSENT
@@ -343,7 +426,7 @@ def _coherente(entree: Entree) -> bool:
                 or entree.motif is MotifInterne.ERREUR_INTERNE
             )
         )
-    if entree.motif in _MOTIFS_SORTIES:
+    if entree.motif in _MOTIFS_DES_DEBUTS or entree.motif in _MOTIFS_MEMOIRE:
         return False
     if entree.evenement in APRES_COUP:
         return (
@@ -389,8 +472,9 @@ class Entree:
     en erreur seulement) ; `None` pour une ligne relue de version
     `VERSION_SANS_ERREUR`, qui ne s'ecrit plus (`ecrire`). Une ligne sans `principal`
     (`VERSION_SANS_PRINCIPAL`) n'a pas non plus la cle `erreur` : elle s'y tient a
-    `ABSENT`, et `_ligne` ne l'ecrit pas. Verdict, classe et motif vont ensemble selon
-    l'evenement (`_coherente`).
+    `ABSENT`, et `_ligne` ne l'ecrit pas. `comptes` : `None`, ou des `Comptes` bornes
+    sur un debut de memoire reussi seulement. Verdict, classe et motif vont ensemble
+    selon l'evenement (`_coherente`).
     """
 
     evenement: Evenement
@@ -406,6 +490,7 @@ class Entree:
     tool_use_id: str
     erreur: str | None = ABSENT
     t: str = field(default_factory=_maintenant)
+    comptes: Comptes | None = None
 
     def __post_init__(self) -> None:
         valide = (
@@ -443,6 +528,7 @@ class Entree:
                 self.empreinte_entree == ABSENT
                 or _SHA256.fullmatch(self.empreinte_entree) is not None
             )
+            and (self.comptes is None or _comptes_bornes(self.comptes))
             and _coherente(self)
         )
         if not valide:
@@ -454,7 +540,8 @@ def _ligne(entree: Entree, prec: str) -> bytes:
 
     Sans `principal`, la ligne de version `VERSION_SANS_PRINCIPAL`, sans `erreur`
     celle de `VERSION_SANS_ERREUR`, cles d'alors : servent a relire, `ecrire` ne les
-    rend pas.
+    rend pas. Une ligne `DEBUT_MEMOIRE` de `VERSION` a les cles de `CLES_MEMOIRE` :
+    `comptes`, objet aux cles de `CLES_COMPTES`, ou `ABSENT`.
     """
     if entree.principal is None:
         version = VERSION_SANS_PRINCIPAL
@@ -483,6 +570,13 @@ def _ligne(entree: Entree, prec: str) -> bytes:
         del valeurs["erreur"]
     if version == VERSION_SANS_PRINCIPAL:
         del valeurs["principal"]
+    if version == VERSION and entree.evenement is Evenement.DEBUT_MEMOIRE:
+        valeurs["comptes"] = (
+            ABSENT
+            if entree.comptes is None
+            else dict(zip(CLES_COMPTES, entree.comptes, strict=True))
+        )
+        valeurs["prec"] = valeurs.pop("prec")
     texte = json.dumps(valeurs, ensure_ascii=True, separators=(",", ":"))
     return texte.encode("ascii") + b"\n"
 
@@ -502,6 +596,16 @@ _CLES_DE_VERSION = {
 }
 
 
+def _comptes_relus(valeur: object) -> Comptes | None:
+    """Les comptes de la cle `comptes`, `None` pour `ABSENT` ; `ValueError` sinon
+    (ni objet aux cles de `CLES_COMPTES`, ni `ABSENT`). Les bornes : `Entree`."""
+    if valeur == ABSENT:
+        return None
+    if type(valeur) is not dict or tuple(valeur) != CLES_COMPTES:
+        raise ValueError("comptes hors forme")
+    return Comptes(*valeur.values())
+
+
 def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     """Version, `prec` et entree de `ligne` (sans sa fin), si elle est exactement ce
     que `_ligne` ecrit, dans l'une des trois versions.
@@ -511,7 +615,8 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`,
     `_EVENEMENTS_APRES_V1`, `_EVENEMENTS_APRES_V2`). Une ligne de
     `VERSION_SANS_ERREUR` n'a ni la cle `erreur`, ni un evenement venu apres elle
-    (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`).
+    (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`, `debut_memoire`). Une
+    ligne `debut_memoire` de `VERSION` a les cles de `CLES_MEMOIRE`.
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
@@ -525,7 +630,8 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
         return None
     attribuee = version != VERSION_SANS_PRINCIPAL
     typee = version == VERSION
-    if list(donnees) != list(_CLES_DE_VERSION[version]):
+    memoire = typee and donnees.get("evenement") == Evenement.DEBUT_MEMOIRE.value
+    if list(donnees) != list(CLES_MEMOIRE if memoire else _CLES_DE_VERSION[version]):
         return None
     prec = donnees["prec"]
     motif = donnees["motif"]
@@ -549,6 +655,7 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
             tool_use_id=donnees["tool_use_id"],
             erreur=erreur,
             t=donnees["t"],
+            comptes=_comptes_relus(donnees["comptes"]) if memoire else None,
         )
     except ValueError, TypeError:
         return None

@@ -1773,8 +1773,14 @@ def test_sl5b2_le_crochet_accepte_l_argv_du_sessionstart_rendu():
     (crochet,) = hooks_rendus()["SessionStart"][0]["hooks"]
     argv = crochet["args"][len(COMMANDE) - 1 :]
     assert _cc._arguments(argv) == (
-        "SessionStart", EXECUTION, JOURNAL, "sophia", None, SORTIES,
-    )  # fmt: skip
+        "SessionStart",
+        EXECUTION,
+        JOURNAL,
+        "sophia",
+        None,
+        SORTIES,
+        None,
+    )  # fmt: skip  (V0-3e1 : 7e element `memoire`, absent de ce hook)
 
 
 def test_sl5b2_aucun_autre_hook_ne_porte_sorties():
@@ -2014,8 +2020,14 @@ def test_c2_s1_les_args_stopfailure_sont_exactement_la_forme_que_le_crochet_lit(
     assert "--sorties" not in crochet["args"]
     argv = crochet["args"][len(COMMANDE) - 1 :]
     assert _cc._arguments(argv) == (
-        ARRET, EXECUTION, JOURNAL, principal, document, None,
-    )  # fmt: skip
+        ARRET,
+        EXECUTION,
+        JOURNAL,
+        principal,
+        document,
+        None,
+        None,
+    )  # fmt: skip  (V0-3e1 : ni `sorties` ni `memoire`)
 
 
 @pytest.mark.parametrize(("principal", "document"), _PROFILS_ARRET)

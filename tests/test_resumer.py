@@ -1584,3 +1584,27 @@ def test_h1_la_memoire_pleine_ne_bloque_pas_l_oubli_anticipe(monde, capfd):
     appels = len(monde.faux.appels)
     refus(monde.lancer(capfd), 4, "session oubliee")  # connue avant le modele
     assert len(monde.faux.appels) == appels
+
+
+# --- V0-3e1 correctifs, decision K1 : resume trop long (contrat B7) -------------------
+# Le resumeur rend `ResumeRefuse(SOUVENIR, TROP_LONG, "$")` sur une sortie dont le rendu
+# depasse RENDU_MAX (test_resumeur_claude_code, test_v0_3e1k_b7_*) ; ici, la commande.
+
+
+def test_v0_3e1k_b7_resume_trop_long_code_un_rien_ecrit_verrou_jamais_pris(
+    monde, capfd
+):
+    monde.faux.refus = ResumeRefuse(
+        CodeResume.SOUVENIR, souvenirs.CodeSouvenir.TROP_LONG, "$"
+    )
+    code, sortie, err = monde.lancer(capfd)
+    assert (code, sortie, err) == (
+        1,
+        "",
+        "sophia-resumer : resume souvenir trop_long\n",
+    )
+    assert len(monde.faux.appels) == 1  # le modele a ete appele (resume paye perdu)
+    assert monde.verrou.appels == []
+    assert monde.ecriture.appels == []
+    assert monde.souvenirs() == []
+    assert monde.octets() == monde.attendu

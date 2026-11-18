@@ -28,6 +28,13 @@ La date d'un souvenir et celles de ses affirmations ne sont jamais apres le jour
 reference (`aujourd_hui`, date locale du jour par defaut) : refus a l'ecriture,
 ecart a la relecture (`FUTUR`). Sans cette borne, un souvenir date `9999-12-31`
 resterait en tete du tri pour toujours (relecture normale V0-3b, R1).
+
+Le rendu d'un souvenir (`rendre_souvenir`), une fois echappe en ASCII, tient en
+`RENDU_MAX` octets : la place de l'objet ou le crochet le pousse. Plus long, il est
+invalide (`TROP_LONG`) : refuse a la construction, donc jamais ecrit, et ecarte a la
+relecture (`SCHEMA`). Sans cette borne, le plus recent souvenir, s'il ne tenait pas,
+arreterait toute injection (decision K1 de la personne, 2026-11-18). Ce module ne
+lit pas le crochet : le crochet verifie sa place contre `RENDU_MAX`.
 """
 
 import enum
@@ -58,6 +65,16 @@ POSITIONS_MAX = 12
 POSITION_MAX = 300
 AFFIRMATIONS_MAX = 12
 AFFIRMATION_MAX = 300
+# Borne du souvenir entier (decision K1 de la personne, registre `sophia-v0-3`,
+# 2026-11-18) : son rendu (`rendre_souvenir`), mesure par `longueur_echappee`, en
+# octets ASCII. C'est la place des souvenirs dans l'objet du debut de session sous
+# `--memoire` : 4096 (`select.PIPE_BUF` sous Linux), moins l'objet de son en-tete
+# seul (83 d'enveloppe et 107 d'en-tete echappe), moins la ligne de comptes a son
+# maximum (55), mesure le 2026-11-18 sur `crochet_claude_code._rendre_memoire`. Seule
+# definition : le crochet ne la recalcule pas, il refuse de rendre si sa place est
+# plus petite (`_rendre_memoire`). Un souvenir admis tient donc toujours seul dans
+# l'objet, quelle que soit `RESUME_MAX`.
+RENDU_MAX = 3851
 # Au plus ce nombre de souvenirs rendus par relecture, et au plus ce nombre de
 # fichiers lus pour les trouver : des souvenirs invalides ne font pas lire tout le
 # repertoire.
@@ -100,6 +117,8 @@ class CodeSouvenir(enum.Enum):
     DATE = "date"
     NOMBRE = "nombre"
     COHERENCE = "coherence"
+    # Chaque champ dans ses bornes, mais le rendu depasse `RENDU_MAX` ; chemin `$`.
+    TROP_LONG = "trop_long"
 
 
 class SouvenirInvalide(Exception):
@@ -272,7 +291,8 @@ class Souvenir:
     `session` est l'identifiant de la conversation resumee (grammaire
     `journal.SESSION`), `date` le jour de la conversation (AAAA-MM-JJ). Chaque texte
     tient dans `texte_admis` a sa borne et n'est pas fait que de blancs ; une
-    affirmation n'est pas datee d'avant la conversation.
+    affirmation n'est pas datee d'avant la conversation ; le rendu
+    (`rendre_souvenir`) tient en `RENDU_MAX` (`longueur_echappee`).
     """
 
     session: str
@@ -366,6 +386,17 @@ def _verifier(souvenir: Souvenir) -> None:
         # calendrier.
         if affirmation.date < souvenir.date:
             raise SouvenirInvalide(CodeSouvenir.COHERENCE, f"{chemin}.date")
+    # En dernier : le rendu suppose chaque champ valide.
+    if longueur_echappee(_rendu(souvenir)) > RENDU_MAX:
+        raise SouvenirInvalide(CodeSouvenir.TROP_LONG, "$")
+
+
+def longueur_echappee(texte: str) -> int:
+    """La longueur de `texte` une fois dans une chaine JSON ASCII, guillemets exclus :
+    l'unite de `RENDU_MAX`, et celle dont le crochet compte un souvenir rendu
+    (`crochet_claude_code._rendre_memoire` l'appelle, plutot que sa propre
+    `_echappee`, de meme formule)."""
+    return len(json.dumps(texte, ensure_ascii=True)) - 2
 
 
 def _liste(donnees: dict[object, object], cle: str, maximum: int) -> list[object]:
@@ -384,7 +415,7 @@ def valider_souvenir(donnees: object) -> Souvenir:
     `positions_sophia` et `affirmations_utilisateur` sont des listes (`TYPE`) d'au
     plus `POSITIONS_MAX` et `AFFIRMATIONS_MAX` elements (`NOMBRE`), chaque
     affirmation un `dict` aux cles exactement `CHAMPS_AFFIRMATION` ; puis la regle de
-    `Souvenir`. Une sous-classe de `dict` ou de `list` est refusee (`ENTREE`,
+    `Souvenir`, `TROP_LONG` compris. Une sous-classe de `dict` ou de `list` est refusee (`ENTREE`,
     `TYPE`) : rien d'autre que ce que rend `json.loads` n'est parcouru.
     """
     if type(donnees) is not dict:
@@ -905,6 +936,8 @@ def _lire(repertoire: int, nom: str, date: str, session: str, jour: str) -> Souv
     try:
         souvenir = valider_souvenir(donnees)
     except SouvenirInvalide:
+        # `TROP_LONG` compris : `RENDU_MAX` est une borne du schema comme
+        # `RESUME_MAX`, et l'ecart compte dans E comme les autres.
         code = CodeIllisible.SCHEMA
     if code is not None:
         raise SouvenirIllisible(code)
@@ -1339,7 +1372,7 @@ def rendre_souvenir(souvenir: Souvenir) -> str:
     (`json.dumps`, `ensure_ascii=False`) : entre guillemets droits, guillemet
     droit et barre oblique inverse echappes, le reste tel quel. Pas d'echappement
     ASCII ici : le canal `SessionStart` echappe deja l'objet entier
-    (`crochet_claude_code.py:781`, `ensure_ascii=True`) ; echapper deux fois ferait
+    (`crochet_claude_code.injection`, `ensure_ascii=True`) ; echapper deux fois ferait
     lire au modele la sequence d'echappement au lieu du caractere. Un texte ne peut donc ni
     fermer sa citation ni ecrire, hors guillemets, un libelle du cadre ou un faux
     en-tete (passe hostile 1 V0-3b, H1, repros a1/a5) ; rien de plus n'est refuse a
@@ -1348,10 +1381,17 @@ def rendre_souvenir(souvenir: Souvenir) -> str:
     l'obtenir a la troisieme personne revient au resumeur. Aucun texte d'un souvenir
     valide ne porte de saut de ligne (`texte_admis` refuse les categories `C`, `Zl`
     et `Zp`), et le litteral n'en porte pas davantage : un souvenir ne fabrique pas
-    de ligne. Pas de budget : il est a l'appelant.
+    de ligne. Sa longueur echappee tient en `RENDU_MAX` (regle de `Souvenir`) ; le
+    budget de plusieurs souvenirs est a l'appelant.
     """
     if type(souvenir) is not Souvenir:
         raise SouvenirInvalide(CodeSouvenir.ENTREE, "$")
+    return _rendu(souvenir)
+
+
+def _rendu(souvenir: Souvenir) -> str:
+    """Le corps de `rendre_souvenir`, sans controle de type : `_verifier` l'appelle
+    pendant la construction, sous-classe comprise."""
     en_tete = (
         f"Souvenir {souvenir.session}, conversation du {souvenir.date}"
         " (resume ecrit par un agent, non verifie) :"

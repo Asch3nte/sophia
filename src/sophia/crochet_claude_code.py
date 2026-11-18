@@ -3,7 +3,9 @@
 Lance par le moteur a chaque evenement rendu par `rendu_claude_code.rendre_hooks`,
 en `python -I -m sophia.crochet_claude_code <evenement> --execution <rep> --journal
 <rep> --principal <agent>`, suivi pour le Lecteur de `--document <nom>`, et sur
-`SessionStart`, au seul principal de Sophia, de `--sorties <rep absolu>`.
+`SessionStart`, au seul principal de Sophia, de `--sorties <rep absolu>` ou de
+`--memoire <rep absolu>` (l'un ou l'autre, jamais les deux : deux hooks, deux
+processus, chacun son objet).
 `--principal` est le fil principal attendu du profil, dans `agents.PRINCIPAUX` : le
 seul que le crochet reconnaisse ; absent ou hors ensemble, tout evenement est
 refuse, avec au mieux une ligne d'erreur interne sans principal. Absent, cette ligne
@@ -25,7 +27,7 @@ fixe, `sophia: refus <motif>`, sans rien de l'entree : stderr revient au modele.
 `SessionStart` ne bloque rien et tout ce qui sort sur stdout va au contexte du
 modele (registre sophia-sl5, cadrage SL5b, documentation lue, non mesure ici) : le
 crochet y rend un objet JSON entier (`injection`), ou rien. L'objet tient en
-`select.PIPE_BUF` octets (`_rendre`) et part en un seul `write` bloquant
+`select.PIPE_BUF` octets (`_rendre`, `_rendre_memoire`) et part en un seul `write` bloquant
 (`_ecrire_d_un_coup`) : sur un tube, tout ou rien, meme sous un signal ou une mise a
 mort pendant l'ecriture (mesure : sonde ka1_atomique, registre sophia-sl5). Le
 chemin du moteur n'est pourtant pas un tube : sous Node, `spawn` en stdio `pipe`
@@ -42,9 +44,15 @@ octets libres, jusqu'a ce que le moteur lise ou le tue a son delai
 (`rendu_claude_code.DELAI_CROCHET_S`) ; tue, le crochet ne rend aucun code et
 n'a rien ecrit (mesure, meme sonde, sous SIGTERM). Sinon `main` rend le code 0 et
 rien sur stderr, ce qu'il ne peut garantir que pour ce qu'il execute : un module
-qui ne s'importe pas (trace sur stderr, code 1) lui echappe (non verifie). L'objet
+qui ne s'importe pas (trace sur stderr, code 1) lui echappe (non verifie) ;
+`sorties` et `souvenirs` n'en sont pas : importes dans leur seul chemin, ils y
+donnent `erreur_interne` (`_motif_echec`, `_motif_echec_memoire`). L'objet
 porte les sorties relues par `sorties.rendre_sorties` derriere `EN_TETE`, ou, a
-l'appelant reconnu seulement, une constante d'echec fermee (`ECHECS_SESSION`).
+l'appelant reconnu seulement, une constante d'echec fermee (`ECHECS_SESSION`). Sous
+`--memoire`, il porte de meme les souvenirs relus par `souvenirs.relire_souvenirs`,
+entiers, derriere `EN_TETE_MEMOIRE` (`_rendre_memoire`), ou une constante de
+`ECHECS_MEMOIRE` ; la ligne de journal est alors `debut_memoire`, qui porte sur un
+succes les comptes de l'injection (`journal.Comptes`).
 
 `StopFailure` remplace `Stop` quand le tour s'arrete sur une erreur de l'API ; il ne
 bloque rien et le moteur ignore sa sortie et son code (selon le cadrage expert du
@@ -66,7 +74,7 @@ import select
 import signal
 import sys
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType, MappingProxyType
@@ -88,6 +96,7 @@ from sophia.journal import (
     IDENTIFIANT,
     OUTIL,
     SESSION,
+    Comptes,
     Constat,
     Entree,
     Evenement,
@@ -211,10 +220,11 @@ EN_TETE = (
 )
 
 
-def _echec_session(motif: Motif | MotifInterne) -> str:
-    """La constante d'echec de `motif` : une ligne JSON canonique, sans rien recu."""
+def _echec_session(motif: Motif | MotifInterne, objet: str = "sorties") -> str:
+    """La constante d'echec de `motif` : une ligne JSON canonique, sans rien recu.
+    `objet` : la cle de ce qui manque, `sorties` ou `souvenirs`."""
     canonique = json.dumps(
-        {"code": motif.value, "sorties": "indisponibles"},
+        {"code": motif.value, objet: "indisponibles"},
         ensure_ascii=True,
         sort_keys=True,
         separators=(",", ":"),
@@ -230,6 +240,33 @@ ECHECS_SESSION: Mapping[Motif | MotifInterne, str] = MappingProxyType(
         motif: _echec_session(motif)
         for motif in (
             MotifInterne.SORTIES_REFUSEES,
+            MotifInterne.TROP_ENTREES,
+            MotifInterne.ERREUR_INTERNE,
+            Motif.JOURNAL_INDISPONIBLE,
+        )
+    }
+)
+
+# Souvenirs relus par un debut de session sous `--memoire` (decision Q-A de la
+# personne, registre `sophia-v0-3`, 2026-11-18). Au plus `souvenirs.MAX_RENDUS`.
+SOUVENIRS_SESSION = 5
+# Premiere ligne du texte injecte sous `--memoire`, comptee dans la borne de l'objet
+# (`_rendre_memoire`). ASCII fixe.
+EN_TETE_MEMOIRE = (
+    "Souvenirs des conversations passees, relus et revalides, plus recents"
+    " d'abord ; derniere ligne : comptes.\n"
+)
+# Ce qu'injecte un debut de session sous `--memoire` dont l'appelant est reconnu mais
+# dont les souvenirs ne se rendent pas (cadrage expert V0-3e, registre `sophia-v0-3`,
+# §2) : ensemble ferme, une constante par motif.
+ECHECS_MEMOIRE: Mapping[Motif | MotifInterne, str] = MappingProxyType(
+    {
+        motif: _echec_session(motif, "souvenirs")
+        for motif in (
+            MotifInterne.MEMOIRE_ABSENTE,
+            MotifInterne.MEMOIRE_REFUSEE,
+            MotifInterne.MEMOIRE_PANNE,
+            MotifInterne.MEMOIRE_RETIREE,
             MotifInterne.TROP_ENTREES,
             MotifInterne.ERREUR_INTERNE,
             Motif.JOURNAL_INDISPONIBLE,
@@ -421,13 +458,19 @@ def _journaliser(journal: Path, entree: Entree, lire_attributs: LireAttributs) -
 
 
 def _journaliser_erreur(
-    journal: Path, evenement: str, principal: object, lire_attributs: LireAttributs
+    journal: Path,
+    evenement: str,
+    principal: object,
+    lire_attributs: LireAttributs,
+    *,
+    memoire: bool = False,
 ) -> None:
     """Au mieux, la ligne qui dit qu'une ligne manque : enumerations fixes, rien recu.
 
     Aucun champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
     peut pas faire echouer celle-ci. `principal` n'y entre que s'il est dans
-    `PRINCIPAUX`, `ABSENT` sinon.
+    `PRINCIPAUX`, `ABSENT` sinon. `memoire` : un `SessionStart` sous `--memoire`,
+    dont la ligne est `DEBUT_MEMOIRE` ; sans effet sur tout autre evenement.
     """
     if evenement not in EVENEMENTS:
         return
@@ -439,7 +482,11 @@ def _journaliser_erreur(
         ecrire(
             journal,
             Entree(
-                evenement=EVENEMENTS[evenement],
+                evenement=(
+                    Evenement.DEBUT_MEMOIRE
+                    if memoire and evenement == DEBUT_SESSION
+                    else EVENEMENTS[evenement]
+                ),
                 session=ABSENT,
                 principal=(
                     principal
@@ -511,6 +558,7 @@ def traiter(
     principal: str,
     document: str | None = None,
     sorties: Path | None = None,
+    memoire: Path | None = None,
     agents: Iterable[DefinitionAgent] | None = None,
     lire_attributs: LireAttributs = lire_attributs_fd,
 ) -> Issue:
@@ -546,7 +594,10 @@ def traiter(
     comme toute autre.
     SessionStart : voir `_debut_session`. `sorties`, le repertoire absolu des sorties
     publiees, est exige sur lui, au seul principal de Sophia et sans `document`, et
-    interdit sur tout autre evenement : sinon c'est l'erreur interne.
+    interdit sur tout autre evenement : sinon c'est l'erreur interne. `memoire`, le
+    repertoire absolu de la memoire, le remplace (`_debut_memoire`) : aux memes
+    conditions, sans `sorties`, et interdit hors `SessionStart` ; l'erreur interne
+    d'un `SessionStart` qui le porte s'ecrit `DEBUT_MEMOIRE`.
     StopFailure : voir `_arret_en_erreur` ; `PERMIS` en toute issue, `document`
     admis comme ailleurs et sans effet.
     """
@@ -559,6 +610,18 @@ def traiter(
             or principal != _LECTEUR
         ):
             raise ValueError("document hors forme, ou hors du Lecteur")
+        if evenement == DEBUT_SESSION and memoire is not None:
+            if (
+                not isinstance(memoire, Path)
+                or not memoire.is_absolute()
+                or sorties is not None
+                or principal != AGENT_PRINCIPAL
+                or document is not None
+            ):
+                raise ValueError("memoire hors forme, avec sorties, ou hors de Sophia")
+            return _debut_memoire(entree, journal, principal, memoire, lire_attributs)
+        if memoire is not None:
+            raise ValueError("memoire hors de SessionStart")
         if evenement == DEBUT_SESSION:
             if (
                 not isinstance(sorties, Path)
@@ -583,7 +646,9 @@ def traiter(
             lire_attributs,
         )
     except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
-        _journaliser_erreur(journal, evenement, principal, lire_attributs)
+        _journaliser_erreur(
+            journal, evenement, principal, lire_attributs, memoire=memoire is not None
+        )
         return _issue_en_echec(evenement)
 
 
@@ -751,11 +816,15 @@ def _entree_session(
     appelant: Appelant,
     motif: Motif | MotifInterne | None,
     empreinte_entree: str,
+    evenement: Evenement = Evenement.DEBUT_SESSION,
+    comptes: Comptes | None = None,
 ) -> Entree:
-    """La ligne `DEBUT_SESSION` : ni outil ni identifiant d'appel, et `source` n'y
-    entre pas. `empreinte_entree` : celle du texte injecte, `ABSENT` sur un echec."""
+    """La ligne `DEBUT_SESSION` (ou `DEBUT_MEMOIRE`) : ni outil ni identifiant
+    d'appel, et `source` n'y entre pas. `empreinte_entree` : celle du texte injecte,
+    `ABSENT` sur un echec. `comptes` : ceux d'un debut de memoire reussi, `None`
+    ailleurs."""
     return Entree(
-        evenement=Evenement.DEBUT_SESSION,
+        evenement=evenement,
         session=_champ(donnees, "session_id", SESSION),
         principal=principal,
         appelant=_nom_journal(appelant),
@@ -766,6 +835,7 @@ def _entree_session(
         mode=_mode_session(donnees),
         empreinte_entree=empreinte_entree,
         tool_use_id=ABSENT,
+        comptes=comptes,
     )
 
 
@@ -890,24 +960,162 @@ def _motif_echec(erreur: Exception) -> MotifInterne:
     return MotifInterne.ERREUR_INTERNE
 
 
-def _debut_session(
+def _comptes_memoire(doublons: int, ecartes: int, omis: int) -> str:
+    """La derniere ligne du texte de la memoire : JSON canonique, ASCII."""
+    canonique = json.dumps(
+        {"doublons": doublons, "ecartes": ecartes, "omis": omis},
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return canonique + "\n"
+
+
+def _rendre_memoire(memoire: Path) -> tuple[str, Comptes]:
+    """`EN_TETE_MEMOIRE`, les souvenirs relus de `memoire` qui tiennent, entiers, puis
+    la ligne de comptes ; l'objet `injection` du tout tenant en `select.PIPE_BUF`
+    octets (decision (A) revisee, cadrage expert V0-3e : un second objet, sa propre
+    borne). Rend ce texte et ses comptes pour le journal (`journal.Comptes` : les
+    souvenirs rendus, puis D, E et O ci-dessous).
+
+    Une relecture, `relire_souvenirs(memoire, maximum=SOUVENIRS_SESSION)` : les
+    souvenirs valides, plus recents d'abord. Chacun est rendu par `rendre_souvenir`
+    et coute la longueur echappee de son rendu (`souvenirs.longueur_echappee`, l'unite
+    meme de la borne `souvenirs.RENDU_MAX`, de formule celle de `_echappee` ; jamais
+    la chaine brute : un accent, un astral, `"` ou `\\` y valent davantage). La
+    place est ce que laisse l'objet de `EN_TETE_MEMOIRE` seul, moins la ligne de
+    comptes maximale (chaque compte a `souvenirs.MAX_ENTREES`, qui le borne : au-dela
+    le repertoire est refuse en bloc) : 3851 octets, mesure le 2026-11-18. Plus petite
+    que `souvenirs.RENDU_MAX`, `ValueError` avant toute relecture : un souvenir
+    valide doit toujours tenir seul (decision K1), le premier releve est donc
+    toujours rendu. Un souvenir est rendu s'il tient entier sous `PIPE_BUF` avec la
+    ligne de comptes reservee a son maximum, jamais coupe : pas s'il ne tiendrait
+    qu'avec la ligne reelle, plus courte (43 a 55 octets echappes, mesure le
+    2026-11-18 ; perte bornee a un souvenir apres le premier, dont le cout echappe
+    depasse le reste d'au plus 12, correctifs de relecture V0-3e1, K4). Le premier qui ne tient pas
+    arrete l'injection (decision Q-B de la personne,
+    2026-11-18 : une fenetre contigue des plus recents) : ni lui ni les suivants ne
+    sont rendus. Rien ici ne depend de `souvenirs.RESUME_MAX` (decision Q-C).
+
+    Comptes `{"doublons":D,"ecartes":E,"omis":O}` : D les ecarts `DOUBLON`, E les
+    autres ecarts, O les souvenirs valides non rendus plus les candidats non lus
+    (`Releve.non_lus`, qui compte ceux d'apres le `SOUVENIRS_SESSION`-ieme). Ni nom,
+    ni date, ni session d'un ecart.
+
+    Defense : un objet, mesure exactement, au-dela de `PIPE_BUF` ou non ASCII :
+    `ValueError` (motif `ERREUR_INTERNE`). C'est l'objet qui est exige ASCII, pas le
+    texte : `rendre_souvenir` garde le non-ASCII tel quel (`souvenirs._citer`,
+    `ensure_ascii=False`, lu), `injection` l'echappe.
+
+    Import ici, comme `_rendre` : seul ce debut de session relit la memoire, et un
+    `souvenirs` qui ne se charge pas n'atteint aucun autre evenement (precedent
+    F_SEAL, registre `sophia-v0-3`). Une constante hors borne y reste un echec ferme
+    `ERREUR_INTERNE` : `SOUVENIRS_SESSION` au-dela de `souvenirs.MAX_RENDUS` par la
+    `ValueError` de `relire_souvenirs` (souvenirs.py `relire_souvenirs`, lu), un
+    compte au-dela de `journal.COMPTE_MAX` par celle de `Entree` (journal.py
+    `_comptes_bornes`, lu) en construisant la ligne de succes, dans le `try` de
+    `_debut`. Leve ce que leve `relire_souvenirs` (`SouvenirIllisible`, `OSError`).
+    """
+    from sophia import souvenirs as module_souvenirs
+
+    maximal = module_souvenirs.MAX_ENTREES
+    reste = (
+        select.PIPE_BUF
+        - len(injection(EN_TETE_MEMOIRE))
+        - _echappee(_comptes_memoire(maximal, maximal, maximal))
+    )
+    # La borne d'un souvenir est definie par `souvenirs` seul (decision K1) : une
+    # place plus petite est un defaut de ce module, pas un souvenir trop long.
+    if reste < module_souvenirs.RENDU_MAX:
+        raise ValueError("place de la memoire sous souvenirs.RENDU_MAX")
+    releve = module_souvenirs.relire_souvenirs(memoire, maximum=SOUVENIRS_SESSION)
+    rendus = []
+    for souvenir in releve.souvenirs:
+        rendu = module_souvenirs.rendre_souvenir(souvenir)
+        cout = module_souvenirs.longueur_echappee(rendu)
+        if cout > reste:
+            break
+        reste -= cout
+        rendus.append(rendu)
+    doublons = sum(
+        1
+        for ecart in releve.ecartes
+        if ecart.code is module_souvenirs.CodeIllisible.DOUBLON
+    )
+    comptes = Comptes(
+        injectes=len(rendus),
+        doublons=doublons,
+        ecartes=len(releve.ecartes) - doublons,
+        omis=len(releve.souvenirs) - len(rendus) + releve.non_lus,
+    )
+    texte = (
+        EN_TETE_MEMOIRE
+        + "".join(rendus)
+        + _comptes_memoire(comptes.doublons, comptes.ecartes, comptes.omis)
+    )
+    # Defense : la borne de KA1 ne depend pas du seul calcul du budget.
+    sortie = injection(texte)
+    if len(sortie) > select.PIPE_BUF or not sortie.isascii():
+        raise ValueError("texte de la memoire hors borne")
+    return texte, comptes
+
+
+def _motif_echec_memoire(erreur: Exception) -> MotifInterne:
+    """Le motif d'un rendu de la memoire qui a leve `erreur` (cadrage expert V0-3e).
+
+    Ne leve pas : un module `souvenirs` qui ne s'importe pas donne `ERREUR_INTERNE`.
+    `SouvenirIllisible` : son code, `MEMOIRE` devenant `MEMOIRE_REFUSEE`. Toute
+    `OSError` est `MEMOIRE_PANNE` : celle qu'une entree laisse traverser
+    `relire_souvenirs` (echec ferme, souvenirs.py `relire_souvenirs`, lu) ; hors
+    `_rendre_memoire`, le `try` de `_debut` ne couvre que du calcul pur, comme pour
+    `_motif_echec`.
+    """
+    try:
+        from sophia.souvenirs import CodeIllisible, SouvenirIllisible
+    except Exception:  # noqa: BLE001 - l'erreur d'import est celle du rendu.
+        return MotifInterne.ERREUR_INTERNE
+
+    if isinstance(erreur, SouvenirIllisible):
+        return {
+            CodeIllisible.MEMOIRE_ABSENTE: MotifInterne.MEMOIRE_ABSENTE,
+            CodeIllisible.MEMOIRE: MotifInterne.MEMOIRE_REFUSEE,
+            CodeIllisible.MEMOIRE_PANNE: MotifInterne.MEMOIRE_PANNE,
+            CodeIllisible.MEMOIRE_RETIREE: MotifInterne.MEMOIRE_RETIREE,
+            CodeIllisible.TROP_ENTREES: MotifInterne.TROP_ENTREES,
+        }.get(erreur.code, MotifInterne.ERREUR_INTERNE)
+    if isinstance(erreur, OSError):
+        return MotifInterne.MEMOIRE_PANNE
+    return MotifInterne.ERREUR_INTERNE
+
+
+def _debut(
     entree: bytes,
     journal: Path,
     principal: str,
-    sorties: Path,
     lire_attributs: LireAttributs,
+    *,
+    evenement: Evenement,
+    rendre: Callable[[], tuple[str, Comptes | None]],
+    motif_echec: Callable[[Exception], MotifInterne],
+    echecs: Mapping[Motif | MotifInterne, str],
 ) -> Issue:
     """L'issue d'un SessionStart : toujours le code 0, stderr vide.
 
+    Une seule discipline pour les sorties (`_debut_session`) et la memoire
+    (`_debut_memoire`) : `evenement` est celui de chaque ligne, `rendre` rend le
+    texte injecte et les comptes de la ligne (`None` pour les sorties),
+    `motif_echec` classe ce qu'il leve et `echecs` porte la constante de chaque
+    motif.
+
     Une entree hors forme (meme controle que les autres evenements) ou un appelant
     autre que le fil principal attendu (`_appelant`) : la ligne `ENTREE_INVALIDE` ou
-    `APPELANT_INCONNU`, au mieux, et rien sur stdout. Appelant reconnu : les sorties
-    sont rendues (`_rendre`) ; l'objet n'est ecrit que si le journal a pris la ligne,
-    qui porte l'empreinte du texte injecte (`journal.empreinte`). Journal
-    indisponible : la constante `JOURNAL_INDISPONIBLE`, sans ligne sauf residu
-    (ci-dessous). Rendu en echec :
-    la ligne du motif (`_motif_echec`), au mieux, et la constante de ce motif, que
-    la ligne ait ete prise ou non : elle ne porte rien de recu. Ce qui n'est pas une
+    `APPELANT_INCONNU`, au mieux, et rien sur stdout. Appelant reconnu : le texte est
+    rendu (`rendre`) ; l'objet n'est ecrit que si le journal a pris la ligne, qui
+    porte l'empreinte du texte injecte (`journal.empreinte`) et ses comptes. Journal
+    indisponible : la constante `echecs[JOURNAL_INDISPONIBLE]`, sans ligne sauf
+    residu (ci-dessous). Rendu en echec : la ligne du motif (`motif_echec`), au
+    mieux, et la constante de ce motif, que la ligne ait ete prise ou non : elle ne
+    porte rien de recu. Ce qui n'est pas une
     `Exception` (l'alarme de `ECHEANCE_S`, `SystemExit`, `KeyboardInterrupt`)
     traverse : rien n'est injecte (`main`). Une exception autre que
     `JournalIndisponible` en ecrivant la ligne suit les echecs de rendu :
@@ -937,7 +1145,12 @@ def _debut_session(
         _journaliser(
             journal,
             _entree_session(
-                {}, principal, Appelant(None, False), Motif.ENTREE_INVALIDE, ABSENT
+                {},
+                principal,
+                Appelant(None, False),
+                Motif.ENTREE_INVALIDE,
+                ABSENT,
+                evenement,
             ),
             lire_attributs,
         )
@@ -947,17 +1160,19 @@ def _debut_session(
         _journaliser(
             journal,
             _entree_session(
-                donnees, principal, appelant, Motif.APPELANT_INCONNU, ABSENT
+                donnees, principal, appelant, Motif.APPELANT_INCONNU, ABSENT, evenement
             ),
             lire_attributs,
         )
         return PERMIS
     try:
-        texte = _rendre(sorties)
+        texte, comptes = rendre()
         sortie = injection(texte)
-        ligne = _entree_session(donnees, principal, appelant, None, empreinte(texte))
+        ligne = _entree_session(
+            donnees, principal, appelant, None, empreinte(texte), evenement, comptes
+        )
     except Exception as erreur:  # noqa: BLE001 - echec ferme : la constante du motif.
-        motif = _motif_echec(erreur)
+        motif = motif_echec(erreur)
     else:
         try:
             prise = _journaliser(journal, ligne, lire_attributs)
@@ -968,19 +1183,67 @@ def _debut_session(
         else:
             if prise:
                 return Issue(0, sortie, "")
-            return Issue(0, injection(ECHECS_SESSION[Motif.JOURNAL_INDISPONIBLE]), "")
+            return Issue(0, injection(echecs[Motif.JOURNAL_INDISPONIBLE]), "")
     if motif is MotifInterne.ERREUR_INTERNE:
-        _journaliser_erreur(journal, DEBUT_SESSION, principal, lire_attributs)
+        _journaliser_erreur(
+            journal,
+            DEBUT_SESSION,
+            principal,
+            lire_attributs,
+            memoire=evenement is Evenement.DEBUT_MEMOIRE,
+        )
     else:
         try:
             _journaliser(
                 journal,
-                _entree_session(donnees, principal, appelant, motif, ABSENT),
+                _entree_session(donnees, principal, appelant, motif, ABSENT, evenement),
                 lire_attributs,
             )
         except Exception:  # noqa: BLE001, S110 - au mieux : l'issue est deja fixee.
             pass
-    return Issue(0, injection(ECHECS_SESSION[motif]), "")
+    return Issue(0, injection(echecs[motif]), "")
+
+
+def _debut_session(
+    entree: bytes,
+    journal: Path,
+    principal: str,
+    sorties: Path,
+    lire_attributs: LireAttributs,
+) -> Issue:
+    """Un SessionStart sous `--sorties` (`_debut`) : lignes `DEBUT_SESSION`, texte de
+    `_rendre`, constantes de `ECHECS_SESSION`."""
+    return _debut(
+        entree,
+        journal,
+        principal,
+        lire_attributs,
+        evenement=Evenement.DEBUT_SESSION,
+        rendre=lambda: (_rendre(sorties), None),
+        motif_echec=_motif_echec,
+        echecs=ECHECS_SESSION,
+    )
+
+
+def _debut_memoire(
+    entree: bytes,
+    journal: Path,
+    principal: str,
+    memoire: Path,
+    lire_attributs: LireAttributs,
+) -> Issue:
+    """Un SessionStart sous `--memoire` (`_debut`) : lignes `DEBUT_MEMOIRE`, texte de
+    `_rendre_memoire`, constantes de `ECHECS_MEMOIRE`."""
+    return _debut(
+        entree,
+        journal,
+        principal,
+        lire_attributs,
+        evenement=Evenement.DEBUT_MEMOIRE,
+        rendre=lambda: _rendre_memoire(memoire),
+        motif_echec=_motif_echec_memoire,
+        echecs=ECHECS_MEMOIRE,
+    )
 
 
 class _Echeance(BaseException):
@@ -993,16 +1256,17 @@ def _alarme(numero: int, cadre: FrameType | None) -> None:
 
 def _arguments(
     argv: Sequence[str],
-) -> tuple[str, Path, Path, str, str | None, Path | None] | None:
-    """Evenement, execution, journal, principal, document et sorties, dans l'ordre
-    rendu ; `None` sinon.
+) -> tuple[str, Path, Path, str, str | None, Path | None, Path | None] | None:
+    """Evenement, execution, journal, principal, document, sorties et memoire, dans
+    l'ordre rendu ; `None` sinon.
 
-    Sept elements, sans document ni sorties, hors `SessionStart` ; ou neuf :
+    Sept elements, sans document, sorties ni memoire, hors `SessionStart` ; ou neuf :
     `--document <nom>` apres le principal du Lecteur, au nom conforme
     (`NOM_DOCUMENT`), hors `SessionStart` ; ou, sur `SessionStart` seul,
-    `--sorties <rep>` apres le principal de Sophia, en chemin absolu. Toute autre
-    forme, `SessionStart` sans `--sorties`, `--document` ou `--sorties` sur un autre
-    principal ou un autre evenement, repete ou place ailleurs compris, est `None`.
+    `--sorties <rep>` ou `--memoire <rep>` apres le principal de Sophia, en chemin
+    absolu, l'un ou l'autre. Toute autre forme, `SessionStart` sans l'un des deux ou
+    avec les deux, `--document`, `--sorties` ou `--memoire` sur un autre principal ou
+    un autre evenement, repete ou place ailleurs compris, est `None`.
     L'appartenance d'un principal a sept elements a `PRINCIPAUX` se juge dans
     `traiter`.
     """
@@ -1017,20 +1281,23 @@ def _arguments(
         if (
             len(argv) != 9
             or argv[6] != AGENT_PRINCIPAL
-            or argv[7] != "--sorties"
+            or argv[7] not in ("--sorties", "--memoire")
             or not Path(argv[8]).is_absolute()
         ):
             return None
-        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, Path(argv[8])
+        lieu = Path(argv[8])
+        if argv[7] == "--memoire":
+            return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, None, lieu
+        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, lieu, None
     if len(argv) == 7:
-        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, None
+        return argv[0], Path(argv[2]), Path(argv[4]), argv[6], None, None, None
     if (
         argv[6] != _LECTEUR
         or argv[7] != "--document"
         or not NOM_DOCUMENT.fullmatch(argv[8])
     ):
         return None
-    return argv[0], Path(argv[2]), Path(argv[4]), argv[6], argv[8], None
+    return argv[0], Path(argv[2]), Path(argv[4]), argv[6], argv[8], None, None
 
 
 def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
@@ -1130,7 +1397,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             if journal_seul is not None:
                 _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
             return _issue_en_echec(argv[0] if argv else "")
-        evenement, execution, journal, principal, document, sorties = arguments
+        evenement, execution, journal, principal, document, sorties, memoire = arguments
         entree = sys.stdin.buffer.read(borne_entree(evenement) + 1)
         return traiter(
             evenement,
@@ -1140,6 +1407,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             principal=principal,
             document=document,
             sorties=sorties,
+            memoire=memoire,
             lire_attributs=lire_attributs,
         )
     finally:
