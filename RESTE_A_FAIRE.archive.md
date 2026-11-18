@@ -358,3 +358,20 @@
       invariant court du manifeste (`.claude/project.json` dit encore « pas de rotation sans
       report des oublis » : a reformuler avec la rotation interdite).
 ~~ ✅ **fait** (2026-11-17) — PR #56, merge 638a955 (commit 5df7211), non deploye.
+
+### En cours / V0-3 / V0-3d2b — archive le 2026-11-18
+
+- ~~V0-3d2b : commande `sophia-resumer` (`src/sophia/resumer.py`, entree `pyproject.toml`, bancs `tests/test_resumer.py`, EXPLOITATION §3.14, DOMAINE)~~ ✅ **fait** (2026-11-18) — PR #58, merge 2e874d4 ; claude-security 0 finding `verified` ; trois passes hostiles. Non deploye (voir « Correctif F_SEAL »).
+- ~~V0-3d2b (b) geste root `install -d -o sophia -g sophia -m 0700 /srv/sophia/resumeur`~~ ✅ **fait** (2026-11-18) — par la personne, verifie sophia:sophia 0700.
+- ~~V0-3d2b (a) mesures VM : fuseau (`Europe/Brussels`), `/srv/sophia/memoire` absente (`memoire_absente`), `_exiger_ancetres` sur `/srv/sophia/resumeur`, verrou memoire avec fenetre 4 Mio (~0,5 s << 10 s, tmpfs et ext4), `flock -n` concurrents, origine des repertoires d1 (mesures VM de d1 sans `CLAUDE_CODE_DISABLE_AUTO_MEMORY`)~~ ✅ **fait** (2026-11-18) — registre sophia-v0-3, « Mesures VM V0-3d2b » ; les ancetres ne valent que sous la cale de mesure F_SEAL.
+- ~~V0-3d2b (c) K1/K2, alternatives de code non retenues (presence avant borne)~~ ✅ **fait** (2026-11-18) — ferme par decision de la personne : comportement garde, documente.
+- ~~V0-3d2b mutation de `resumer.py` non jouee~~ ✅ **fait** (2026-11-18) — mutants ponctuels main@2e874d4 : 8/8 tues.
+- ~~V0-3d2b (e) invariant P4 du manifeste reformule~~ ✅ **fait** (2026-11-18) — PR #58 ; l'ouvert correspondant de d2a tombe.
+
+### En cours / V0-2 — archive le 2026-11-18
+
+- ~~**V0-2 Garde-fous et journal** — EN COURS, decoupe en trois lots~~ ✅ **faux/perime, retire** (2026-11-18) — audit exterieur : tout le code V0-2 est fusionne (PR #1 a #40) ; entree renommee « V0-2 : deploiement et mesures ».
+- ~~chaine des livraisons PR #1 a #34 (V0-2a 0468f8a, V0-2b1 2d4b80b, V0-2b2a 35e70dd, V0-2b2b SL1..SL5b2 jusqu'a e3aa897, « reste V0-2c »)~~ ✅ **fait** (2026-11-18) — tout fusionne dans main ; la phrase « reste V0-2c » etait fausse (c1 PR #37 2c9daa1, c2 PR #38 cb4b8cd, c3 PR #40 4f91c49 fusionnes). Texte d'origine :
+  >   - V0-2a Noyau des garde-fous : **livre** (PR #1, 0468f8a) ; restes
+  >     ouverts dans « A faire ». V0-2b1 **livre**
+  >     (PR #2, 2d4b80b) ; V0-2b2a **livre** (PR #3, 35e70dd) ; V0-2b2b SL1 **livre** (PR #4, 9f81ec8), SL2a **livre** (PR #5, 3fecf2d), SL2b **livre** (PR #6, 372d065), SL2c **livre** (PR #7, 708c2d8), SL3 **livre** (PR #8, f53ac33), SL4a1 **livre** (PR #9, 58ba3f7), SL4a2 **livre** (PR #10, 5841117) ; SL4b1a **livre** (PR #11, 8c9b5cc) ; SL4b1b1 **livre** (PR #12, 0ec8fe1) ; SL4b1b2a **livre** (PR #13, cfe4069) ; SL4b1b2b1 **livre** (PR #15, 3bbfb79) ; SL4b1b2b2 **livre** (PR #16, 61fab9b) ; SL4b2a **livre** (PR #18, a0b042d) ; SL4b2b **livre** (PR #20, 052611f) ; SL4b2c **livre** (PR #22, 8e690c9) ; SL4b2d **livre** (PR #23, 1a2c2b4) ; SL4b2d-suite **livre** (PR #25, 0e10b20) ; SL4b2e **livre** (PR #26, 2559f9a) ; SL4b2f **livre** (PR #28, 176fb02) ; SL5a **livre** (PR #30, 0995ff2) ; SL5b1 **livre** (PR #32, 66ab585) ; SL5b2 **livre** (PR #34, e3aa897 ; non deploye) ; reste V0-2c.
