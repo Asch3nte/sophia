@@ -13,8 +13,16 @@ l'horloge reelle : `aujourd_hui` est injecte partout (`JOUR`), sauf un banc qui 
 regarde que des dates hors de toute portee (an 2000, an 9999).
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import contextlib
 import errno
+import gc
 import json
 import os
 import random
@@ -2135,6 +2143,7 @@ def test_une_fermeture_qui_leve_ne_perd_pas_le_releve(memoire, monkeypatch):
     ecrire(memoire, b)
     trop = _nom(3, "2026-11-13")
     deposer(memoire, trop, b" " * (TAILLE_MAX_SOUVENIR + 1))
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with close_qui_leve(monkeypatch) as echecs:
         releve = relire(memoire)
@@ -2169,6 +2178,7 @@ def test_une_fermeture_qui_leve_ne_remplace_pas_la_panne_de_lecture(
         raise OSError(errno.EIO, os.strerror(errno.EIO))
 
     espion.read = lire
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with close_qui_leve(monkeypatch) as echecs, pytest.raises(OSError) as info:
         relire(memoire)
@@ -2284,6 +2294,7 @@ def test_une_panne_a_l_ouverture_du_repertoire_est_memoire_panne_avec_errno(
 def test_une_panne_au_fstat_du_repertoire_est_memoire_panne_et_le_ferme(
     memoire, tmp_path, monkeypatch, operation
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with panne_os(monkeypatch, "fstat", errno.EIO):
         refus = _refus(operation, memoire)
@@ -2333,6 +2344,7 @@ def test_un_echec_d_ecriture_garde_son_errno_sans_chemin_ni_trace(
 ):
     ecrire(memoire, souvenir(2))
     avant = instantane(memoire)
+    gc.collect()  # voir le commentaire de tete
     fds = descripteurs()
     with (
         panne_os(monkeypatch, fonction, numero, quand),
@@ -2425,6 +2437,7 @@ def test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet(
     de facon synchrone ne sont exercees ici."""
     s = souvenir(1)
     vrai_link = os.link
+    gc.collect()  # voir le commentaire de tete
     fds = descripteurs()
 
     def link(*a, **k):

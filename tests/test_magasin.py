@@ -3,8 +3,16 @@
 Tout se passe sous `tmp_path` : aucun banc ne touche le repertoire personnel.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import ast
 import errno
+import gc
 import json
 import os
 import stat
@@ -928,6 +936,7 @@ def test_pub_le_fichier_est_synchronise_avant_d_etre_lie(sorties, monkeypatch):
 
 
 def test_pub_aucun_fd_fui_au_succes(sorties):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
     assert fds_ouverts() == avant
@@ -987,6 +996,7 @@ MAUVAISES_SORTIES = [_absent, _lien, _fichier, _groupe, _autres]
 @pytest.mark.parametrize("fabrique", MAUVAISES_SORTIES, ids=lambda f: f.__name__)
 def test_pub_sorties_refusees_pour_publier(tmp_path, fabrique):
     chemin = fabrique(tmp_path)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     noms_avant = sorted(p.name for p in tmp_path.iterdir())
     exc = refus_de(publier_sortie, chemin, NOM_PUB, SORTIE_PUB)
@@ -998,6 +1008,7 @@ def test_pub_sorties_refusees_pour_publier(tmp_path, fabrique):
 @pytest.mark.parametrize("fabrique", MAUVAISES_SORTIES, ids=lambda f: f.__name__)
 def test_pub_sorties_refusees_pour_sortie_presente(tmp_path, fabrique):
     chemin = fabrique(tmp_path)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(sortie_presente, chemin, NOM_PUB)
     assert exc.args == (CodePublication.SORTIES,)
@@ -1016,6 +1027,7 @@ def test_pub_sorties_avec_nul_est_refusee_sorties_nue_sans_rien_creer(
     chemin = _chemin_nul(tmp_path)
     if forme == "str":
         chemin = str(chemin)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     noms_avant = noms_pub(tmp_path)
     try:
@@ -1043,6 +1055,7 @@ def test_pub_sorties_avec_nul_est_refusee_sorties_nue_sans_rien_creer(
 def test_pub_sorties_de_mauvais_type_leve_typeerror_et_ne_fuit_pas(
     sorties_invalides, appel
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(TypeError) as info:
         if appel == "publier":
@@ -1094,6 +1107,7 @@ def test_pub_nom_deja_present_fichier_est_refuse_et_rien_n_est_touche(sorties):
     existant.write_bytes(b"ORIGINAL")
     existant.chmod(0o644)
     avant = existant.stat()
+    gc.collect()  # voir le commentaire de tete
     avant_fds = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
     assert exc.args == (CodePublication.PRESENTE,)
@@ -1159,6 +1173,7 @@ def test_pub_sortie_presente_un_lien_du_meme_nom_est_present_meme_pendant(sortie
 
 
 def test_pub_sortie_presente_ne_cree_ni_ne_modifie_rien(sorties):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     assert sortie_presente(sorties, NOM_PUB) is False
     assert noms_pub(sorties) == []
@@ -1178,6 +1193,7 @@ def test_pub_sortie_presente_une_oserror_de_stat_autre_qu_absent_est_un_refus_et
     def casse(*a, **k):
         raise OSError(_errno.EIO, f"E/S {sorties}")
 
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     monkeypatch.setattr(mg.os, "stat", casse)
     exc = refus_de(sortie_presente, sorties, NOM_PUB)
@@ -1209,6 +1225,7 @@ NOMS_MAL_FORMES = [
 def test_pub_un_nom_mal_forme_est_refuse_ecriture_et_rien_n_est_cree(
     tmp_path, sorties, nom
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, nom, SORTIE_PUB)
     assert exc.args == (CodePublication.ECRITURE,)
@@ -1262,6 +1279,7 @@ def _circulaire():
 def test_pub_une_sortie_non_serialisable_est_refusee_ecriture_sans_rien_creer(
     sorties, sortie
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, NOM_PUB, sortie)
     assert exc.args == (CodePublication.ECRITURE,)
@@ -1331,6 +1349,7 @@ PANNES = [
 def test_pub_une_panne_systeme_est_refusee_ecriture_sans_nom_ni_fd_fui(
     sorties, monkeypatch, nom, quand, code_errno
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     erreur = OSError(code_errno, f"panne dans {sorties} : TEMOIN_pub")
     _injecter(monkeypatch, nom, quand, erreur)
@@ -1370,6 +1389,7 @@ def test_pub_fsync_repertoire_en_echec_retire_le_nom_publie(sorties, monkeypatch
 def test_pub_fsync_repertoire_en_echec_et_unlink_en_echec_meme_refus(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_repertoire, OSError(_errno.EIO, "io"))
     _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, f"{sorties}"))
@@ -1501,6 +1521,7 @@ def test_pub_l_exception_est_nue_sans_cause_ni_chemin_ni_contenu(
 def test_pub_keyboardinterrupt_au_fsync_du_fichier_traverse_sans_nom_ni_fd(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_fichier, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -1514,6 +1535,7 @@ def test_pub_keyboardinterrupt_au_fsync_du_fichier_traverse_sans_nom_ni_fd(
 def test_pub_keyboardinterrupt_avant_le_lien_traverse_sans_nom_ni_fd(
     sorties, monkeypatch, nom_appel
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, nom_appel, _toujours, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -1527,6 +1549,7 @@ def test_pub_keyboardinterrupt_au_fsync_du_repertoire_traverse_sans_nom_publie_n
     sorties, monkeypatch
 ):
     """Contrat : une interruption ne laisse ni nom publie ni fd."""
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_repertoire, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -1537,6 +1560,7 @@ def test_pub_keyboardinterrupt_au_fsync_du_repertoire_traverse_sans_nom_publie_n
 
 
 def test_pub_memoryerror_traverse_et_ne_laisse_pas_de_fd(sorties, monkeypatch):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_fichier, MemoryError())
     with pytest.raises(MemoryError):
@@ -1549,6 +1573,7 @@ def test_pub_memoryerror_traverse_et_ne_laisse_pas_de_fd(sorties, monkeypatch):
 def test_pub_keyboardinterrupt_au_controle_du_repertoire_ferme_le_fd(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     monkeypatch.setattr(
         mg,
@@ -1564,6 +1589,7 @@ def test_pub_keyboardinterrupt_au_controle_du_repertoire_ferme_le_fd(
 def test_pub_keyboardinterrupt_au_stat_de_sortie_presente_ferme_le_fd(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "stat", _toujours, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -1613,6 +1639,7 @@ def test_pub_le_temporaire_est_cree_dans_sorties_donc_le_parent_peut_etre_ferme_
     ids=["nan", "inf", "-inf", "nan-imbrique", "inf-liste", "-inf-profond"],
 )
 def test_pub_nan_et_infinity_sont_refuses_ecriture_sans_rien_creer(sorties, sortie):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, NOM_PUB, sortie)
     assert exc.args == (CodePublication.ECRITURE,)
@@ -1628,6 +1655,7 @@ def test_pub_nan_et_infinity_sont_refuses_ecriture_sans_rien_creer(sorties, sort
 def test_pub_exception_au_fsync_du_repertoire_traverse_telle_quelle_sans_nom_ni_fd(
     sorties, monkeypatch, erreur_type
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_repertoire, erreur_type())
     with pytest.raises(erreur_type) as info:
@@ -1641,6 +1669,7 @@ def test_pub_exception_au_fsync_du_repertoire_traverse_telle_quelle_sans_nom_ni_
 def test_pub_keyboardinterrupt_au_fsync_repertoire_et_unlink_en_echec_traverse_seule(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _injecter(monkeypatch, "fsync", _fsync_repertoire, KeyboardInterrupt())
     _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, "perm"))
@@ -1683,6 +1712,7 @@ def _eio():
 def test_pub_close_du_temporaire_en_echec_apres_lien_est_ecriture_et_retire_le_nom(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, _est_fichier, _eio())
     exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
@@ -1697,6 +1727,7 @@ def test_pub_close_du_temporaire_en_echec_apres_lien_est_ecriture_et_retire_le_n
 def test_pub_close_du_temporaire_en_echec_et_unlink_en_echec_reste_ecriture(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     _close_echoue(monkeypatch, _est_fichier, _eio())
     _injecter(monkeypatch, "unlink", _toujours, OSError(_errno.EPERM, "perm"))
@@ -1711,6 +1742,7 @@ def test_pub_close_du_temporaire_en_echec_sur_un_chemin_presente_garde_presente(
 ):
     existant = sorties / NOM_PUBLIE
     existant.write_bytes(b"EXISTANT")
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, _est_fichier, _eio())
     exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
@@ -1737,6 +1769,7 @@ def test_pub_close_du_temporaire_en_echec_sur_un_chemin_ecriture_garde_ecriture_
     monkeypatch.setattr(mg.os, "unlink", espion)
     _injecter(monkeypatch, "link", _toujours, OSError(_errno.EXDEV, "x"))
     appels = _close_echoue(monkeypatch, _est_fichier, _eio())
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
     monkeypatch.undo()
@@ -1749,6 +1782,7 @@ def test_pub_close_du_temporaire_en_echec_sur_un_chemin_ecriture_garde_ecriture_
 def test_pub_close_du_repertoire_en_echec_apres_succes_rend_le_nom(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, est_repertoire, _eio())
     rendu = publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
@@ -1788,6 +1822,7 @@ def test_pub_close_du_repertoire_en_echec_apres_refus_garde_le_refus_d_origine(
     sorties, monkeypatch, preparer, attendu
 ):
     preparer(sorties, monkeypatch)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, est_repertoire, _eio())
     exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
@@ -1804,6 +1839,7 @@ def test_pub_sortie_presente_close_du_repertoire_en_echec_garde_la_reponse(
 ):
     if existe:
         (sorties / NOM_PUBLIE).write_bytes(b"x")
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, est_repertoire, _eio())
     rendu = sortie_presente(sorties, NOM_PUB)
@@ -1816,6 +1852,7 @@ def test_pub_sortie_presente_close_du_repertoire_en_echec_garde_la_reponse(
 def test_pub_sortie_presente_close_en_echec_apres_stat_en_echec_garde_sorties(
     sorties, monkeypatch
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, est_repertoire, _eio())
     _injecter(monkeypatch, "stat", _toujours, OSError(_errno.EIO, "io"))
@@ -1830,6 +1867,7 @@ def test_pub_sortie_presente_close_en_echec_sur_sorties_non_privees_garde_sortie
     sorties, monkeypatch
 ):
     sorties.chmod(0o770)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     appels = _close_echoue(monkeypatch, est_repertoire, _eio())
     exc = refus_de(sortie_presente, sorties, NOM_PUB)
@@ -1875,6 +1913,7 @@ class _GetitemLeve(Mapping):
 def test_pub_un_mapping_qui_leve_est_refuse_ecriture_sans_cause_ni_rien_creer(
     sorties, classe, erreur
 ):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     exc = refus_de(publier_sortie, sorties, NOM_PUB, classe(erreur))
     assert exc.args == (CodePublication.ECRITURE,)
@@ -1885,6 +1924,7 @@ def test_pub_un_mapping_qui_leve_est_refuse_ecriture_sans_cause_ni_rien_creer(
 
 @pytest.mark.parametrize("classe", [_ItereEtLeve, _GetitemLeve])
 def test_pub_un_mapping_qui_leve_memoryerror_traverse(sorties, classe):
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(MemoryError):
         publier_sortie(sorties, NOM_PUB, classe(MemoryError()))
@@ -2048,6 +2088,7 @@ def test_ranger_sortie_rend_les_references_rangees_par_cet_appel(mag):
 def test_cr6_lire_refuse_un_fifo_sans_bloquer_avec_ou_sans_ecrivain(mag, avec_ecrivain):
     (ref,) = refs(1)
     os.mkfifo(mag / ref, 0o600)
+    gc.collect()  # voir le commentaire de tete
     avant = sorted(os.listdir("/proc/self/fd"))
     ecrivain = os.open(mag / ref, os.O_RDWR | os.O_NONBLOCK) if avec_ecrivain else None
     try:

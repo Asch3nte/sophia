@@ -1,9 +1,9 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@fd7043f). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-19 (main@fd7043f). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, commite (24ca5d9), **NON fusionne** ;
-> branche `v0-3e2-rendu-lanceur` ; **PR #64 brouillon jusqu'a la mesure VM des deux hooks SessionStart**). Prealable
+> branche `v0-3e2-rendu-lanceur` ; **PR #64 brouillon jusqu'a la mesure VM des deux hooks SessionStart** ; CI de la PR #64 rouge (2 runs), correctif de tests seuls ecrit, **CI pas encore relancee**). Prealable
 > de la personne : creer `/srv/sophia/memoire` (sophia:sophia 0700, absent sur la VM). Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
@@ -136,6 +136,15 @@
       verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
       (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
       `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
+    - **V0-3e2, CI rouge (2026-11-19)** : les 2 runs de la PR #64 echouent sur
+      `tests/test_resumer.py::test_un_oubli_au_bout_d_une_fenetre_pleine_est_vu` (« descripteur laisse ouvert »).
+      Cause : `tests/test_quarantaine.py::test_b13_verrou_tenu_par_un_autre_processus_refuse` ne fermait pas
+      `detenteur.stdout` (Popen PIPE) ; le tube, retenu par un cycle `pytest.raises`/cadre, etait ferme par le GC
+      au milieu d'un banc ulterieur ; les bancs ajoutes par V0-3e2 ont deplace le moment du GC. Correctif tests
+      seuls, dans l'arbre, NON commite : fermeture du tube, `gc.collect()` avant chaque instantane « avant » de
+      `/proc/self/fd` (14 fichiers de tests), fixture `append_sur` a fermeture deterministe. Pas de `gc.collect()`
+      avant « apres », volontairement (ne pas masquer une fuite de production). **CI non relancee : ne pas la
+      tenir pour verte.**
     - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste, relu et commite (24ca5d9), NON fusionne** (branche
       `v0-3e2-rendu-lanceur`, base main@30c4901) ; **PR #64 BROUILLON ouverte** tant que la mesure VM des
       deux hooks n'est pas faite. Quatre passes hostiles (budget 3 annonce, depassement accepte par la
@@ -946,6 +955,17 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Messages preexistants qui citent un chemin en clair** (hors lot V0-3e2) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
 - [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot V0-3e2) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
 - [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot V0-3e2) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
+- [ ] **Fuite de descripteur preexistante (V0-1)** : `_ecrire_settings` (`src/sophia/lanceur.py`) — si `os.fdopen`
+  leve apres `mkstemp`, le fd brut n'est jamais ferme (le temporaire, lui, est supprime). Exerce par
+  `tests/test_lanceur.py::test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare` (injection EIO
+  sur l'evenement `open`). Correctif : fermer le fd si `fdopen` echoue + banc de regression sur `/proc/self/fd`. A faire.
+- [ ] **Banc fragile (temporisation)** : `tests/test_souvenirs.py::test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet`
+  a echoue une fois (« DID NOT RAISE KeyboardInterrupt ») sous charge (3 pytest concurrents) ; depend du moment
+  d'arrivee du SIGINT auto-envoye. A faire.
+- [ ] **Decision : garde permanent contre les fd fermes par le GC entre bancs** (sonde mesuree ~7,7 ms/banc, ~70 s
+  sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
+- [ ] **Delta de test escalade en suite complete sur la branche V0-3e2** (cible `tests/`, 22 fichiers depuis main) :
+  verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
 - **Dette : `tests.unites` du manifeste trop large** (V0-3e1 : delta = quasi toute la suite, 10 084 bancs ; a completer pour crochet/journal ; `atelier-tests.py delta -- <fichier>` relance tout `tests/` ; `claude-security` non lance sur V0-3e1) : `{"src/sophia/": "tests/"}` rattache
   tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
   (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a ; le delta de c3 a couru ~7990 bancs, 232 s, soit quasi toute la suite). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.

@@ -16,8 +16,16 @@ par le banc. Il ne lit ni n'ecrit rien hors de `tmp_path` ; un descendant eventu
 dort au plus 20 s et la fixture tue ce qui reste.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import errno
 import fcntl
+import gc
 import importlib.util
 import inspect
 import json
@@ -593,6 +601,7 @@ def test_aucun_descripteur_ne_fuit_chez_l_appelant(monde):
         return len(os.listdir("/proc/self/fd"))
 
     monde.resumer(conversation())
+    gc.collect()  # voir le commentaire de tete
     avant = compte()
     monde.resumer(conversation())
     monde.refus(conversation(), version_moteur=lambda m, e, d: "2.1.323")

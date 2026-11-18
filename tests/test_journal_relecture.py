@@ -14,6 +14,14 @@ Les autres processus (verrou tenu, ecrivains) sont des `python -c` qui n'ecriven
 que sous `tmp_path`.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
+import gc
 import hashlib
 import inspect
 import json
@@ -230,6 +238,7 @@ def _deux(rep):
 
 
 def _indisponible_aux_deux(rep, r, **kw):
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalIndisponible):
         repere_(rep, **kw)
@@ -432,6 +441,7 @@ class Horloge:
 def test_relecture_verrou_exclusif_tenu_attente_bornee_puis_indisponible(rep, appel):
     r = _deux(rep)
     horloge = Horloge([0.0, 0.5, 1.0, 1.5, 1.9, 1.99, 2.5])
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     debut = time.monotonic()
     with Tenant(rep_(rep), "LOCK_EX"), pytest.raises(JournalIndisponible):
@@ -468,6 +478,7 @@ def test_relecture_verrou_libere_pendant_l_attente_passe(rep, appel):
 
 
 def _altere(rep, r, ligne=None):
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalAltere) as erreur:
         lire(rep, r)
@@ -545,6 +556,7 @@ def test_relecture_reperer_sur_une_queue_tronquee_est_altere(rep):
     remplir(rep, 0, 1)
     with open(rep_(rep), "ab") as f:
         f.write(b'{"v":2,"t":')
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalAltere):
         repere_(rep)
@@ -1045,6 +1057,7 @@ def test_v1_ecrivain_arrete_sous_verrou_hors_fil_principal_indisponible_a_2_s(
     with Tenant(rep_(rep), "LOCK_EX") as tenant:
         os.kill(tenant.p.pid, signal.SIGSTOP)
         try:
+            gc.collect()  # voir le commentaire de tete
             avant_fd = descripteurs()
             avant_enfants = _enfants()
             vu = {}
@@ -1075,6 +1088,7 @@ def test_v1_ecrivain_arrete_sous_verrou_hors_fil_principal_indisponible_a_2_s(
 def _attente_sous_verrou(rep, appel, r, panne):
     """`appel` pendant qu'un autre processus tient `LOCK_EX`, `panne()` posee une fois
     le tenant lance ; rend l'exception et la duree reelle."""
+    gc.collect()  # voir le commentaire de tete
     avant_fd = descripteurs()
     avant_enfants = _enfants()
     with Tenant(rep_(rep), "LOCK_EX"):
@@ -1159,6 +1173,7 @@ def test_v5_fermeture_en_echec_sans_exception_en_vol_est_indisponible(
     rep, monkeypatch, appel
 ):
     r = _deux(rep)
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     panne = FermetureEnEchec(monkeypatch)
     with pytest.raises(JournalIndisponible) as erreur:
@@ -1195,6 +1210,7 @@ def test_v5_fermeture_en_echec_ne_remplace_pas_l_exception_en_vol(
         attendue = JournalAltere
     else:
         attendue = JournalIndisponible
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     panne = FermetureEnEchec(monkeypatch)
     with pytest.raises(attendue) as erreur:
@@ -1253,6 +1269,7 @@ def test_v6_sigchld_ignore_verrou_tenu_est_indisponible_sans_attendre(
     rep, monkeypatch, appel
 ):
     r = _deux(rep)
+    gc.collect()  # voir le commentaire de tete
     avant_fd = descripteurs()
     with Tenant(rep_(rep), "LOCK_EX"):
         lances = []
@@ -1472,6 +1489,7 @@ def test_x1_la_copie_passee_a_l_auxiliaire_est_haute_et_fermee_partout(
     )
     if issue == "echeance":
         monkeypatch.setattr(journal, "ATTENTE_VERROU_S", 0.5)
+    gc.collect()  # voir le commentaire de tete
     avant_fd = descripteurs()
     avant_enfants = _enfants()
     if issue == "succes":

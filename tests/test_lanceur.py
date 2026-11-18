@@ -6,10 +6,18 @@ le vrai `claude` : le PATH donne au lanceur ne contient que le faux, ecrit par l
 ne visent que des programmes ecrits par le banc, sous un PATH sans entree reelle.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import contextlib
 import dataclasses
 import errno
 import fcntl
+import gc
 import hashlib
 import json
 import math
@@ -28,7 +36,6 @@ import sys
 import threading
 import time
 import types
-import weakref
 from pathlib import Path
 
 import pytest
@@ -2206,6 +2213,7 @@ def panne_de_refus(monde, monkeypatch):
 def test_le_verrou_est_libere_si_ecrire_profil_echoue(
     monde, enfants, monkeypatch, panne
 ):
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     contexte, attendues = panne(monde, monkeypatch)
     with contexte, pytest.raises(attendues):
@@ -2236,6 +2244,7 @@ def test_main_ne_fuit_pas_le_verrou_si_exec_echoue(
     monkeypatch.setattr(os, "fchdir", (lambda fd: None))
     monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
     monkeypatch.setattr(os, "execvpe", echec_os)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     assert main(arguments(monde)) == 1
     assert descripteurs_ouverts() == ouverts
@@ -4246,22 +4255,35 @@ DELEGATION = json.dumps(
 ).encode()
 
 
-def append_sur(fichier):
-    """Lecture d'attributs ou seul l'objet `fichier` (son st_dev, st_ino) porte +a :
-    ce que root aurait pose. Un objet mis a sa place ne l'a pas.
+@pytest.fixture
+def append_sur():
+    """Fabrique de lectures d'attributs ou seul l'objet `fichier` (son st_dev,
+    st_ino) porte +a : ce que root aurait pose. Un objet mis a sa place ne l'a pas.
 
-    L'objet pose est tenu ouvert (O_PATH) tant que la lecture vit : sans cela, un
+    L'objet pose est tenu ouvert (O_PATH) jusqu'a la fin du banc : sans cela, un
     fichier supprime libere son inode, que ext4 redonne aussitot au fichier cree a sa
     place (meme st_ino) ; le faux lui preterait alors +a et le banc permettrait
-    (vu en CI, run 42551471424 ; tmpfs, lui, ne reutilise pas le numero)."""
-    garde = os.open(fichier, os.O_PATH)
-    pose = os.fstat(garde)
+    (vu en CI, run 42551471424 ; tmpfs, lui, ne reutilise pas le numero).
 
-    def lire(descripteur):
-        return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
+    La garde se ferme au teardown, pas a la recolte de la lecture : tenue par un
+    cycle (trace d'exception, monkeypatch), elle se fermait quand passait le
+    ramasse-miettes, au milieu d'un banc ulterieur dont elle faussait l'instantane
+    de descripteurs."""
+    gardes = []
 
-    weakref.finalize(lire, os.close, garde)
-    return lire
+    def fabriquer(fichier):
+        garde = os.open(fichier, os.O_PATH)
+        gardes.append(garde)
+        pose = os.fstat(garde)
+
+        def lire(descripteur):
+            return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
+
+        return lire
+
+    yield fabriquer
+    for garde in gardes:
+        os.close(garde)
 
 
 def pre_delegation(execution, journal, lire_attributs):
@@ -4277,7 +4299,7 @@ def pre_delegation(execution, journal, lire_attributs):
 
 @sans_root
 def test_un_fichier_remplace_apres_le_controle_est_refuse_par_le_crochet(
-    protege, journal_prive
+    protege, journal_prive, append_sur
 ):
     """T5-2 requalifie (decision P1) : le crochet relit +a sur ce qu'il ouvre ; un
     fichier mis a la place de celui que root a pose est refuse (code 2), rien n'y
@@ -4428,7 +4450,7 @@ def test_un_ancetre_inscriptible_par_le_groupe_ou_les_autres_n_est_pas_examine(
 
 @sans_root
 def test_un_journal_vierge_substitue_par_un_ancetre_est_refuse_a_l_ecriture(
-    branche, journal_prive
+    branche, journal_prive, append_sur
 ):
     """Le chemin d'atteinte de T5-1, par le compte seul (sans root) : le parent ferme
     (0o555) n'empeche pas de renommer l'ancetre et de poser un journal vierge. Depuis
@@ -5034,6 +5056,7 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
     perime = monde.execution / ".claude" / "agents" / "perime.md"
     perime.write_text("rien ne doit etre ecrit")
     tenant = tenir(enfants, monde.lecteur)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     with pytest.raises(LancementRefuse) as exc:
         monde.preparer()
@@ -5048,6 +5071,7 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
 def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
     """Depuis V0-2c3, le repertoire d'execution ancre reste ouvert aussi (F1.f) : les
     descripteurs nouveaux sont exactement le verrou de Sophia et l'ancre."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     assert len(fds_ouverts()) == len(ouverts) + 2
@@ -5058,6 +5082,7 @@ def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
     assert os.path.samestat(os.fstat(lancement.ancre), monde.execution.stat())
     exiger_libre(enfants, monde.lecteur)
     exiger_tenu(enfants, monde.execution)
+    gc.collect()  # voir le commentaire de tete
     avant_fermeture = descripteurs_ouverts()
     os.close(lancement.ancre)
     os.close(lancement.verrou)
@@ -5117,6 +5142,7 @@ def test_sl4a1_un_echec_a_chaque_etape_ne_lance_rien_et_libere_les_deux_verrous(
     monde, faux_moteur, depot_et_home_factices, enfants, monkeypatch, etape, erreur
 ):
     echouer_etape(monkeypatch, etape, erreur)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     assert main(arguments(monde)) == 1
     assert faux_moteur["exec"] == []
@@ -6516,6 +6542,7 @@ def test_sl4b2e_1_attente_nulle_une_tentative_aucun_sommeil(
         kw["attente"] = 0
     elif forme == "attente_0.0":
         kw["attente"] = 0.0
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     if tenu:
         with pytest.raises(lanceur.VerrouTenu):
@@ -6557,6 +6584,7 @@ def test_sl4b2e_2_tenu_par_un_autre_processus_attend_borne_puis_refuse_tenu(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(lanceur.VerrouTenu):
         prendre_verrou(
@@ -6643,6 +6671,7 @@ def test_sl4b2e_5_erreur_hors_blocking_io_refus_immediat_sans_sommeil(
     appels = espionner_flock(
         monkeypatch, temps, panne=lambda fd: OSError(numero, "panne du banc")
     )
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises((OSError, LancementRefuse)) as info:
         prendre_verrou(
@@ -6664,6 +6693,7 @@ def test_sl4b2e_5_verrou_non_vide_refuse_apres_prise_sans_attendre(
     (execution / VERROU).write_bytes(b"pas vide")
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(LancementRefuse) as info:
         prendre_verrou(
@@ -6690,6 +6720,7 @@ def test_sl4b2e_6_attente_invalide_refusee_avant_toute_ouverture(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises((TypeError, ValueError)):
         prendre_verrou(
@@ -6715,6 +6746,7 @@ def test_sl4b2e_k5_entier_hors_de_float_est_un_value_error_rien_cree(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(ValueError) as info:
         prendre_verrou(
@@ -6740,6 +6772,7 @@ def test_sl4b2e_7_interruption_du_sommeil_remonte_descripteur_ferme(
         sommeils.append(duree)
         raise KeyboardInterrupt
 
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(KeyboardInterrupt):
         prendre_verrou(execution, attente=5.0, sommeil=sommeil)
@@ -6756,6 +6789,7 @@ def test_sl4b2e_8_seconde_prise_du_meme_processus_epuise_l_attente_puis_refuse(
     premier = prendre_verrou(execution)
     try:
         temps = Temps()
+        gc.collect()  # voir le commentaire de tete
         avant = fds_ouverts()
         with pytest.raises(lanceur.VerrouTenu):
             prendre_verrou(
@@ -7067,6 +7101,7 @@ def exiger_rien_lance(faux_moteur) -> None:
 def test_f1_c3_echange_apres_preparer_refuse_avant_exec(monde, faux_moteur, echange):
     """B2 / B4 : entre `preparer_lancement` et `executer`."""
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     F1_ECHANGES[echange](monde)
@@ -7096,6 +7131,7 @@ def test_f1_c3_echange_apres_preparer_via_main_rend_1_sur_stderr(
 
     monkeypatch.setattr(lanceur, "preparer_lancement", preparer)
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     assert main(arguments(monde)) == 1
     err = capsys.readouterr().err
@@ -7164,6 +7200,7 @@ def test_f1_c3_echange_pendant_les_profils_ou_la_version_refuse_avant_exec(
 
         kw = {"version_moteur": version}
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     with pytest.raises(LancementRefuse) as info:
         executer(monde.preparer(**kw))
@@ -7209,6 +7246,7 @@ def test_f1_c3_panne_dans_executer_ne_laisse_aucun_descripteur(
     monde, faux_moteur, enfants, monkeypatch, appel, erreur
 ):
     """B5 / F1.e : l'echec remonte tel quel, ni l'ancre ni le verrou ne restent."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     reel = getattr(os, appel)
@@ -7302,6 +7340,7 @@ def test_f1_c3_chaque_ouverture_de_repertoire_qui_leve_ne_laisse_rien(
             return reel(nom, *a, **kw)
 
         monkeypatch.setattr(lanceur, "ouvrir_repertoire", ouvrir)
+        gc.collect()  # voir le commentaire de tete
         ouverts = fds_ouverts()
         with pytest.raises((LancementRefuse, KeyboardInterrupt)) as info:
             executer(monde.preparer())
@@ -7332,6 +7371,7 @@ def test_f1_c3_interruption_apres_l_ancrage_ferme_l_ancre(
     """F1.e : `BaseException` sous les verrous, apres l'ancrage, dans
     `preparer_lancement` : rien ne reste ouvert."""
     echouer_etape(monkeypatch, etape, KeyboardInterrupt())
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     with pytest.raises(KeyboardInterrupt):
         monde.preparer()
@@ -7523,6 +7563,7 @@ def test_f1_c3_echange_a_la_fin_de_la_revalidation_refuse_avant_les_profils(
     `recree_avec_le_verrou_tenu` / `recree_avec_lien_dur` : le substitut contient le
     fichier tenu, une ancre prise apres la revalidation l'accepterait."""
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     etat = _f1_echanger_a_la_fin_de_la_revalidation(monde, monkeypatch, echange)
     with pytest.raises(LancementRefuse) as info:
@@ -7599,6 +7640,7 @@ def test_f1_c3_close_en_panne_sous_un_refus_d_executer_garde_le_refus(
     """SF-c3-1 : pendant qu'`executer` refuse, la fermeture de l'ancre et du verrou
     leve. Le refus d'origine sort (sa cause intacte), avec une note de la fermeture
     en echec ; aucun descripteur ne reste."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     F1_ECHANGES[echange](monde)
@@ -7623,6 +7665,7 @@ def test_f1_c3_close_en_panne_sous_une_interruption_garde_l_interruption(
 ):
     """SF-c3-1 : `fchdir` interrompu, puis la fermeture de l'ancre et du verrou leve :
     c'est l'interruption elle-meme qui sort, annotee ; rien ne reste ouvert."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     interruption = KeyboardInterrupt()
@@ -7650,6 +7693,7 @@ def test_f1_c3_close_en_panne_sous_un_refus_de_preparer_garde_le_refus(
     de l'ancre et du verrou de Sophia leve. Le refus sort, annote ; rien ne reste.
     Le verrou du Lecteur n'est pas mis en panne : sa fermeture (`finally`) n'est pas
     dans ce correctif (registre, « vus non corriges »)."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     cibles = set()
     reel_prendre = lanceur.prendre_verrou
@@ -7691,6 +7735,7 @@ def test_f1_c3_close_de_l_ancre_en_panne_apres_fchdir_est_visible(
 ):
     """SF-c3-1, chemin de succes : `fchdir` reussi, la fermeture de l'ancre leve.
     L'erreur sort (pas avalee), pas d'`exec`, rien ne reste ouvert."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     pannes = _f1_close_en_panne(monkeypatch, {lancement.ancre})
@@ -7737,6 +7782,7 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
     faux_moteur["fchdir"].clear()
     assert total >= 2  # le verrou tenu, et l'identite du repertoire
     for rang in range(total):
+        gc.collect()  # voir le commentaire de tete
         ouverts = fds_ouverts()
         lancement = monde.preparer()
         erreur = OSError(errno.EIO, "panne du banc", F1_NOM_SECRET)
@@ -7768,6 +7814,7 @@ def test_f1_c3_memoire_epuisee_a_la_construction_du_lancement_ne_laisse_rien(
 ):
     """SF-c3-2 : `MemoryError` en construisant le `Lancement` rendu : elle remonte,
     l'ancre et le verrou sont fermes, les deux verrous libres."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     epuisee = MemoryError()
 
@@ -7972,6 +8019,7 @@ def test_valeurs_3b_prime_un_fstat_du_parent_en_echec_est_refuse(
 
 def test_valeurs_3b_prime_ferme_le_parent(tmp_path, autre_compte, monkeypatch):
     fichier = poser_valeurs(tmp_path, b"Texte")
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
 
     def fstat(fd):
@@ -10372,6 +10420,7 @@ def _getcwdb_en_panne(*_):
 def test_v0_3e2l_h3_2_un_getcwd_different_du_repertoire_controle_refuse_sans_rien_laisser(
     monde, faux_moteur, monkeypatch, faux_courant
 ):
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     monkeypatch.setattr(os, "getcwdb", faux_courant)

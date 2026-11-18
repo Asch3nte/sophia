@@ -15,9 +15,17 @@ par un sous-processus (`PILOTE`), qui pose les memes injections puis appelle
 `reprise.point_d_entree`. Le detenteur d'un verrou est toujours un vrai processus.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import dataclasses
 import enum
 import errno
+import gc
 import io
 import json
 import os
@@ -261,6 +269,7 @@ def test_10_arguments_invalides_sortent_a_deux_sans_rien_toucher(
 
 def test_11_boite_videe_rend_zero_et_les_noms_traites(banc, capfd):
     a, b = banc.deposer(2)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     code, out, err = banc.reprendre(capfd)
     assert code == reprise.Sortie.FAIT == 0
@@ -343,6 +352,7 @@ def test_13_verrou_tenu_tout_du_long_rend_trois_borne_sans_rien_faire(
     journal = banc.m.journal / "journal.jsonl"
     journal_avant = journal.read_bytes()
     with _detenteur(banc.m.lecteur):
+        gc.collect()  # voir le commentaire de tete
         avant = fds_ouverts()
         debut = time.monotonic()
         code, out, err = banc.reprendre(capfd)
@@ -414,6 +424,7 @@ def test_14_preparation_refusee_rend_un_sans_chemin_ni_rapport(
 ):
     (nom,) = banc.deposer(1)
     argv, attendu = _refus_de_preparation(banc, cas, monkeypatch)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     code, out, err = banc.reprendre(capfd, argv)
     assert code == reprise.Sortie.REFUS == 1
@@ -445,6 +456,7 @@ def test_15_exception_hors_refus_rend_un_sans_rapport_essai_annule(
             raise RuntimeError(f"{MARQUEUR_PANNE} {banc.m.racine}")
 
         monkeypatch.setattr(reprise, "lecture_pour_vidage", fabrique)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     code, out, err = banc.reprendre(capfd)
     assert code == 1
@@ -1152,6 +1164,7 @@ def test_t3_panne_pendant_le_vidage_libelle_par_nature_code_un_sans_chemin(
             raise erreur
 
         monkeypatch.setattr(reprise, "lecture_pour_vidage", fabrique)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     code, out, err = banc.reprendre(capfd)
     assert code == 1
@@ -1177,6 +1190,7 @@ def test_t4_exception_inattendue_de_preparer_lecteur_est_un_seul_libelle_refus(
         raise erreur(f"{MARQUEUR_PANNE} {banc.m.racine}")
 
     monkeypatch.setattr(reprise, "preparer_lecteur", preparer)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     code, out, err = banc.reprendre(capfd)
     assert code == 1

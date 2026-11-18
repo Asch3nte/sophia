@@ -24,9 +24,17 @@ l'espion de `relire_depuis` (sous verrou), avec un vrai processus `sophia-oublie
 quand le contrat le permet ; jamais par une attente arbitraire.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import errno
 import fcntl
 import functools
+import gc
 import os
 import subprocess
 import sys
@@ -221,6 +229,7 @@ class Monde:
         self, capfd, arguments=None, *, fd=True, verrou=True
     ) -> tuple[int, str, str]:
         capfd.readouterr()
+        gc.collect()  # voir le commentaire de tete
         avant = descripteurs()
         code = cmd.main(self.argv() if arguments is None else arguments)
         apres = descripteurs()

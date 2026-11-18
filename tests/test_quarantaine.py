@@ -12,9 +12,17 @@ Tout vit sous `tmp_path` : le verrou est celui du lanceur (`prendre_verrou`) sur
 repertoire d'execution jetable ; rien ne touche au repertoire personnel ni au reseau.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import ast
 import enum
 import errno
+import gc
 import inspect
 import json
 import os
@@ -1298,6 +1306,7 @@ def test_b10_panne_a_chaque_appel_du_geste_puis_reprise(tmp_path):
             m, nom, contenu, essai = _preparer_geste(tmp_path / f"p{numero}")
             try:
                 avant = tout(m)
+                gc.collect()  # voir le commentaire de tete
                 ouverts = descripteurs_ouverts()
                 try:
                     with pytest.MonkeyPatch.context() as mp:
@@ -1471,6 +1480,7 @@ def test_b10_panne_a_chaque_appel_de_commencer_compteur_jamais_partiel(tmp_path)
                 nom = m.deposer()
                 inode, mtime = identite(m, nom)
                 commencer(m, nom)
+                gc.collect()  # voir le commentaire de tete
                 ouverts = descripteurs_ouverts()
                 try:
                     with pytest.MonkeyPatch.context() as mp:
@@ -1886,6 +1896,11 @@ def test_b13_verrou_tenu_par_un_autre_processus_refuse(monde, tmp_path):
     finally:
         detenteur.stdin.close()
         detenteur.wait(timeout=30)
+        # Fermeture explicite : `refus` garde la trace de l'exception (pytest.raises),
+        # donc ce cadre, `detenteur` et son tube dans un cycle. Laisse au ramasse-
+        # miettes, ce tube se fermait au milieu d'un banc ulterieur et faussait son
+        # instantane de descripteurs (vu en CI : tests/test_resumer.py).
+        detenteur.stdout.close()
 
 
 def test_b13_meme_description_dupliquee_admise(monde):
@@ -2277,6 +2292,7 @@ def test_k2_reecriture_en_panne_le_compteur_est_retire(tmp_path, voie, rang):
                 nom = m.deposer()
                 essai = _vers_rang(m, nom, rang)
                 boite = photo(m.boite)
+                gc.collect()  # voir le commentaire de tete
                 ouverts = descripteurs_ouverts()
                 try:
                     with pytest.MonkeyPatch.context() as mp:
@@ -2588,6 +2604,7 @@ def test_k5_fermeture_seule_en_echec_devient_ecriture(tmp_path, voie):
             nom = m.deposer()
             contenu = (m.boite / nom).read_bytes()
             essai = epuiser(m, nom)
+            gc.collect()  # voir le commentaire de tete
             ouverts = descripteurs_ouverts()
             try:
                 with pytest.MonkeyPatch.context() as mp:
@@ -2706,6 +2723,7 @@ def test_k5_fermeture_en_echec_ne_masque_pas_un_refus(monde, scenario):
     essai = epuiser(monde, nom)
     code, appel = scenario(monde, nom, essai)
     avant = tout(monde)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     with pytest.MonkeyPatch.context() as mp:
         fermetures = FermetureEnPanne(mp)
