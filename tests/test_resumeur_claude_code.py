@@ -17,6 +17,8 @@ dort au plus 20 s et la fixture tue ce qui reste.
 """
 
 import errno
+import fcntl
+import importlib.util
 import inspect
 import json
 import os
@@ -2109,3 +2111,120 @@ def test_un_git_pose_pendant_la_version_est_ancetres_sans_p(monde, arbre, forme)
     exiger_refus_propre(e, C.ANCETRES)
     assert len(appels) == 1
     assert monde.lances() == []
+
+
+# --- F_SEAL : le module doit s'importer et sceller meme sans les constantes de `fcntl`
+# (python-build-standalone 3.14.10 de la VM : ni `F_SEAL_*` ni `F_ADD_SEALS`).
+# Valeurs de <linux/fcntl.h> : F_ADD_SEALS 1033, F_GET_SEALS 1034, SEAL 1, SHRINK 2,
+# GROW 4, WRITE 8.
+
+_NOMS_FCNTL_SCELLES = (
+    "F_SEAL_SEAL",
+    "F_SEAL_SHRINK",
+    "F_SEAL_GROW",
+    "F_SEAL_WRITE",
+    "F_ADD_SEALS",
+    "F_GET_SEALS",
+)
+_F_GET_SEALS_NOYAU = 1034
+
+
+def _importer_a_neuf(monkeypatch):
+    """Execute le source du module sous un nom isole (le module d'origine, deja
+    importe par les autres bancs, n'est ni recharge ni remplace)."""
+    spec = importlib.util.spec_from_file_location(
+        "sophia._resumeur_a_neuf", rc.__file__
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _sans_constantes_de_scellement(monkeypatch):
+    for nom in _NOMS_FCNTL_SCELLES:
+        monkeypatch.delattr(fcntl, nom, raising=False)
+        assert not hasattr(fcntl, nom)
+
+
+def test_le_module_s_importe_quand_fcntl_n_expose_aucun_scellement(monkeypatch):
+    _sans_constantes_de_scellement(monkeypatch)
+    _importer_a_neuf(monkeypatch)
+
+
+def test_sans_constantes_fcntl_la_commande_d_ajout_est_la_valeur_du_noyau(monkeypatch):
+    _sans_constantes_de_scellement(monkeypatch)
+    assert _importer_a_neuf(monkeypatch)._F_ADD_SEALS == 1033
+
+
+def test_sans_constantes_fcntl_le_masque_vaut_les_quatre_scellements(monkeypatch):
+    _sans_constantes_de_scellement(monkeypatch)
+    assert _importer_a_neuf(monkeypatch)._SCELLES == 15
+
+
+def test_avec_constantes_fcntl_ce_sont_les_siennes(monkeypatch):
+    # Sentinelles non linux, distinctes : seule une lecture de `fcntl` les rend.
+    sentinelles = {
+        "F_ADD_SEALS": 1 << 10,
+        "F_SEAL_SEAL": 1 << 11,
+        "F_SEAL_SHRINK": 1 << 12,
+        "F_SEAL_GROW": 1 << 13,
+        "F_SEAL_WRITE": 1 << 14,
+    }
+    for nom, valeur in sentinelles.items():
+        monkeypatch.setattr(fcntl, nom, valeur, raising=False)
+    module = _importer_a_neuf(monkeypatch)
+    assert module._F_ADD_SEALS == 1 << 10
+    assert module._SCELLES == (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14)
+
+
+def _exiger_entree_scellee(module):
+    fd = module._entree_anonyme(conversation().tours)
+    try:
+        assert fcntl.fcntl(fd, _F_GET_SEALS_NOYAU) == 15
+        with pytest.raises(OSError) as e:
+            os.write(fd, b"x")
+        assert e.value.errno == errno.EPERM
+        with pytest.raises(OSError) as e:
+            os.ftruncate(fd, 0)
+        assert e.value.errno == errno.EPERM
+        assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+        assert os.read(fd, 1) != b""
+    finally:
+        os.close(fd)
+
+
+def test_l_entree_anonyme_porte_les_quatre_scellements_en_config_normale():
+    _exiger_entree_scellee(rc)
+
+
+def test_l_entree_anonyme_porte_les_quatre_scellements_dans_la_config_de_repli(
+    monkeypatch,
+):
+    _sans_constantes_de_scellement(monkeypatch)
+    _exiger_entree_scellee(_importer_a_neuf(monkeypatch))
+
+
+def test_un_scellement_refuse_par_le_noyau_est_entree_moteur_et_ferme_le_fd(
+    monkeypatch,
+):
+    ouverts = []
+    memfd_reel = os.memfd_create
+
+    def memfd(*a, **k):
+        fd = memfd_reel(*a, **k)
+        ouverts.append(fd)
+        return fd
+
+    def fcntl_refuse(fd, cmd, *a):
+        raise OSError(errno.EPERM, "scellement refuse")
+
+    monkeypatch.setattr(os, "memfd_create", memfd)
+    monkeypatch.setattr(fcntl, "fcntl", fcntl_refuse)
+    with pytest.raises(ResumeRefuse) as e:
+        rc._entree_anonyme(conversation().tours)
+    exiger_refus_propre(e.value, C.ENTREE_MOTEUR)
+    assert len(ouverts) == 1
+    with pytest.raises(OSError) as ferme:
+        os.fstat(ouverts[0])
+    assert ferme.value.errno == errno.EBADF

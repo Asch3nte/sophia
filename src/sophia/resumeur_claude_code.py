@@ -170,8 +170,16 @@ _CATEGORIES_ECHAPPEES = frozenset({"Cc", "Zl", "Zp"})
 # n'en est pas une. Le moteur ne redecode pas l'echappement avant l'extraction :
 # mesure VM V0-3d1 (B).
 _CARACTERES_ECHAPPES = frozenset({"@"})
+# Le `fcntl` de python-build-standalone (Python de la VM, 3.14.10) n'expose ni
+# `F_SEAL_*` ni `F_ADD_SEALS` (mesure VM du 2026-11-18), ni `F_GET_SEALS` (non
+# utilise ici) : repli sur les
+# valeurs de <linux/fcntl.h> (ABI noyau). Quand `fcntl` les expose, ce sont les siennes.
+_F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1033)
 _SCELLES = (
-    fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    getattr(fcntl, "F_SEAL_SEAL", 1)
+    | getattr(fcntl, "F_SEAL_SHRINK", 2)
+    | getattr(fcntl, "F_SEAL_GROW", 4)
+    | getattr(fcntl, "F_SEAL_WRITE", 8)
 )
 
 
@@ -618,7 +626,7 @@ def _prompt() -> str:
 def _entree_anonyme(tours: tuple[Tour, ...]) -> int:
     """Un fichier anonyme en memoire (`memfd_create`), ferme a l'`exec`, qui porte
     `entree_resumeur(tours)` en UTF-8, scelle contre toute ecriture et tout
-    changement de taille (`F_SEAL_*`), position a 0 ; l'appelant le ferme.
+    changement de taille (scellements `_SCELLES`), position a 0 ; l'appelant le ferme.
 
     Pas de tube : un tube se remplit et bloquerait l'ecriture avant que le moteur
     lise. Ni argv : `MAX_ARG_STRLEN` (128 Kio) borne un argument (cadrage expert
@@ -636,7 +644,7 @@ def _entree_anonyme(tours: tuple[Tour, ...]) -> int:
     try:
         descripteur = os.memfd_create(NOM_ENTREE, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         ecrire_tout(descripteur, octets)
-        fcntl.fcntl(descripteur, fcntl.F_ADD_SEALS, _SCELLES)
+        fcntl.fcntl(descripteur, _F_ADD_SEALS, _SCELLES)
         os.lseek(descripteur, 0, os.SEEK_SET)
     except OSError:
         if descripteur is not None:
