@@ -1,9 +1,9 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@30c4901). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-18 (main@fd7043f). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
-> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, **NON commite, NON fusionne** ;
-> branche `v0-3e2-rendu-lanceur` ; **PR brouillon jusqu'a la mesure VM des deux hooks SessionStart**). Prealable
+> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, commite (24ca5d9), **NON fusionne** ;
+> branche `v0-3e2-rendu-lanceur` ; **PR #64 brouillon jusqu'a la mesure VM des deux hooks SessionStart**). Prealable
 > de la personne : creer `/srv/sophia/memoire` (sophia:sophia 0700, absent sur la VM). Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
@@ -136,11 +136,11 @@
       verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
       (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
       `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
-    - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste et relu, NON commite, NON fusionne** (branche
-      `v0-3e2-rendu-lanceur`, base main@30c4901) ; sera livre en **PR BROUILLON** tant que la mesure VM des
+    - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste, relu et commite (24ca5d9), NON fusionne** (branche
+      `v0-3e2-rendu-lanceur`, base main@30c4901) ; **PR #64 BROUILLON ouverte** tant que la mesure VM des
       deux hooks n'est pas faite. Quatre passes hostiles (budget 3 annonce, depassement accepte par la
       personne ; echelle C3, C3, C2, C5 : declin, clos). Porte pre-commit : 10536 verts, 0 rouge.
-      **Livre dans l'arbre** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
+      **Livre sur la branche** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
       sorties, argv `--memoire`), propage par `rendre_settings_projet` et `rendre_profil` ; lanceur :
       `--memoire PATH` | `--sans-memoire`, exactement un requis (`--sans-memoire` = aucun hook) ; `sonder_memoire`
       avec gardes B9 (disjonction de huit interdits, par le texte puis par l'identite) et `_exiger_parent_sur`
