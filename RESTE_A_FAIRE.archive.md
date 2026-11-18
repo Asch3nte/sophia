@@ -378,3 +378,7 @@
 ### A faire / v0 — lots — archivé le 2026-11-18
 
 - ~~**Correctif F_SEAL (V0-3d)** : `/opt/sophia/venv` (3.14.10 python-build-standalone) n'expose ni `fcntl.F_SEAL_*` ni `fcntl.F_ADD_SEALS`, `import sophia.resumeur_claude_code` echouait. Repli sur les constantes de `<linux/fcntl.h>` (`_F_ADD_SEALS` 1033, `_SCELLES` 15), garde d'import sous python-build-standalone (`.github/importer_tout.py` + etape CI), unite de manifeste pour `tests/test_resumeur_claude_code.py`. Mesure VM 2026-11-18 sur copie : import, 29 modules, scellements 15, EPERM confirmes.~~ ✅ **fait** (2026-11-18) — PR #60, fusion 48f3827 (c86e489, 16b3b2c) ; CI verte sur main (run 44271656076), etape « Importer tous les modules sous python-build-standalone » jouee sur runner. Non deploye : le deploiement rejoint celui de V0-3d (suivi dans « En cours »).
+
+### En cours / V0-3 Memoire par resumes, restes ouverts de V0-3 — archive le 2026-11-18
+
+- ~~**V0-3e1** (crochet + journal + borne, **inerte**) : `crochet_claude_code.py` (`--memoire` en 8e element d'argv, `_rendre_memoire`, `_debut_memoire`, `SOUVENIRS_SESSION` = 5), `journal.py` (`debut_memoire`, motifs `memoire_*`, `Comptes`), `souvenirs.py` (`RENDU_MAX` = 3851, `TROP_LONG` : decision K1), DOMAINE/EXPLOITATION. Decisions : Q-A N = 5, Q-B s'arreter au premier souvenir qui ne tient pas, Q-D `--sans-memoire` = aucun hook, K1 par la borne.~~ ✅ **fait** (2026-11-18) — PR #62, c8483e0, merge 30c4901 ; non deploye ; residus N1, N3, K4, C3 et Q-C restent ouverts dans le fichier actif.
