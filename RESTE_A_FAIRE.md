@@ -1,15 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@692458d ; V0-3e1 sur branche). **Etat present** : V0-3 EN COURS, V0-3b, c, d1, d2a, d2b,
-> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. **V0-3d2b fusionne (PR #58) et correctif F_SEAL
-> fusionne (PR #60, 48f3827, CI verte, garde d'import jouee sur runner) : V0-3d deployable, rien n'est deploye.**
-> **V0-3e1 (crochet + journal + borne `RENDU_MAX`, inerte) : termine et valide, en PR, NON fusionne**
-> (branche `v0-3e-reinjection`) ; **puis V0-3e2** (rendu + lanceur). Prealable de la personne : creer
-> `/srv/sophia/memoire` (absent sur la VM), requis avant les mesures VM de e2. Chantier « Outil de rotation root du journal »
-> ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code entierement fusionne (PR #1 a #40), non
-> deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a main@a0b042d** (moteur 2.1.322 ;
-> managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne.
-> Reste aussi `re._cache` (lot a part).
+> Mis a jour le 2026-11-18 (main@30c4901). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
+> deploye. **Prochain lot : V0-3e2** (rendu + lanceur ; a faire ; **PR brouillon jusqu'a la mesure VM des deux
+> hooks SessionStart**). Prealable de la personne : creer `/srv/sophia/memoire` (absent sur la VM). Chantier
+> « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
+> entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
+> main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
+> managed) : a la personne. Reste aussi `re._cache` (lot a part).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -36,7 +34,7 @@
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
   - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1, d2a et d2b fusionnes, non deployes). **V0-3e**
-    reinjection, **decoupee en e1 / e2** (voir « Restes ouverts de V0-3 »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
+    reinjection, **decoupee en e1 (fusionne, PR #62, non deploye) / e2** (voir « Restes ouverts de V0-3 »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
     - **V0-3d2a** (oubli anticipe) : PR #56 (638a955, 2026-11-17) integree a main, **non deploye** ; entree
       archivee. L'attente du verrou memoire (10 s) a ete mesuree sur la VM le 2026-11-18 : ~0,5 s
@@ -132,18 +130,11 @@
       ajoutee ; course PRESENT entre deux dates resolue en doublon : deux resumes simultanes de la
       meme session sont documentes (EXPLOITATION §3.14, Limites connues), a mesurer en vrais
       processus sur la VM (non mesure).
-      processus sur la VM.
-    - **V0-3e1** (crochet + journal + borne, **inerte**, termine et valide ; branche `v0-3e-reinjection`,
-      **non commite, non fusionne**) : `crochet_claude_code.py` (`--memoire` en 8e element d'argv,
-      `_rendre_memoire`, `_debut_memoire`, `SOUVENIRS_SESSION` = 5), `journal.py` (`debut_memoire`,
-      motifs `memoire_*`, `Comptes`), `souvenirs.py` (`RENDU_MAX` = 3851, `TROP_LONG` : decision K1, un
-      souvenir dont le rendu echappe depasse la place est refuse a l'ecriture et ecarte a la relecture),
-      DOMAINE/EXPLOITATION. Aucun hook ne porte encore `--memoire`. Decisions : Q-A N = 5, Q-B s'arreter au
-      premier souvenir qui ne tient pas, Q-D `--sans-memoire` = aucun hook, K1 par la borne.
-      Residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre verrou du journal, deux
-      hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4 (perte marginale
-      d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par `object.__new__` non
-      revalide par `ecrire_souvenir` (C3, non atteint par `src`).
+    - **V0-3e1** (fusionne, PR #62, c8483e0 ; **non deploye**, son deploiement rejoint celui de V0-3d ; aucun hook
+      ne porte encore `--memoire`) : residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre
+      verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
+      (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
+      `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
     - **V0-3e2** (rendu + lanceur) : **a faire**, apres e1. `rendre_hooks(memoire=...)` (second hook
       SessionStart), lanceur `--memoire PATH` | `--sans-memoire` (exactement une), sonde de la memoire,
       refus `$`, doc exploitation. **PR en brouillon tant que la mesure VM des deux hooks SessionStart
