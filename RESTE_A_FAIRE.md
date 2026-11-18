@@ -4,7 +4,7 @@
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, commite (24ca5d9), **NON fusionne** ;
 > branche `v0-3e2-rendu-lanceur` ; **PR #64 brouillon jusqu'a la mesure VM des deux hooks SessionStart** ; CI de la PR #64 rouge (2 runs), correctif de tests seuls ecrit, **CI pas encore relancee**). Prealable
-> de la personne : creer `/srv/sophia/memoire` (sophia:sophia 0700, absent sur la VM). Chantier
+> (constate sur la VM le 2026-11-19) : `/srv/sophia/memoire` et `/srv/sophia/resumeur` EXISTENT (sophia:sophia 0700, vides, crees le 2026-11-18) ; **`/srv/sophia/valeurs_et_style.md` est ABSENT** (EXPLOITATION §3.12, obligatoire au lancement). Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -124,8 +124,10 @@
     - **V0-3a, echantillons complementaires** (sous-agents, compaction auto, images, autres
       versions du moteur) : non vus. `mesure-sl5b fin` (supprime les transcriptions) est de
       nouveau possible, a la personne, le releve J+1 etant clos.
-    - **(geste root, personne)** `install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire`
-      (`/srv/sophia` est root:root 0755 ; sophia ne peut pas le creer) ; requis avant les mesures VM de V0-3e2.
+    - **Prealable de la mesure VM de V0-3e2** (constate le 2026-11-19) : les gestes root « creer `/srv/sophia/memoire` » et
+      « creer `/srv/sophia/resumeur` » (§3.14) sont FAITS le 2026-11-18 (sophia:sophia 0700, vides). Reste, dans l'ordre :
+      (1) poser `/srv/sophia/valeurs_et_style.md` (§3.12, non fait), (2) deployer la roue de la branche sur la VM
+      (elle porte main@a0b042d, sans les points d'entree `sophia-oublier`/`sophia-resumer`), (3) la mesure des deux hooks.
     - **V0-3d2b** (fusionne, PR #58, 2e874d4 ; non deploye) : `sophia-resumer` appelle `ecrire_souvenir` et
       n'arme aucune alarme (SIGALRM) : la fenetre post-link reste a revoir si une alarme est
       ajoutee ; course PRESENT entre deux dates resolue en doublon : deux resumes simultanes de la
@@ -163,8 +165,8 @@
       de rotation).
       **Ce qui bloque la fusion** : (1) mesure VM des deux hooks SessionStart : presence des deux, ordre (3
       essais), fusion d'argv, `/compact`, RC, **separation des deux `additionalContext`** (les deux en-tetes
-      disent « derniere ligne : comptes ») ; (2) prealable de la personne : creer `/srv/sophia/memoire`
-      (sophia:sophia 0700). Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
+      disent « derniere ligne : comptes ») ; (2) prealable de la personne : (a) poser
+      `/srv/sophia/valeurs_et_style.md` (§3.12), (b) deployer la roue de la branche (`/srv/sophia/memoire` existe deja). Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
       `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus
       strictes que necessaire : `LC_ALL=UTF-8`, noms sans `.jeu`) et §1.
       **Incident passe 2** : session du moteur ouverte par erreur, reste efface sur accord de la personne.
