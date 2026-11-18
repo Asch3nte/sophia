@@ -2228,3 +2228,32 @@ def test_un_scellement_refuse_par_le_noyau_est_entree_moteur_et_ferme_le_fd(
     with pytest.raises(OSError) as ferme:
         os.fstat(ouverts[0])
     assert ferme.value.errno == errno.EBADF
+
+
+# --- V0-3e1 correctifs, decision K1 : borne du rendu (contrat B7) ---------------------
+
+SORTIES_TROP_LONGUES = {
+    "positions_12x300": sortie(
+        positions_sophia=[
+            _elt(MARQUE_SORTIE + "p" * (POSITION_MAX - len(MARQUE_SORTIE)), 1)
+        ]
+        * POSITIONS_MAX
+    ),
+    "affirmations_12x300": sortie(
+        affirmations_utilisateur=[
+            _elt(MARQUE_SORTIE + "a" * (AFFIRMATION_MAX - len(MARQUE_SORTIE)), 2)
+        ]
+        * AFFIRMATIONS_MAX
+    ),
+    "recit_accents": sortie(resume=MARQUE_SORTIE + "é" * 700),
+}
+
+
+@pytest.mark.parametrize("cas", sorted(SORTIES_TROP_LONGUES))
+def test_v0_3e1k_b7_chaque_champ_tient_le_rendu_depasse_souvenir_trop_long(monde, cas):
+    so = SORTIES_TROP_LONGUES[cas]
+    monde.repondre(so=so)
+    e = monde.refus(conversation())
+    exiger_refus_propre(e, C.SOUVENIR)
+    assert e.detail is souvenirs.CodeSouvenir.TROP_LONG
+    assert e.chemin == "$"

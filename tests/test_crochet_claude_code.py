@@ -3824,13 +3824,22 @@ def test_sl4b2a_un_nul_dans_le_nom_du_document_n_est_pas_une_forme_reconnue(lieu
 
 def test_sl4b2a_arguments_rend_le_document_de_l_argv_du_profil(lieux):
     lecteur = _argv_du_profil(lieux, DOC)
-    evenement, execution, journal, principal, document, sorties = cc._arguments(lecteur)
-    assert (evenement, principal, document, sorties) == (PRE, "lecteur", DOC, None)
+    # V0-3e1 : `_arguments` rend aussi `memoire` (7e element), `None` sans `--memoire`.
+    evenement, execution, journal, principal, document, sorties, memoire = (
+        cc._arguments(lecteur)
+    )
+    assert (evenement, principal, document, sorties, memoire) == (
+        PRE,
+        "lecteur",
+        DOC,
+        None,
+        None,
+    )
     assert (execution, journal) == (lieux["execution"], lieux["journal"])
     sans = cc._arguments(_argv_du_profil(lieux, None))
-    assert sans[3:] == ("lecteur", None, None)
+    assert sans[3:] == ("lecteur", None, None, None)
     sophia = cc._arguments(_argv_du_profil(lieux, None, principal="sophia"))
-    assert sophia[3:] == ("sophia", None, None)
+    assert sophia[3:] == ("sophia", None, None, None)
 
 
 def test_sl4b2a_traiter_refuse_un_document_mal_forme_ou_pour_sophia(lieux):

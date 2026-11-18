@@ -28,6 +28,7 @@ from sophia.journal import (
     OUTIL,
     PREC_INITIAL,
     SESSION,
+    Comptes,
     Constat,
     Entree,
     Evenement,
@@ -673,6 +674,10 @@ def test_c2_ecrivains_simultanes_avec_des_arrets_en_erreur(rep):
 #     si le motif est absent ; ni outil, ni identifiant d'appel, ni empreinte
 #     d'entree (S3 : toute empreinte couvrirait les textes libres) ;
 #   - `erreur` vaut « - » sur tout autre evenement.
+#   - debut_memoire (registre sophia-v0-3, V0-3e1, C8/C9) : la forme de debut_session,
+#     motifs absent, entree_invalide, appelant_inconnu, erreur_interne, trop_entrees,
+#     memoire_absente, memoire_refusee, memoire_panne, memoire_retiree ; jamais
+#     sorties_refusees. Les motifs memoire_* sur debut_memoire seul.
 
 APRES = {Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL}
 FIXES = {Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG}
@@ -689,6 +694,25 @@ MOTIFS_SESSION = {
     MotifInterne.TROP_ENTREES,
 }
 MOTIFS_SORTIES = {MotifInterne.SORTIES_REFUSEES, MotifInterne.TROP_ENTREES}
+# V0-3e1 : ecrits depuis le contrat, pas depuis `journal.MOTIFS_DEBUT_MEMOIRE`.
+MOTIFS_PROPRES_MEMOIRE = {
+    MotifInterne.MEMOIRE_ABSENTE,
+    MotifInterne.MEMOIRE_REFUSEE,
+    MotifInterne.MEMOIRE_PANNE,
+    MotifInterne.MEMOIRE_RETIREE,
+}
+MOTIFS_MEMOIRE = {
+    None,
+    Motif.ENTREE_INVALIDE,
+    Motif.APPELANT_INCONNU,
+    MotifInterne.ERREUR_INTERNE,
+    MotifInterne.TROP_ENTREES,
+    *MOTIFS_PROPRES_MEMOIRE,
+}
+# Correctifs de relecture V0-3e1 (N2/K1) : les comptes d'un succes `debut_memoire`
+# (souvenirs injectes, doublons, autres ecarts, omis), et leur forme ecrite.
+COMPTES_SUCCES = Comptes(1, 0, 0, 0)
+COMPTES_SUCCES_JSON = {"injectes": 1, "doublons": 0, "ecartes": 0, "omis": 0}
 BORNES_ABSENTES = {
     "session": ABSENT,
     "appelant": ABSENT,
@@ -755,7 +779,11 @@ def _attendue(
         )
     if erreur != ABSENT:
         return False
-    if evenement is Evenement.DEBUT_SESSION:
+    debuts = {
+        Evenement.DEBUT_SESSION: MOTIFS_SESSION,
+        Evenement.DEBUT_MEMOIRE: MOTIFS_MEMOIRE,
+    }
+    if evenement in debuts:
         if ecart == "principal" and motif is not MotifInterne.ERREUR_INTERNE:
             return False
         if ecart in ("outil", "tool_use_id"):
@@ -765,10 +793,10 @@ def _attendue(
         return (
             verdict is Constat.CONSTATE
             and classe is SansObjet.SANS_OBJET
-            and motif in MOTIFS_SESSION
+            and motif in debuts[evenement]
             and presente == (motif is None)
         )
-    if motif in MOTIFS_SORTIES:
+    if motif in MOTIFS_SORTIES or motif in MOTIFS_PROPRES_MEMOIRE:
         return False
     if evenement in APRES:
         return (
@@ -789,6 +817,7 @@ def _attendue(
 
 _A_ECARTS = {
     Evenement.DEBUT_SESSION: ECARTS_SESSION,
+    Evenement.DEBUT_MEMOIRE: ECARTS_SESSION,
     Evenement.ARRET_EN_ERREUR: ECARTS_ARRET,
 }
 
@@ -841,6 +870,10 @@ def _champs(
         champs["empreinte_entree"] = ABSENT
     if motif is MotifInterne.ERREUR_INTERNE:
         champs.update(BORNES_ABSENTES)
+    if evenement is Evenement.DEBUT_MEMOIRE and motif is None:
+        # Correctifs de relecture V0-3e1 (N2/K1) : un succes porte ses comptes ; la
+        # grille juge les autres champs sous la forme qui serait conforme.
+        champs["comptes"] = COMPTES_SUCCES
     return champs
 
 
@@ -855,8 +888,14 @@ def test_les_enumerations_du_journal_ne_recoupent_aucune_valeur_de_la_politique(
         "erreur_interne",
         "sorties_refusees",
         "trop_entrees",
+        # V0-3e1 (registre sophia-v0-3, cadrage expert §2) : les echecs de la memoire.
+        "memoire_absente",
+        "memoire_refusee",
+        "memoire_panne",
+        "memoire_retiree",
     }
     assert Evenement.DEBUT_SESSION.value == "debut_session"
+    assert Evenement.DEBUT_MEMOIRE.value == "debut_memoire"
 
 
 def test_toute_combinaison_incoherente_est_refusee_a_la_construction():
@@ -872,12 +911,17 @@ def test_toute_combinaison_incoherente_est_refusee_a_la_construction():
     assert ecarts == []
 
 
-def _forger(rep, **champs):
+def _forger(rep, *, comptes=None, **champs):
     """Ecrit une ligne valide puis en change les champs, prec inchange : la chaine
-    ne tient que si la ligne forgee reste conforme."""
+    ne tient que si la ligne forgee reste conforme. `comptes` (V0-3e1) : la cle
+    posee avant `prec`, a sa place sur une ligne `debut_memoire`."""
     ecrire(rep, _entree())
     donnees = json.loads(_lignes(rep)[0])
     donnees.update(champs)
+    if comptes is not None:
+        prec = donnees.pop("prec")
+        donnees["comptes"] = comptes
+        donnees["prec"] = prec
     (rep / FICHIER).write_bytes(
         json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
     )
@@ -908,7 +952,11 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
             champs["empreinte_entree"] = ABSENT
         if motif is MotifInterne.ERREUR_INTERNE:
             champs.update(BORNES_ABSENTES)
-        fichier = _forger(rep, **champs)
+        comptes = None
+        if evenement is Evenement.DEBUT_MEMOIRE:
+            # La forme conforme de la cle : objet sur un succes, « - » sur un echec.
+            comptes = COMPTES_SUCCES_JSON if motif is None else ABSENT
+        fichier = _forger(rep, comptes=comptes, **champs)
         try:
             verifier_chaine(fichier)
             acceptee = True
@@ -1580,9 +1628,19 @@ def test_sl5b1_une_ligne_debut_session_incoherente_est_refusee(champs):
         _debut_session(**champs)
 
 
-@pytest.mark.parametrize("motif", sorted(MOTIFS_SORTIES, key=lambda m: m.value))
 @pytest.mark.parametrize(
-    "evenement", [e for e in Evenement if e is not Evenement.DEBUT_SESSION], ids=str
+    ("evenement", "motif"),
+    [
+        (evenement, motif)
+        for motif in sorted(MOTIFS_SORTIES, key=lambda m: m.value)
+        for evenement in Evenement
+        if evenement is not Evenement.DEBUT_SESSION
+        # V0-3e1 : `trop_entrees` est aussi un motif de `debut_memoire` (contrat C8),
+        # change de contrat voulu ; la paire est gardee en positif par
+        # test_v0_3e1_chaque_ligne_debut_memoire_coherente_s_ecrit_et_se_relit.
+        and (evenement, motif) != (Evenement.DEBUT_MEMOIRE, MotifInterne.TROP_ENTREES)
+    ],
+    ids=str,
 )
 def test_sl5b1_les_motifs_des_sorties_sont_refuses_hors_debut_session(evenement, motif):
     # Sous chaque forme qui serait coherente pour un autre motif de l'evenement.
@@ -1967,6 +2025,13 @@ def test_c2_un_type_d_erreur_hors_arret_en_erreur_est_refuse(rep, evenement):
             "outil": ABSENT,
             "tool_use_id": ABSENT,
         },
+        Evenement.DEBUT_MEMOIRE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+            "comptes": COMPTES_SUCCES,
+        },
         Evenement.OUBLI: {
             "classe": SansObjet.SANS_OBJET,
             "verdict": Constat.CONSTATE,
@@ -2141,6 +2206,13 @@ def test_f2_un_principal_absent_reste_refuse_hors_oubli_et_erreur_interne(rep):
             "outil": ABSENT,
             "tool_use_id": ABSENT,
         },
+        Evenement.DEBUT_MEMOIRE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+            "comptes": COMPTES_SUCCES,
+        },
         Evenement.ARRET_EN_ERREUR: {
             "classe": SansObjet.SANS_OBJET,
             "verdict": Constat.CONSTATE,
@@ -2202,3 +2274,467 @@ def test_f2_une_ligne_oubli_se_relit_dans_une_fenetre_de_relire_depuis(rep):
     relues = relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append)
     assert relues == tuple(lignes)
     assert verifier_chaine(rep / FICHIER) == 4
+
+
+# --- V0-3e1 : la ligne `debut_memoire` (registre sophia-v0-3, cadrage V0-3e, C8/C9) --
+#
+# Forme de `debut_session`, motifs propres : absent (souvenirs injectes),
+# entree_invalide, appelant_inconnu, erreur_interne, trop_entrees, memoire_absente,
+# memoire_refusee, memoire_panne, memoire_retiree. Les motifs memoire_* sur elle seule,
+# sorties_refusees jamais sur elle. Elle n'existe qu'en v3.
+
+TEXTE_MEMOIRE = "Souvenirs...\n" + '{"doublons":0,"ecartes":0,"omis":0}\n'
+
+
+def _debut_memoire(**champs):
+    base = {
+        "evenement": Evenement.DEBUT_MEMOIRE,
+        "outil": ABSENT,
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Constat.CONSTATE,
+        "motif": None,
+        "mode": ABSENT,
+        "empreinte_entree": empreinte(TEXTE_MEMOIRE),
+        "tool_use_id": ABSENT,
+    }
+    base.update(champs)
+    if base["motif"] is None:
+        # Correctifs de relecture V0-3e1 : un succes porte ses comptes.
+        base.setdefault("comptes", COMPTES_SUCCES)
+    return _entree(**base)
+
+
+def _debuts_memoire_coherents():
+    lignes = [_debut_memoire()]
+    for motif in sorted(MOTIFS_MEMOIRE - {None}, key=lambda m: m.value):
+        champs = {"motif": motif, "empreinte_entree": ABSENT}
+        if motif is MotifInterne.ERREUR_INTERNE:
+            champs.update(BORNES_ABSENTES)
+        lignes.append(_debut_memoire(**champs))
+    return lignes
+
+
+def test_v0_3e1_chaque_ligne_debut_memoire_coherente_s_ecrit_et_se_relit(rep):
+    lignes = _debuts_memoire_coherents()
+    assert len(lignes) == 9
+    ecrire(rep, _entree())
+    for entree in lignes:
+        ecrire(rep, entree)
+    assert verifier_chaine(rep / FICHIER) == 1 + len(lignes)
+    relues = [json.loads(x) for x in _lignes(rep)][1:]
+    assert {x["evenement"] for x in relues} == {"debut_memoire"}
+    assert all(x["v"] == 3 for x in relues)
+    assert {x["motif"] for x in relues} == {
+        ABSENT,
+        "entree_invalide",
+        "appelant_inconnu",
+        "erreur_interne",
+        "trop_entrees",
+        "memoire_absente",
+        "memoire_refusee",
+        "memoire_panne",
+        "memoire_retiree",
+    }
+    assert relues[0]["empreinte_entree"] == empreinte(TEXTE_MEMOIRE)
+
+
+def test_v0_3e1_la_relecture_par_repere_rend_les_lignes_debut_memoire(rep):
+    ecrire(rep, _entree())
+    repere = reperer(rep, lire_attributs=avec_append)
+    lignes = _debuts_memoire_coherents()
+    for entree in lignes:
+        ecrire(rep, entree)
+    relues = relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append)
+    assert relues == tuple(lignes)
+
+
+@pytest.mark.parametrize(
+    "champs",
+    [
+        {"empreinte_entree": ABSENT},  # injecte sans empreinte
+        {"motif": MotifInterne.MEMOIRE_ABSENTE},  # echec avec empreinte
+        {"motif": MotifInterne.SORTIES_REFUSEES, "empreinte_entree": ABSENT},
+        {"motif": Motif.JOURNAL_INDISPONIBLE, "empreinte_entree": ABSENT},
+        {"motif": MotifInterne.REGLE_FIXE, "empreinte_entree": ABSENT},
+        {"verdict": Verdict.PERMIS},
+        {"classe": ClasseAction.LECTURE},
+        {"outil": "Read"},
+        {"tool_use_id": "toolu_01"},
+        {"principal": "lecteur"},
+        {"principal": "lecteur", "motif": MotifInterne.MEMOIRE_PANNE,
+         "empreinte_entree": ABSENT},
+        {"motif": MotifInterne.ERREUR_INTERNE, "empreinte_entree": ABSENT},  # bornes
+    ],
+    ids=lambda c: "-".join(f"{k}={getattr(v, 'value', v)}" for k, v in c.items())[:60],
+)  # fmt: skip
+def test_v0_3e1_une_ligne_debut_memoire_incoherente_est_refusee(champs):
+    with pytest.raises(ValueError):
+        _debut_memoire(**champs)
+
+
+MOTIFS_MEMOIRE_TRIES = sorted(MOTIFS_PROPRES_MEMOIRE, key=lambda m: m.value)
+
+
+@pytest.mark.parametrize("motif", MOTIFS_MEMOIRE_TRIES, ids=str)
+def test_v0_3e1_un_motif_memoire_est_refuse_sur_debut_session(motif):
+    # Sous la forme exacte d'un echec de debut de session : seul l'evenement differe.
+    _debut_memoire(motif=motif, empreinte_entree=ABSENT)  # temoin
+    with pytest.raises(ValueError):
+        _debut_memoire(
+            evenement=Evenement.DEBUT_SESSION, motif=motif, empreinte_entree=ABSENT
+        )
+
+
+@pytest.mark.parametrize("motif", MOTIFS_MEMOIRE_TRIES, ids=str)
+@pytest.mark.parametrize(
+    "evenement",
+    [e for e in Evenement if e is not Evenement.DEBUT_MEMOIRE],
+    ids=str,
+)
+def test_v0_3e1_les_motifs_memoire_sont_refuses_hors_debut_memoire(evenement, motif):
+    formes = [
+        {"verdict": Verdict.REFUSE, "classe": ClasseAction.INCONNUE},
+        {"verdict": Verdict.REFUSE, "classe": SansObjet.SANS_OBJET},
+        {"verdict": Constat.CONSTATE, "classe": SansObjet.SANS_OBJET},
+        {
+            "verdict": Constat.CONSTATE,
+            "classe": SansObjet.SANS_OBJET,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+        },
+        {"verdict": Constat.CONSTATE, "classe": SansObjet.SANS_OBJET, **BORNES_OUBLI},
+    ]
+    for forme in formes:
+        for empreinte_entree in (empreinte("x"), ABSENT):
+            champs = {"empreinte_entree": empreinte_entree, **forme}
+            with pytest.raises(ValueError):
+                _entree(evenement=evenement, motif=motif, **champs)
+
+
+@pytest.mark.parametrize("motif", MOTIFS_MEMOIRE_TRIES, ids=str)
+def test_v0_3e1_un_motif_memoire_pose_a_la_main_sur_debut_session_est_altere(
+    rep, motif
+):
+    ecrire(rep, _debut_session(motif=Motif.APPELANT_INCONNU, empreinte_entree=ABSENT))
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, motif=motif.value)) == 1
+
+
+def test_v0_3e1_sorties_refusees_pose_a_la_main_sur_debut_memoire_est_altere(rep):
+    ecrire(
+        rep, _debut_memoire(motif=MotifInterne.TROP_ENTREES, empreinte_entree=ABSENT)
+    )
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, motif="sorties_refusees")) == 1
+
+
+def test_v0_3e1_une_ligne_debut_memoire_v1_ou_v2_est_une_alteration(rep):
+    ecrire(rep, _debut_session())
+    ecrire(rep, _debut_memoire())
+    temoin, memoire = _lignes(rep)
+    # Temoin : la meme conversion rend une ligne debut_session v2 relisible.
+    assert verifier_chaine(_poser(rep, _vers_v2(temoin))) == 1
+    assert _altere(rep, _vers_v2(memoire)) == 1
+    assert _altere(rep, _vers_v1(memoire)) == 1
+    # Ni sans la cle `comptes`, qu'aucune grammaire d'avant ne porte.
+    assert _altere(rep, _vers_v2(_sans_cle(memoire, "comptes"))) == 1
+    assert _altere(rep, _vers_v1(_sans_cle(memoire, "comptes"))) == 1
+
+
+# --- Correctifs de relecture V0-3e1 (N2/K1) : les comptes de `debut_memoire` ---------
+#
+# Contrat (registre sophia-v0-3, « Correctifs relecture V0-3e1 ») : la ligne v3
+# `debut_memoire` porte `comptes` entre `tool_use_id` et `prec`. Succes : objet
+# {"injectes","doublons","ecartes","omis"} dans cet ordre, entiers (bool refuse) de 0
+# a 10 000 ; echec : « - ». Aucun autre evenement ne porte la cle. Recopie, pas importe.
+
+CLES_MEMOIRE_CONTRAT = (
+    "v", "t", "evenement", "session", "principal", "appelant", "outil", "classe",
+    "verdict", "motif", "erreur", "mode", "empreinte_entree", "tool_use_id",
+    "comptes", "prec",
+)  # fmt: skip
+CLES_COMPTES_CONTRAT = ("injectes", "doublons", "ecartes", "omis")
+COMPTE_MAX_CONTRAT = 10_000
+ECHEC_MEMOIRE = {"motif": MotifInterne.MEMOIRE_ABSENTE, "empreinte_entree": ABSENT}
+
+
+def _cles_ordonnees(ligne):
+    return json.loads(ligne, object_pairs_hook=lambda paires: paires)
+
+
+def _avant_prec(ligne, cle, valeur):
+    """La ligne avec `cle` posee juste avant `prec` (sa place sur debut_memoire)."""
+    donnees = json.loads(ligne)
+    prec = donnees.pop("prec")
+    donnees[cle] = valeur
+    donnees["prec"] = prec
+    return json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
+
+
+def test_v0_3e1c_la_borne_des_comptes_est_celle_du_contrat():
+    from sophia import journal as mod_journal
+
+    assert mod_journal.COMPTE_MAX == COMPTE_MAX_CONTRAT
+    assert Comptes._fields == CLES_COMPTES_CONTRAT
+
+
+def test_v0_3e1c_succes_forme_exacte_de_la_cle_comptes(rep):
+    ecrire(rep, _debut_memoire(comptes=Comptes(5, 2, 4, 3)))
+    (ligne,) = _lignes(rep)
+    paires = _cles_ordonnees(ligne)
+    assert tuple(k for k, _ in paires) == CLES_MEMOIRE_CONTRAT
+    assert dict(paires)["comptes"] == [
+        ("injectes", 5),
+        ("doublons", 2),
+        ("ecartes", 4),
+        ("omis", 3),
+    ]
+    attendu = (
+        b'"tool_use_id":"-","comptes":{"injectes":5,"doublons":2,"ecartes":4,'
+        b'"omis":3},"prec":"'
+    )
+    assert attendu in ligne
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+@pytest.mark.parametrize(
+    "motif",
+    sorted(MOTIFS_MEMOIRE - {None}, key=lambda m: m.value),
+    ids=lambda m: m.value,
+)
+def test_v0_3e1c_echec_la_cle_comptes_vaut_tiret(rep, motif):
+    champs = {"motif": motif, "empreinte_entree": ABSENT}
+    if motif is MotifInterne.ERREUR_INTERNE:
+        champs.update(BORNES_ABSENTES)
+    ecrire(rep, _debut_memoire(**champs))
+    (ligne,) = _lignes(rep)
+    paires = _cles_ordonnees(ligne)
+    assert tuple(k for k, _ in paires) == CLES_MEMOIRE_CONTRAT
+    assert b'"comptes":"-","prec":"' in ligne
+
+
+def test_v0_3e1c_debut_session_n_a_pas_de_cle_comptes(rep):
+    ecrire(rep, _debut_session())
+    ecrire(rep, _debut_session(motif=Motif.APPELANT_INCONNU, empreinte_entree=ABSENT))
+    for ligne in _lignes(rep):
+        assert tuple(k for k, _ in _cles_ordonnees(ligne)) == CLES
+        assert b"comptes" not in ligne
+
+
+@pytest.mark.parametrize(
+    "comptes",
+    [
+        Comptes(0, 0, 0, 0),
+        Comptes(COMPTE_MAX_CONTRAT, COMPTE_MAX_CONTRAT, COMPTE_MAX_CONTRAT,
+                COMPTE_MAX_CONTRAT),
+        Comptes(0, COMPTE_MAX_CONTRAT, 0, 7),
+    ],
+    ids=["zeros", "max", "mixte"],
+)  # fmt: skip
+def test_v0_3e1c_comptes_aux_bornes_s_ecrivent_et_se_relisent(rep, comptes):
+    ecrire(rep, _entree())
+    repere = reperer(rep, lire_attributs=avec_append)
+    entree = _debut_memoire(comptes=comptes)
+    ecrire(rep, entree)
+    assert relire_depuis(rep, repere, maximum=2**20, lire_attributs=avec_append) == (
+        entree,
+    )
+    assert verifier_chaine(rep / FICHIER) == 2
+
+
+def test_v0_3e1c_le_cas_k1_zero_injecte_des_omis_est_un_succes(rep):
+    # K1 : le plus recent trop grand -> zero injecte, omis > 0, ligne de succes.
+    ecrire(rep, _debut_memoire(comptes=Comptes(0, 0, 0, 2)))
+    (ligne,) = _lignes(rep)
+    donnees = json.loads(ligne)
+    assert donnees["motif"] == ABSENT
+    assert donnees["comptes"] == {"injectes": 0, "doublons": 0, "ecartes": 0, "omis": 2}
+
+
+def test_v0_3e1c_un_succes_sans_comptes_est_refuse():
+    with pytest.raises(ValueError):
+        _debut_memoire(comptes=None)
+
+
+@pytest.mark.parametrize(
+    "motif",
+    sorted(MOTIFS_MEMOIRE - {None}, key=lambda m: m.value),
+    ids=lambda m: m.value,
+)
+def test_v0_3e1c_des_comptes_sur_un_echec_sont_refuses(motif):
+    champs = {"motif": motif, "empreinte_entree": ABSENT}
+    if motif is MotifInterne.ERREUR_INTERNE:
+        champs.update(BORNES_ABSENTES)
+    _debut_memoire(**champs)  # temoin
+    with pytest.raises(ValueError):
+        _debut_memoire(**champs, comptes=Comptes(0, 0, 0, 0))
+
+
+def test_v0_3e1c_des_comptes_sur_tout_autre_evenement_sont_refuses():
+    # Sous la forme coherente de chaque evenement (celle de `_champs`), seuls les
+    # comptes s'ajoutent.
+    formes = {
+        Evenement.AVANT_OUTIL: {},
+        Evenement.DEMANDE_PERMISSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.CHANGEMENT_CONFIG: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Verdict.REFUSE,
+            "motif": MotifInterne.REGLE_FIXE,
+        },
+        Evenement.APRES_OUTIL: {"classe": SansObjet.SANS_OBJET,
+                                "verdict": Constat.CONSTATE},
+        Evenement.ECHEC_OUTIL: {"classe": SansObjet.SANS_OBJET,
+                                "verdict": Constat.CONSTATE},
+        Evenement.DEBUT_SESSION: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+        },
+        Evenement.ARRET_EN_ERREUR: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            "outil": ABSENT,
+            "tool_use_id": ABSENT,
+            "empreinte_entree": ABSENT,
+            "erreur": TYPE_ERREUR,
+        },
+        Evenement.OUBLI: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUBLI,
+        },
+    }  # fmt: skip
+    assert set(formes) == set(Evenement) - {Evenement.DEBUT_MEMOIRE}
+    for evenement, forme in formes.items():
+        _entree(evenement=evenement, **forme)  # temoin
+        for comptes in (Comptes(0, 0, 0, 0), Comptes(1, 2, 3, 4)):
+            with pytest.raises(ValueError):
+                _entree(evenement=evenement, comptes=comptes, **forme)
+    # debut_session en echec non plus.
+    with pytest.raises(ValueError):
+        _debut_session(
+            motif=Motif.APPELANT_INCONNU,
+            empreinte_entree=ABSENT,
+            comptes=Comptes(0, 0, 0, 0),
+        )
+
+
+@pytest.mark.parametrize(
+    "comptes",
+    [
+        Comptes(-1, 0, 0, 0),
+        Comptes(0, -1, 0, 0),
+        Comptes(0, 0, -1, 0),
+        Comptes(0, 0, 0, -1),
+        Comptes(COMPTE_MAX_CONTRAT + 1, 0, 0, 0),
+        Comptes(0, COMPTE_MAX_CONTRAT + 1, 0, 0),
+        Comptes(0, 0, COMPTE_MAX_CONTRAT + 1, 0),
+        Comptes(0, 0, 0, COMPTE_MAX_CONTRAT + 1),
+        Comptes(True, 0, 0, 0),
+        Comptes(0, 0, 0, False),
+        Comptes(1.0, 0, 0, 0),
+        Comptes("1", 0, 0, 0),
+        Comptes(None, 0, 0, 0),
+        (1, 0, 0, 0),
+        [1, 0, 0, 0],
+        {"injectes": 1, "doublons": 0, "ecartes": 0, "omis": 0},
+        ABSENT,
+    ],
+    ids=[
+        "i-neg", "d-neg", "e-neg", "o-neg", "i-max+1", "d-max+1", "e-max+1",
+        "o-max+1", "i-bool", "o-bool", "flottant", "chaine", "none", "tuple-nu",
+        "liste", "dict", "tiret",
+    ],
+)  # fmt: skip
+def test_v0_3e1c_des_comptes_hors_forme_sont_refuses_a_la_construction(comptes):
+    with pytest.raises(ValueError):
+        _debut_memoire(comptes=comptes)
+
+
+def _succes_ecrit(rep):
+    ecrire(rep, _debut_memoire(comptes=Comptes(1, 2, 3, 4)))
+    (ligne,) = _lignes(rep)
+    assert verifier_chaine(rep / FICHIER) == 1  # temoin : la ligne intacte se relit
+    return ligne
+
+
+@pytest.mark.parametrize(
+    "valeur",
+    [
+        {"injectes": 1, "doublons": 2, "ecartes": 3},  # cle en moins
+        {"injectes": 1, "doublons": 2, "ecartes": 3, "omis": 4, "x": 0},  # en trop
+        {"doublons": 2, "injectes": 1, "ecartes": 3, "omis": 4},  # desordre
+        {"injectes": 1, "doublons": 2, "omis": 4, "ecartes": 3},  # desordre
+        {"injectes": 1, "doublons": 2, "ecartes": 3, "rejetes": 4},  # autre nom
+        {"injectes": 1.0, "doublons": 2, "ecartes": 3, "omis": 4},
+        {"injectes": "1", "doublons": 2, "ecartes": 3, "omis": 4},
+        {"injectes": True, "doublons": 2, "ecartes": 3, "omis": 4},
+        {"injectes": None, "doublons": 2, "ecartes": 3, "omis": 4},
+        {"injectes": -1, "doublons": 2, "ecartes": 3, "omis": 4},
+        {"injectes": 1, "doublons": 2, "ecartes": 3, "omis": COMPTE_MAX_CONTRAT + 1},
+        [1, 2, 3, 4],
+        "-",
+        "",
+        0,
+        None,
+        {},
+    ],
+    ids=lambda v: json.dumps(v)[:40],
+)
+def test_v0_3e1c_des_comptes_poses_a_la_main_sur_un_succes_sont_alteres(rep, valeur):
+    ligne = _succes_ecrit(rep)
+    assert _altere(rep, _modifier(ligne, comptes=valeur)) == 1
+
+
+def test_v0_3e1c_la_cle_comptes_absente_ou_deplacee_est_une_alteration(rep):
+    ligne = _succes_ecrit(rep)
+    valeur = json.loads(ligne)["comptes"]
+    assert _altere(rep, _sans_cle(ligne, "comptes")) == 1
+    # Apres `prec`.
+    donnees = json.loads(ligne)
+    del donnees["comptes"]
+    donnees["comptes"] = valeur
+    apres = json.dumps(donnees, separators=(",", ":")).encode() + b"\n"
+    assert _altere(rep, apres) == 1
+    # Avant `tool_use_id`.
+    rangees = {}
+    for cle, val in json.loads(ligne).items():
+        if cle == "comptes":
+            continue
+        if cle == "tool_use_id":
+            rangees["comptes"] = valeur
+        rangees[cle] = val
+    avant = json.dumps(rangees, separators=(",", ":")).encode() + b"\n"
+    assert _altere(rep, avant) == 1
+    # Une cle de plus a cote.
+    assert _altere(rep, _avant_prec(ligne, "comptes_bis", valeur)) == 1
+
+
+@pytest.mark.parametrize("valeur", [None, ABSENT], ids=["sans-cle", "tiret"])
+def test_v0_3e1c_un_echec_ne_porte_pas_de_comptes_objet_a_la_relecture(rep, valeur):
+    ecrire(rep, _debut_memoire(**ECHEC_MEMOIRE))
+    (ligne,) = _lignes(rep)
+    assert verifier_chaine(rep / FICHIER) == 1  # temoin
+    objet = {"injectes": 0, "doublons": 0, "ecartes": 0, "omis": 0}
+    assert _altere(rep, _modifier(ligne, comptes=objet)) == 1
+    if valeur is None:
+        assert _altere(rep, _sans_cle(ligne, "comptes")) == 1
+
+
+@pytest.mark.parametrize(
+    "valeur",
+    [ABSENT, {"injectes": 0, "doublons": 0, "ecartes": 0, "omis": 0}],
+    ids=["tiret", "objet"],
+)
+def test_v0_3e1c_une_cle_comptes_posee_sur_debut_session_est_une_alteration(
+    rep, valeur
+):
+    ecrire(rep, _debut_session())
+    ecrire(rep, _debut_session(motif=Motif.APPELANT_INCONNU, empreinte_entree=ABSENT))
+    for ligne in _lignes(rep):
+        assert _altere(rep, _rechainer([_avant_prec(ligne, "comptes", valeur)])[0]) == 1
