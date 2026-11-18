@@ -1378,3 +1378,84 @@ def test_v0_3e1k_b6_temoin_une_place_au_dessus_de_la_borne_est_admise(lm, monkey
     texte = texte_de(appel(lm))
     assert texte == EN_TETE_CONTRAT + rendre_souvenir(s) + comptes(0, 0, 0)
     assert len(appels) == 1
+
+
+# --- V0-3e2 : le crochet sur l'argv que rend `rendre_hooks` -------------------------
+#
+# N4 (registre sophia-v0-3, cadrage V0-3e) : un argv rendu derive de la forme admise
+# ferait refuser le hook en silence (code 0, rien) ; seul un banc qui lance le crochet
+# sur l'argv RENDU le voit. C10 corrige (passe hostile 1 V0-3e1, H2) : sous
+# `--memoire`, PermissionRequest/PreToolUse/ConfigChange rendent leur refus habituel,
+# octet pour octet celui de `--sorties` ; les autres evenements, rien.
+
+COMMANDE_RENDUE = (
+    "/opt/sophia/venv/bin/python",
+    "-I",
+    "-m",
+    "sophia.crochet_claude_code",
+)
+
+
+def argv_rendus(lm):
+    """(argv du hook des sorties, argv du hook de la memoire), tels que rendus, sans
+    la commande : ce qui suit `-m sophia.crochet_claude_code`."""
+    from sophia.rendu_claude_code import rendre_hooks
+
+    hooks = rendre_hooks(
+        COMMANDE_RENDUE,
+        execution=lm["execution"],
+        journal=lm["journal"],
+        principal="sophia",
+        sorties=lm["sorties"],
+        memoire=lm["memoire"],
+    )
+    h_s, h_m = hooks[DEBUT][0]["hooks"]
+    debut = len(COMMANDE_RENDUE) - 1
+    return h_s["args"][debut:], h_m["args"][debut:]
+
+
+def test_v0_3e2_n4_le_crochet_en_processus_injecte_sur_l_argv_rendu(lm, tmp_path):
+    _, argv = argv_rendus(lm)
+    fini = lancer(lm, tmp_path, argv)
+    assert (fini.returncode, fini.stderr) == (0, b"")
+    assert fini.stdout == objet(attendu([]))
+    ligne_memoire(lm, None)
+
+
+def test_v0_3e2_n4_les_deux_hooks_rendus_rendent_chacun_son_objet(lm, tmp_path):
+    poser(lm["memoire"], souv(1, resume=TEMOIN))
+    argv_s, argv_m = argv_rendus(lm)
+    m = lancer(lm, tmp_path, argv_m)
+    s = lancer(lm, tmp_path, argv_s)
+    assert (m.returncode, m.stderr, s.returncode, s.stderr) == (0, b"", 0, b"")
+    assert m.stdout == objet(attendu([souv(1, resume=TEMOIN)]))
+    # Le hook des sorties n'emporte pas la memoire.
+    assert s.stdout and TEMOIN.encode() not in s.stdout
+    assert cc.EN_TETE_MEMOIRE.encode() not in s.stdout
+
+
+ENTREE_OUTIL = {"tool_name": "Read", "tool_input": {"file_path": "/x"}}
+
+
+@pytest.mark.parametrize("evenement", tcs.AUTRES)
+def test_v0_3e2_c10_argv_rendu_sur_un_autre_evenement_comme_sous_sorties(
+    lm, tmp_path, evenement
+):
+    poser(lm["memoire"], souv(1, resume=TEMOIN))
+    entree = tcs.brut(
+        tcs.donnees(hook_event_name=evenement, tool_use_id="toolu_1", **ENTREE_OUTIL)
+    )
+    argv_s, argv_m = argv_rendus(lm)
+    sous_memoire = lancer(lm, tmp_path, [evenement, *argv_m[1:]], entree)
+    sous_sorties = lancer(lm, tmp_path, [evenement, *argv_s[1:]], entree)
+    vu = (sous_memoire.returncode, sous_memoire.stdout, sous_memoire.stderr)
+    assert vu == (sous_sorties.returncode, sous_sorties.stdout, sous_sorties.stderr)
+    assert TEMOIN.encode() not in sous_memoire.stdout
+    assert tcs.octets_journal(lm) == b""
+    if evenement == "PermissionRequest":
+        assert vu[:2] == (0, cc.REFUS_PERMISSION.encode())
+    elif evenement in ("PreToolUse", "ConfigChange"):
+        assert vu[:2] == (2, b"")
+        assert vu[2].decode().startswith("sophia: refus")
+    else:
+        assert vu == (0, b"", b"")

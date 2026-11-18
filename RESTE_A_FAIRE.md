@@ -1,15 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@692458d ; V0-3e1 sur branche). **Etat present** : V0-3 EN COURS, V0-3b, c, d1, d2a, d2b,
-> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. **V0-3d2b fusionne (PR #58) et correctif F_SEAL
-> fusionne (PR #60, 48f3827, CI verte, garde d'import jouee sur runner) : V0-3d deployable, rien n'est deploye.**
-> **V0-3e1 (crochet + journal + borne `RENDU_MAX`, inerte) : termine et valide, en PR, NON fusionne**
-> (branche `v0-3e-reinjection`) ; **puis V0-3e2** (rendu + lanceur). Prealable de la personne : creer
-> `/srv/sophia/memoire` (absent sur la VM), requis avant les mesures VM de e2. Chantier « Outil de rotation root du journal »
-> ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code entierement fusionne (PR #1 a #40), non
-> deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a main@a0b042d** (moteur 2.1.322 ;
-> managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne.
-> Reste aussi `re._cache` (lot a part).
+> Mis a jour le 2026-11-18 (main@30c4901). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
+> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, **NON commite, NON fusionne** ;
+> branche `v0-3e2-rendu-lanceur` ; **PR brouillon jusqu'a la mesure VM des deux hooks SessionStart**). Prealable
+> de la personne : creer `/srv/sophia/memoire` (sophia:sophia 0700, absent sur la VM). Chantier
+> « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
+> entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
+> main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
+> managed) : a la personne. Reste aussi `re._cache` (lot a part).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -36,7 +35,7 @@
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
   - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1, d2a et d2b fusionnes, non deployes). **V0-3e**
-    reinjection, **decoupee en e1 / e2** (voir « Restes ouverts de V0-3 »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
+    reinjection, **decoupee en e1 (fusionne, PR #62, non deploye) / e2** (voir « Restes ouverts de V0-3 »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
     - **V0-3d2a** (oubli anticipe) : PR #56 (638a955, 2026-11-17) integree a main, **non deploye** ; entree
       archivee. L'attente du verrou memoire (10 s) a ete mesuree sur la VM le 2026-11-18 : ~0,5 s
@@ -132,27 +131,34 @@
       ajoutee ; course PRESENT entre deux dates resolue en doublon : deux resumes simultanes de la
       meme session sont documentes (EXPLOITATION §3.14, Limites connues), a mesurer en vrais
       processus sur la VM (non mesure).
-      processus sur la VM.
-    - **V0-3e1** (crochet + journal + borne, **inerte**, termine et valide ; branche `v0-3e-reinjection`,
-      **non commite, non fusionne**) : `crochet_claude_code.py` (`--memoire` en 8e element d'argv,
-      `_rendre_memoire`, `_debut_memoire`, `SOUVENIRS_SESSION` = 5), `journal.py` (`debut_memoire`,
-      motifs `memoire_*`, `Comptes`), `souvenirs.py` (`RENDU_MAX` = 3851, `TROP_LONG` : decision K1, un
-      souvenir dont le rendu echappe depasse la place est refuse a l'ecriture et ecarte a la relecture),
-      DOMAINE/EXPLOITATION. Aucun hook ne porte encore `--memoire`. Decisions : Q-A N = 5, Q-B s'arreter au
-      premier souvenir qui ne tient pas, Q-D `--sans-memoire` = aucun hook, K1 par la borne.
-      Residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre verrou du journal, deux
-      hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4 (perte marginale
-      d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par `object.__new__` non
-      revalide par `ecrire_souvenir` (C3, non atteint par `src`).
-    - **V0-3e2** (rendu + lanceur) : **a faire**, apres e1. `rendre_hooks(memoire=...)` (second hook
-      SessionStart), lanceur `--memoire PATH` | `--sans-memoire` (exactement une), sonde de la memoire,
-      refus `$`, doc exploitation. **PR en brouillon tant que la mesure VM des deux hooks SessionStart
-      n'est pas faite** : presence des deux, ordre, fusion d'argv, compact et RC, **et separation des deux
-      contextes** (les deux en-tetes disent « derniere ligne : comptes »). Questions a poser : Q-E
-      (avertissement DOUBLON a stderr du lanceur), Q-F (filtrer par `sessions_oubliees` ; rec. non).
-      Bancs a ecrire : aller-retour `rendre_hooks` memoire -> `_arguments` (N4, un hook rendu mais
-      refuse en silence par le crochet) ; C10 : PermissionRequest/PreToolUse/ConfigChange sous `--memoire`
-      rendent leur refus habituel (echec ferme), pas « rien ».
+    - **V0-3e1** (fusionne, PR #62, c8483e0 ; **non deploye**, son deploiement rejoint celui de V0-3d ; aucun hook
+      ne porte encore `--memoire`) : residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre
+      verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
+      (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
+      `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
+    - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste et relu, NON commite, NON fusionne** (branche
+      `v0-3e2-rendu-lanceur`, base main@30c4901) ; sera livre en **PR BROUILLON** tant que la mesure VM des
+      deux hooks n'est pas faite. Quatre passes hostiles (budget 3 annonce, depassement accepte par la
+      personne ; echelle C3, C3, C2, C5 : declin, clos). Porte pre-commit : 10536 verts, 0 rouge.
+      **Livre dans l'arbre** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
+      sorties, argv `--memoire`), propage par `rendre_settings_projet` et `rendre_profil` ; lanceur :
+      `--memoire PATH` | `--sans-memoire`, exactement un requis (`--sans-memoire` = aucun hook) ; `sonder_memoire`
+      avec gardes B9 (disjonction de huit interdits, par le texte puis par l'identite) et `_exiger_parent_sur`
+      (parent non remplacable) ; refus `$` ; avertissement stderr sur `DOUBLON` seul (Q-E) ; frontiere UTF-8
+      unique de ce qui atteint le moteur (argv, environnement, fichiers rendus) ; refus d'encodage des
+      fichiers non UTF-8 (`_exiger_encodage_utf8`) et d'une locale transmise non UTF-8 ; controle du cwd
+      apres `fchdir` (`_exiger_courant_designe`) ; descripteurs 0/1/2 rouverts sur `/dev/null` s'ils sont
+      fermes ; refus habituel (echec ferme) de PermissionRequest/PreToolUse/ConfigChange sous `--memoire`.
+      Decisions de la personne : **Q-E oui** (DOUBLON seul, code de sortie inchange, aucun nom/date/session
+      dans le message) ; **Q-F non** (la relecture ne filtre pas par `sessions_oubliees`, a rouvrir avec l'outil
+      de rotation).
+      **Ce qui bloque la fusion** : (1) mesure VM des deux hooks SessionStart : presence des deux, ordre (3
+      essais), fusion d'argv, `/compact`, RC, **separation des deux `additionalContext`** (les deux en-tetes
+      disent « derniere ligne : comptes ») ; (2) prealable de la personne : creer `/srv/sophia/memoire`
+      (sophia:sophia 0700). Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
+      `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus
+      strictes que necessaire : `LC_ALL=UTF-8`, noms sans `.jeu`) et §1.
+      **Incident passe 2** : session du moteur ouverte par erreur, reste efface sur accord de la personne.
     - **Q-C `RESUME_MAX`** (2000 aujourd'hui) : **en attente** d'une mesure de 3 a 5 vrais souvenirs sur la
       VM (apres 2026-11-20 19:00 et deploiement F_SEAL) ; decision avant le premier souvenir reel deploye.
       Elle ne regle plus K1 (ferme par `RENDU_MAX`) mais le nombre de souvenirs injectes (rec. 800 ; garder
@@ -935,6 +941,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
+- [ ] **Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** (hors lot V0-3e2, lot a part) : seul le lanceur de Sophia
+  les porte (`lanceur._exiger_encodage_utf8`, `_exiger_transmis_utf8`) ; `lecteur_claude_code` et `resumeur_claude_code` ne les appellent pas. Non commence.
+- [ ] **Messages preexistants qui citent un chemin en clair** (hors lot V0-3e2) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
+- [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot V0-3e2) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
+- [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot V0-3e2) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
 - **Dette : `tests.unites` du manifeste trop large** (V0-3e1 : delta = quasi toute la suite, 10 084 bancs ; a completer pour crochet/journal ; `atelier-tests.py delta -- <fichier>` relance tout `tests/` ; `claude-security` non lance sur V0-3e1) : `{"src/sophia/": "tests/"}` rattache
   tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
   (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a ; le delta de c3 a couru ~7990 bancs, 232 s, soit quasi toute la suite). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.

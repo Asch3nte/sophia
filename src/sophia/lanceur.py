@@ -10,6 +10,7 @@ la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
 """
 
 import argparse
+import codecs
 import errno
 import fcntl
 import json
@@ -41,6 +42,7 @@ from sophia.agents import (
 )
 from sophia.disjonction import (
     LancementRefuse,
+    _ascendance,
     _cause,
     _exiger_disjoint,
     _exiger_disjoint_par_identite,
@@ -67,6 +69,7 @@ from sophia.repertoires import (
     exiger_repertoire_prive,
     ouvrir_repertoire,
 )
+from sophia.souvenirs import CodeIllisible, SouvenirIllisible, relire_souvenirs
 
 MARQUEURS_PROPRES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".git", ".mcp.json")
 MARQUEURS_ANCETRES = (*MARQUEURS_PROPRES, ".claude")
@@ -989,6 +992,7 @@ def commande_crochet() -> tuple[str, ...]:
     # `command` du hook : meme refus que `_exiger_sans_dollar`, sans la valeur.
     if "$" in sys.executable:
         raise LancementRefuse("interpreteur : `$` interdit dans le chemin")
+    _exiger_utf8("interpreteur", sys.executable)
     return (sys.executable, "-I", "-m", MODULE_CROCHET)
 
 
@@ -1278,6 +1282,145 @@ def _exiger_sans_dollar(chemins: Iterable[tuple[str, Path]]) -> None:
             raise LancementRefuse(f"{argument} : `$` interdit dans le chemin")
 
 
+def _exiger_utf8(argument: str, texte: str) -> None:
+    """`LancementRefuse` nommant `argument`, jamais la valeur, si `texte` n'a pas
+    d'encodage UTF-8 strict (un octet invalide du nom, rendu par `os.fsdecode` en
+    substitut `\\udcXX`). N'ecrit rien.
+
+    Ne vaut que si l'encodage des fichiers de Python est UTF-8 : sous une locale
+    ISO-8859-1 (`LANG=fr_BE`), tout octet se decode, aucun substitut n'apparait et ce
+    refus ne voit plus rien (H3-1, passe hostile 3 V0-3e2, mesure du relecteur ;
+    `sys.getfilesystemencoding()` = `iso8859-1` sous `LC_ALL=fr_BE.iso88591`, mesure
+    ici, Python 3.14). `main` refuse donc d'abord cet encodage
+    (`_exiger_encodage_utf8`) ; un appelant qui passe outre `main` doit en faire
+    autant.
+
+    Les profils s'ecrivent en UTF-8 strict (`open(..., encoding="utf-8")`, lu :
+    `_remplacer_profil`) : sans ce refus, l'echec viendrait sous verrou, par un message
+    qui ne nomme aucune option (mesure H1 de la passe hostile 1 V0-3e2).
+    """
+    if not _encodable(texte):
+        raise LancementRefuse(f"{argument} : chemin non UTF-8")
+
+
+def _encodable(texte: str) -> bool:
+    try:
+        texte.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+# Variables que le lanceur pose d'apres une option : leur refus nomme l'option.
+_OPTION_DE_VARIABLE = {"CLAUDE_CONFIG_DIR": "--config-dir"}
+# Les variables de locale, celles que liste `locale` (glibc, mesure le 2026-11-18) :
+# seules elles sont jugees par `_locale_utf8`. Un autre `LC_*` conserve
+# (`LC_TERMINAL`, que des terminaux envoient par ssh) n'est pas une locale.
+_VARIABLES_DE_LOCALE = frozenset(
+    {
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "LC_COLLATE",
+        "LC_MONETARY",
+        "LC_MESSAGES",
+        "LC_PAPER",
+        "LC_NAME",
+        "LC_ADDRESS",
+        "LC_TELEPHONE",
+        "LC_MEASUREMENT",
+        "LC_IDENTIFICATION",
+    }
+)
+# Locales sans jeu de caracteres a juger : vide (ignoree, comme absente : sous
+# `LC_ALL=` et `LANG=fr_BE.iso88591`, Python prend iso8859-1), `C` et `POSIX`
+# (Python y passe en mode UTF-8, `-I` compris, et Node decode l'environnement en
+# UTF-8 : mesures le 2026-11-18, Python 3.14.10, Node 22.23.1 ; argv : mesure du
+# relecteur sous `fr_BE.iso88591`, H3-1).
+_LOCALES_SANS_JEU = frozenset({"", "C", "POSIX"})
+
+
+def _locale_utf8(valeur: str) -> bool:
+    """Vrai si `valeur`, nom de locale `langue[_territoire][.jeu][@modificateur]`,
+    designe le jeu UTF-8, ou est l'une des `_LOCALES_SANS_JEU`. Sans `.jeu`
+    (`fr_BE`), le jeu est celui par defaut de la locale, ISO-8859-1 pour `fr_BE`
+    (H3-1, mesure du relecteur) : refuse. Le jeu est compare normalise comme le fait
+    glibc pour `UTF-8` / `utf8` : casse et ponctuation ignorees (non verifie dans
+    les sources de glibc ; `fr_BE.utf8` est le nom liste par `locale -a`)."""
+    if valeur in _LOCALES_SANS_JEU:
+        return True
+    _, point, jeu = valeur.partition("@")[0].rpartition(".")
+    return bool(point) and re.sub(r"[^0-9a-z]", "", jeu.lower()) == "utf8"
+
+
+def _exiger_transmis_utf8(
+    repertoire: Path,
+    commande: Sequence[str],
+    environnement: Mapping[str, str],
+    *,
+    profils: Iterable[tuple[str, ProfilRendu]],
+    settings: str,
+) -> None:
+    """La frontiere : tout ce que le lancement transmet au moteur s'encode en UTF-8
+    strict, sinon `LancementRefuse`, jamais la valeur. N'ecrit rien ; appelee une
+    fois, tout rendu, avant le premier verrou (`preparer_lancement`).
+
+    Le moteur decode en UTF-8 avec remplacement : `CLAUDE_CONFIG_DIR` a l'octet
+    `\\xff` lui fait ouvrir, et creer en 0755, un `config\\ufffd` que le lanceur
+    n'a ni verifie ni ferme (H2-1, passe hostile 2 V0-3e2, moteur 2.1.327, mesure du
+    relecteur, non refaite ici). Profils et reglages, eux, s'ecrivent en UTF-8 strict
+    (`_remplacer_profil`, `_ecrire_settings`, lu) et echoueraient sous verrou. D'ou un refus sur ce qui est
+    transmis, non sur des options enumerees : le repertoire de la session (`cwd` de
+    `executer` et de `--version`), l'environnement entier (noms et valeurs, variables
+    conservees de `base` comprises), `commande`, pour chaque profil ses chemins
+    relatifs et ses contenus, et `settings`, les reglages utilisateur qu'ecrit
+    `ecrire_profil` (celui du Lecteur n'en ecrit pas, `ecrire_profil_lecteur`, lu).
+
+    Messages : `<option> : chemin non UTF-8` quand l'element vient d'une option
+    (repertoire d'execution, `CLAUDE_CONFIG_DIR`), sinon un nom stable :
+    `environnement <NOM> : non UTF-8` (`environnement : nom non UTF-8` si le nom
+    lui-meme ne s'encode pas), `moteur : chemin non UTF-8`, `<profil> : non UTF-8`,
+    `settings.json : non UTF-8`. Une variable de locale transmise
+    (`_VARIABLES_DE_LOCALE`) dont le jeu n'est pas UTF-8 est refusee
+    `environnement <NOM> : locale non UTF-8`, apres le controle de sa valeur : le
+    moteur et le crochet en heriteraient (H3-1, passe hostile 3 V0-3e2).
+
+    Le controle porte sur la chaine Python, pas sur les octets transmis : il ne vaut
+    que sous un encodage des fichiers UTF-8, qu'exige `main`
+    (`_exiger_encodage_utf8`) avant cette frontiere. Les refus nommes plus tot (`_verifier_chemins`,
+    `sonder_memoire`, `commande_crochet`) restent : ils precedent les autres gardes
+    de ces chemins et servent aussi au Lecteur ; ce refus-ci en est le filet, et la
+    seule garde de ce qui n'est pas une option.
+    """
+    _exiger_utf8("--repertoire-execution", str(repertoire))
+    for nom in sorted(environnement, key=lambda nom: nom not in _OPTION_DE_VARIABLE):
+        if not _encodable(nom):
+            raise LancementRefuse("environnement : nom non UTF-8")
+        if nom in _OPTION_DE_VARIABLE:
+            _exiger_utf8(_OPTION_DE_VARIABLE[nom], environnement[nom])
+        elif not _encodable(environnement[nom]):
+            raise LancementRefuse(f"environnement {nom} : non UTF-8")
+        elif nom in _VARIABLES_DE_LOCALE and not _locale_utf8(environnement[nom]):
+            raise LancementRefuse(f"environnement {nom} : locale non UTF-8")
+    for rang, argument in enumerate(commande):
+        _exiger_utf8("moteur" if rang == 0 else "argument du moteur", argument)
+    for libelle, profil in profils:
+        for relatif, contenu in profil.fichiers_execution.items():
+            if not (_encodable(relatif) and _encodable(contenu)):
+                raise LancementRefuse(f"{libelle} : non UTF-8")
+    if not _encodable(settings):
+        raise LancementRefuse(f"{SETTINGS_UTILISATEUR} : non UTF-8")
+
+
+def _exiger_encodable(chemins: Iterable[tuple[str, Path]]) -> None:
+    """Soeur de `_exiger_sans_dollar`, sur les memes chemins : refus `_exiger_utf8`
+    de chacun, resolu comme `rendre_hooks` le recoit. N'ecrit rien."""
+    for argument, chemin in chemins:
+        _exiger_utf8(argument, str(_resoudre(chemin)))
+
+
 def _verifier_chemins(
     execution: Path,
     lecteur: Path,
@@ -1300,17 +1443,18 @@ def _verifier_chemins(
     (`_exiger_parent_sur`) ; celui du journal a sa propre garde
     (`exiger_journal_protege`).
 
-    Avant tout cela, `_exiger_sans_dollar` : les chemins qu'un hook porte ne
-    contiennent pas `$`.
+    Avant tout cela, `_exiger_sans_dollar` et `_exiger_encodable` : les chemins qu'un
+    hook porte (les deux repertoires d'execution, le journal, les sorties) ne
+    contiennent pas `$` et s'encodent en UTF-8 strict.
     """
-    _exiger_sans_dollar(
-        (
-            ("--repertoire-execution", execution),
-            ("--repertoire-lecteur", lecteur),
-            ("--journal", journal),
-            ("--sorties", sorties),
-        )
+    portes = (
+        ("--repertoire-execution", execution),
+        ("--repertoire-lecteur", lecteur),
+        ("--journal", journal),
+        ("--sorties", sorties),
     )
+    _exiger_sans_dollar(portes)
+    _exiger_encodable(portes)
     meme_execution = verifier_repertoire_execution(
         execution, depot=depot, home=home, contenu=CONTENU_EXECUTION_SOPHIA
     )
@@ -1401,6 +1545,157 @@ def _verifier_chemins(
         meme_magasin,
         meme_sorties,
     )
+
+
+OPTION_MEMOIRE = "--memoire"
+
+
+def _exiger_memoire_a_l_ecart(
+    chemin: Path, interdits: Iterable[tuple[str, Path]]
+) -> None:
+    """Les gardes des autres chemins, appliquees a `chemin` (`--memoire`), avec des
+    messages qui ne portent aucun chemin : ceux de `_exiger_disjoint`,
+    `_exiger_disjoint_par_identite` et `_exiger_parent_sur` les nomment (lu).
+
+    Disjonction (B9) contre chacun des `interdits` (nom, chemin resolu), par le texte
+    puis par identite, l'interdit nomme par son option ; puis le premier ancetre
+    present, ni a un autre compte que root et celui-ci, ni inscriptible par le groupe
+    ou les autres. Un refus nait d'une `OSError` (stat d'un niveau) si et seulement
+    s'il en porte la cause (`raise ... from erreur`, lu dans les trois) : c'est ce qui
+    distingue « illisible » ici. L'ascendance de `chemin` est lue d'abord, seule : une
+    `OSError` y est « illisible » pour `--memoire` ; celle qui vient ensuite de la
+    comparaison est celle de l'ascendance de l'interdit, nommee par lui (`<nom>
+    illisible`), jamais imputee a `--memoire` (S1, relecture normale V0-3e2).
+    """
+    try:
+        _ascendance(chemin, OPTION_MEMOIRE)
+    except LancementRefuse as refus:
+        raise LancementRefuse(
+            f"{OPTION_MEMOIRE} : illisible ({_cause(refus.__cause__)})"
+        ) from None
+    for nom, interdit in interdits:
+        try:
+            _exiger_disjoint(chemin, (interdit,))
+        except LancementRefuse:
+            raise LancementRefuse(f"{OPTION_MEMOIRE} : recoupe {nom}") from None
+        try:
+            _exiger_disjoint_par_identite(OPTION_MEMOIRE, chemin, ((nom, interdit),))
+        except LancementRefuse as refus:
+            if isinstance(refus.__cause__, OSError):
+                raise LancementRefuse(
+                    f"{OPTION_MEMOIRE} : {nom} illisible ({_cause(refus.__cause__)})"
+                ) from None
+            raise LancementRefuse(
+                f"{OPTION_MEMOIRE} : recoupe {nom} sous un autre nom (casse ou "
+                "montage de l'interdit ou d'un ancetre)"
+            ) from None
+    try:
+        _exiger_parent_sur(OPTION_MEMOIRE, chemin)
+    except LancementRefuse as refus:
+        if isinstance(refus.__cause__, OSError):
+            raise LancementRefuse(
+                f"{OPTION_MEMOIRE} : parent illisible ({_cause(refus.__cause__)})"
+            ) from None
+        raise LancementRefuse(
+            f"{OPTION_MEMOIRE} : parent modifiable par un autre compte que root ou "
+            "celui-ci ; le donner a root ou a ce compte, sans ecriture pour le "
+            "groupe ni les autres"
+        ) from None
+
+
+def sonder_memoire(
+    memoire: Path, *, interdits: Iterable[tuple[str, Path]]
+) -> tuple[Path, int]:
+    """Le chemin de `memoire` que le hook portera, et le nombre de noms `DOUBLON`
+    qu'y voit la relecture ; sinon `LancementRefuse` nommant `--memoire`, jamais la
+    valeur. Lecture seule : rien n'est cree, verrouille, ni lu hors du listage.
+
+    Les ancetres sont resolus, pas le dernier composant : un lien a sa place est
+    refuse ici (code `memoire`), comme le crochet le refuserait a chaque session
+    (`repertoires.ouvrir_repertoire`, `O_NOFOLLOW` au dernier composant, lu), au lieu
+    d'etre suivi puis porte resolu au hook. Un dernier composant `..` reste tel quel
+    et se refuse de meme (`EINVAL`, meme fonction). `$` : le refus de
+    `_exiger_sans_dollar`, sur ce chemin-ci, sans le resoudre de nouveau : le refus
+    de `disjonction._resoudre` nommerait la valeur (lu). Puis les gardes des autres
+    chemins (`_exiger_memoire_a_l_ecart`) : disjonction contre `interdits` (nom,
+    chemin resolu), parent sur (decision de la personne, registre `sophia-v0-3`,
+    V0-3e2).
+
+    Puis `souvenirs.relire_souvenirs(maximum=0)` : il ouvre le repertoire, l'exige
+    prive et au compte, le liste (au plus `MAX_ENTREES` noms) et n'ouvre aucun
+    souvenir : sa boucle sort au rang 0, `len(souvenirs) == maximum` (lu,
+    `relire_souvenirs`). Les `DOUBLON` sont classes au listage (`_candidats`, lu) :
+    ils sont vus. Ne sont pas vus : un ecart qui tient au contenu d'un fichier, ni une
+    `OSError` d'ENTREE (`EACCES` apres un `chmod`, `EIO`), puisqu'aucune entree n'est
+    ouverte : le crochet, lui, les rencontre, abandonne alors toute la relecture et
+    le signale (`memoire_panne`, ligne `debut_memoire`) a chaque session ; la sonde
+    peut donc accepter une memoire que le crochet refusera (S2, relecture normale
+    V0-3e2 ; residu assume). Tout refus du repertoire est un refus du lancement, son
+    code `CodeIllisible` seul au message, suivi du nom de l'errno pour
+    `memoire_panne` ; une `OSError` du listage est `memoire_panne`, sans son texte,
+    qui porterait le chemin.
+
+    Avant la relecture : le chemin s'encode en UTF-8 strict (`_exiger_utf8`, comme les
+    autres chemins rendus) ; un dernier composant lien est refuse `memoire`, avant
+    les gardes, dont l'identite suit les liens (`os.stat`) et l'aurait annonce comme un
+    recoupement sous un autre nom. Apres elle : le repertoire doit etre lisible ET
+    traversable par ce processus (`os.access`, `effective_ids=True`), `memoire` sinon :
+    un `0600` ou `0400` passe la relecture a `maximum=0` (le listage ne demande que
+    la lecture) mais le crochet ne peut ensuite ouvrir aucun souvenir (H2, passe
+    hostile 1 V0-3e2 ; mesure du relecteur, test_h4.py).
+    """
+    try:
+        absolu = memoire.absolute()
+        chemin = absolu.parent.resolve() / absolu.name
+    except (OSError, RuntimeError) as erreur:
+        raise LancementRefuse(f"{OPTION_MEMOIRE} : chemin irresolvable") from erreur
+    if "$" in str(chemin):
+        raise LancementRefuse(f"{OPTION_MEMOIRE} : `$` interdit dans le chemin")
+    _exiger_utf8(OPTION_MEMOIRE, str(chemin))
+    try:
+        est_lien = stat.S_ISLNK(os.lstat(chemin).st_mode)
+    except OSError:
+        est_lien = False  # absent ou illisible : les gardes et la relecture le diront
+    if est_lien:
+        raise LancementRefuse(f"{OPTION_MEMOIRE} : {CodeIllisible.MEMOIRE.value}")
+    _exiger_memoire_a_l_ecart(chemin, interdits)
+    try:
+        releve = relire_souvenirs(chemin, maximum=0)
+    except SouvenirIllisible as refus:
+        cause = (
+            "" if refus.errno is None else f" {errno.errorcode.get(refus.errno, '?')}"
+        )
+        raise LancementRefuse(f"{OPTION_MEMOIRE} : {refus.code.value}{cause}") from None
+    except OSError as erreur:
+        raise LancementRefuse(
+            f"{OPTION_MEMOIRE} : {CodeIllisible.MEMOIRE_PANNE.value}"
+            f" {errno.errorcode.get(erreur.errno, '?')}"
+        ) from None
+    if not os.access(chemin, os.R_OK | os.X_OK, effective_ids=True):
+        raise LancementRefuse(f"{OPTION_MEMOIRE} : {CodeIllisible.MEMOIRE.value}")
+    doublons = sum(1 for ecart in releve.ecartes if ecart.code is CodeIllisible.DOUBLON)
+    return chemin, doublons
+
+
+def avertir_doublons(doublons: int) -> None:
+    """Sur stderr, si `doublons` > 0 : le compte seul, ni nom, ni date, ni session
+    (decision Q-E de la personne, registre `sophia-v0-3`, 2026-11-18). Le lancement
+    continue : chaque session les ecarte encore (`DOUBLON`, ligne de comptes)."""
+    if not doublons or sys.stderr is None:
+        return
+    # Au mieux : stderr ferme (`EBADF` a l'ecriture, `ValueError` si l'objet est ferme)
+    # ne fait pas echouer le lancement ; jamais sur stdout (`print(file=None)` y
+    # ecrirait, d'ou le test de `None`). Mesure du silent-failure-hunter (S3), non
+    # refaite ici.
+    try:
+        print(
+            f"sophia : avertissement : {OPTION_MEMOIRE} : {doublons} nom(s) en"
+            " doublon, ecarte(s) a chaque relecture",
+            file=sys.stderr,
+            flush=True,
+        )
+    except OSError, ValueError:
+        pass
 
 
 class VerrouRemplace(LancementRefuse):
@@ -1621,6 +1916,30 @@ def _exiger_ancre_designee(ancre: int, verrou: int, repertoire: Path) -> None:
     raise refus
 
 
+def _exiger_courant_designe(repertoire: Path) -> None:
+    """`RepertoireRemplace` si le repertoire courant n'a plus `repertoire` pour
+    chemin, compare en octets. Appele par `executer` juste apres `fchdir`.
+
+    `_exiger_ancre_designee` ne suit pas de lien au dernier composant seulement : un
+    ancetre renomme sous un nom non UTF-8 et remplace par un lien vers lui passe, et
+    le moteur demarre avec un `getcwd` que la frontiere n'a pas vu (H3-2, passe
+    hostile 3 V0-3e2, mesure du relecteur pendant `--version`, non refaite ici). Le
+    chemin de `getcwd` est celui du noyau, sans lien : `repertoire` l'est aussi
+    (`verifier_repertoire_execution` rend le chemin resolu, lu). Un repertoire supprime
+    apres `fchdir` (`rmdir` du cwd : `getcwd` en `FileNotFoundError`, errno 2,
+    attrape ; mesure de la passe hostile 4, non refaite ici) est refuse de meme. Ce qui
+    renomme entre ce controle et `exec` n'est pas vu.
+    """
+    try:
+        courant = os.getcwdb()
+    except FileNotFoundError as erreur:
+        raise RepertoireRemplace(
+            f"repertoire d'execution deplace : {repertoire}"
+        ) from erreur
+    if courant != os.fsencode(repertoire):
+        raise RepertoireRemplace(f"repertoire d'execution deplace : {repertoire}")
+
+
 def preparer_lancement(
     repertoire_execution: Path,
     config_dir: Path,
@@ -1629,6 +1948,7 @@ def preparer_lancement(
     repertoire_lecteur: Path,
     magasin: Path,
     sorties: Path,
+    memoire: Path | None,
     depot: Path,
     home: Path,
     base: Mapping[str, str],
@@ -1673,9 +1993,26 @@ def preparer_lancement(
     journal (inevitable : `--version` d'abord) : « refus avant ecriture » ne vaut que
     pour la premiere passe.
 
+    Tout rendu, environnement et commande construits, avant le premier verrou :
+    `_exiger_transmis_utf8`, un refus si ce qui sera transmis au moteur ne s'encode
+    pas en UTF-8 strict.
+
     `valeurs_et_style` : la section que rend `lire_valeurs_et_style`, deja lue ;
     ajoutee au prompt du profil sophia seul (`avec_valeurs_et_style`), vide : pas de
     section.
+
+    `memoire` : le repertoire de memoire (`--memoire`), ou `None` (`--sans-memoire`),
+    sans defaut. Donne, il est tenu a l'ecart des autres chemins resolus (disjonction,
+    parent sur) et sonde apres la premiere passe des chemins, avant tout
+    verrou et toute ecriture (`sonder_memoire`, lecture seule, ne le cree jamais) ;
+    un refus n'a rien laisse. Des noms en doublon s'annoncent sur stderr a ce moment,
+    verrou non pris (`avertir_doublons`), et le lancement continue. Le profil sophia
+    porte alors le second hook `SessionStart` (`rendre_hooks`). La memoire n'entre
+    pas dans la revalidation sous verrou : la sonde avertit tot, elle ne garde rien.
+    Le verrou du lancement ne protege pas la memoire, que `sophia-resumer` et
+    `sophia-oublier` changent sous le leur (`souvenirs.verrouiller_memoire`) a tout
+    moment de la session ; le crochet la rouvre, l'exige privee et la relit a chaque
+    `SessionStart`, en echec ferme signale (`crochet_claude_code._rendre_memoire`).
     """
     chemins = _verifier_chemins(
         repertoire_execution,
@@ -1689,6 +2026,21 @@ def preparer_lancement(
         settings=rendre_settings_utilisateur(),
     )
     verifier_confiance_dossier(chemins.config, execution=chemins.execution)
+    if memoire is not None:
+        memoire, doublons = sonder_memoire(
+            memoire,
+            interdits=(
+                ("--repertoire-execution", chemins.execution),
+                ("--repertoire-lecteur", chemins.lecteur),
+                ("--config-dir", chemins.config),
+                ("--journal", chemins.journal),
+                ("--magasin", chemins.magasin),
+                ("--sorties", chemins.sorties),
+                ("le depot", _resoudre(depot)),
+                ("le home", _resoudre(home)),
+            ),
+        )
+        avertir_doublons(doublons)
     crochet = commande_crochet()
     profil = rendre_profil(
         avec_valeurs_et_style(charger_agents(), valeurs_et_style),
@@ -1697,6 +2049,7 @@ def preparer_lancement(
         execution=chemins.execution,
         journal=chemins.journal,
         sorties=chemins.sorties,
+        memoire=memoire,
     )
     # Sans document : toute lecture est refusee jusqu'a ce que `lancer_lecteur`
     # reecrive le profil pour le document qu'il traite (registre SL4b2, decision A2).
@@ -1709,6 +2062,13 @@ def preparer_lancement(
     )
     environnement = construire_environnement(base, chemins.config)
     commande = construire_commande(environnement)
+    _exiger_transmis_utf8(
+        chemins.execution,
+        commande,
+        environnement,
+        profils=(("profil sophia", profil), ("profil lecteur", profil_lecteur)),
+        settings=profil.settings_utilisateur,
+    )
     ancre: int | None = None
     verrou = prendre_verrou(chemins.execution)
     try:
@@ -1758,7 +2118,10 @@ def executer(lancement: Lancement) -> NoReturn:
     `lancement.repertoire` ne le designe plus (`_exiger_ancre_designee`), refus
     avant tout changement de repertoire. L'ancre est fermee avant `exec` (elle est
     de toute facon `O_CLOEXEC`, `ouvrir_repertoire`) : seul le verrou est herite.
-    Ce qui renomme le repertoire apres `fchdir` n'est pas vu.
+    Apres `fchdir`, le repertoire courant doit encore avoir `lancement.repertoire`
+    pour chemin (`_exiger_courant_designe`) : sinon refus, ancre et verrou fermes,
+    profils deja ecrits laisses tels quels. Ce qui renomme le repertoire ou un
+    ancetre entre ce controle et `exec` n'est pas vu.
 
     `os.open` rend un descripteur ferme par `exec` : sans `os.set_inheritable`, le
     verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python : le
@@ -1773,6 +2136,7 @@ def executer(lancement: Lancement) -> NoReturn:
                 lancement.ancre, lancement.verrou, lancement.repertoire
             )
             os.fchdir(lancement.ancre)
+            _exiger_courant_designe(lancement.repertoire)
         except BaseException as erreur:
             _fermer_sans_masquer(lancement.ancre, erreur)
             raise
@@ -1810,6 +2174,62 @@ def _home() -> Path:
     return home
 
 
+# (descripteur, attribut de `sys`, mode de `open`), dans l'ordre des descripteurs.
+_FLUX_STANDARD = ((0, "stdin", "r"), (1, "stdout", "w"), (2, "stderr", "w"))
+
+
+def rouvrir_flux_standard() -> None:
+    """Rouvre sur /dev/null, heritables, ceux des descripteurs 0, 1 et 2 qui sont
+    fermes, et rend a `sys` l'objet que Python a laisse a `None`. A appeler avant
+    tout `open` durable.
+
+    Sous `sophia ... 2>&-`, Python met `sys.stderr` a `None` et le descripteur 2
+    reste libre (mesure du relecteur, H2-2, passe hostile 2 V0-3e2) : un refus de
+    `main`, `print(file=None)`, partait sur stdout, et le premier `os.open` durable,
+    le verrou, prenait le numero 2 (`os.open` rend le plus petit libre) : le moteur
+    heritait son verrou pour stderr. Un `os.open` de Python n'est pas heritable
+    (PEP 446) : sans `os.set_inheritable`, le descripteur rouvert serait ferme a
+    l'`exec` et le moteur retrouverait le trou. Descripteurs pris par ordre
+    croissant : les plus bas etant ouverts, `os.open` rend celui qui manque ; le
+    `dup2` n'est la que pour le cas contraire. L'objet rendu a `sys` ne ferme pas le
+    descripteur (`closefd=False`). Ce qui est ecrit sur un flux rouvert est perdu.
+    """
+    for descripteur, nom, mode in _FLUX_STANDARD:
+        try:
+            os.fstat(descripteur)
+        except OSError as erreur:
+            if erreur.errno != errno.EBADF:
+                raise
+            ouvert = os.open(os.devnull, os.O_RDWR)
+            if ouvert != descripteur:
+                os.dup2(ouvert, descripteur)
+                os.close(ouvert)
+            os.set_inheritable(descripteur, True)
+        if getattr(sys, nom) is None:
+            # Sans `with` : le flux de `sys` vit jusqu'a la sortie du processus.
+            flux = open(  # noqa: SIM115
+                descripteur, mode, errors="backslashreplace", closefd=False
+            )
+            setattr(sys, nom, flux)
+
+
+def _exiger_encodage_utf8() -> None:
+    """`LancementRefuse` si l'encodage des fichiers de Python n'est pas UTF-8.
+
+    Tous les refus « non UTF-8 » (`_exiger_utf8`, la frontiere) reposent sur les
+    substituts `\\udcXX` qu'un octet invalide laisse sous cet encodage. Sous une
+    locale ISO-8859-1, tout octet se decode : un `--config-dir` a `\\xff` allait a
+    l'exec, et un chemin non ASCII valide (`sortiés`) etait ecrit dans les hooks sous
+    d'autres octets que ceux verifies (H3-1, passe hostile 3 V0-3e2, mesure du
+    relecteur). `C` et `POSIX` donnent UTF-8 (mode UTF-8 de Python, mesure le
+    2026-11-18) ; `PYTHONUTF8=1` aussi, le jeu de la locale transmise est alors juge
+    par la frontiere. Le message est en ASCII : il s'ecrit sous tout jeu de stderr
+    qui etend l'ASCII.
+    """
+    if codecs.lookup(sys.getfilesystemencoding()).name != "utf-8":
+        raise LancementRefuse("encodage des fichiers non UTF-8 (locale)")
+
+
 def main(
     arguments: Sequence[str] | None = None,
     *,
@@ -1819,6 +2239,15 @@ def main(
     lire_attributs: Callable[[Path], int] = lire_attributs_fs,
     parent_modifiable: Callable[[Path], bool] = modifiable_par_le_compte,
 ) -> int:
+    # Avant argparse, qui ecrit sur stderr, et avant tout verrou.
+    rouvrir_flux_standard()
+    # Avant argparse aussi : l'interpreteur decode l'argv a l'amorcage, avant
+    # argparse, qui le consommerait tel quel ; d'ou le refus avant lui.
+    try:
+        _exiger_encodage_utf8()
+    except LancementRefuse as erreur:
+        print(f"sophia : {erreur}", file=sys.stderr)
+        return 1
     analyseur = argparse.ArgumentParser(prog="sophia", description="Lance Sophia.")
     analyseur.add_argument("--repertoire-execution", type=Path, required=True)
     analyseur.add_argument("--config-dir", type=Path, required=True)
@@ -1827,6 +2256,11 @@ def main(
     analyseur.add_argument("--magasin", type=Path, required=True)
     analyseur.add_argument("--sorties", type=Path, required=True)
     analyseur.add_argument("--valeurs-et-style", type=Path, required=True)
+    # L'une ou l'autre, sans defaut (cadrage expert V0-3e, comme `--valeurs-et-style`) :
+    # argparse rend 2 avant tout verrou et toute ecriture si aucune ou les deux.
+    avec_memoire = analyseur.add_mutually_exclusive_group(required=True)
+    avec_memoire.add_argument(OPTION_MEMOIRE, type=Path)
+    avec_memoire.add_argument("--sans-memoire", action="store_true")
     options = analyseur.parse_args(arguments)
     try:
         # Avant tout verrou et toute ecriture : un refus ici n'a rien laisse.
@@ -1839,6 +2273,7 @@ def main(
                 repertoire_lecteur=options.repertoire_lecteur,
                 magasin=options.magasin,
                 sorties=options.sorties,
+                memoire=options.memoire,
                 depot=_depot(),
                 home=_home(),
                 base=os.environ,

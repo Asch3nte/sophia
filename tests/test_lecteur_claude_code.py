@@ -873,6 +873,7 @@ def test_preparer_lancement_de_sophia_pendant_une_lecture_est_refuse(monde):
             repertoire_lecteur=monde.lecteur,
             magasin=monde.magasin,
             sorties=monde.sorties,
+            memoire=None,
             depot=monde.depot,
             home=monde.home,
             base=monde.base,
