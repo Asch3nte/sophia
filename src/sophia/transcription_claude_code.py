@@ -19,7 +19,8 @@ Ce module n'appelle aucun modele, n'ecrit rien, ne journalise rien, ne prend ni
 verrou ni attente (l'horodatage se construit depuis les groupes de `HORODATAGE`, sans
 `datetime.strptime` qui prend `_strptime._cache_lock` : mesure du relecteur, 2026-11-16,
 `verrou_strptime.py`). Le repertoire `projects/<cwd>` est fourni par l'appelant en
-descripteur (V0-3d, depuis le config dir verifie par `lanceur.verifier_config_dir`).
+descripteur ; l'appelant (`resumer`) l'ouvre depuis un config dir qu'il verifie lui-meme
+(`resumer._ouvrir_config`).
 
 `TranscriptionIllisible` ne porte ni chemin ni contenu, et n'en enchaine aucune
 autre. Une `OSError` qui traverse (`stat` ou ouverture, `FileNotFoundError` comprise,
