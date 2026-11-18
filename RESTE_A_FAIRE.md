@@ -6,8 +6,8 @@
 > branche `v0-3e2-rendu-lanceur` ; **PR #64 brouillon jusqu'a `/compact` et Remote Control** ; CI de la PR #64 VERTE sur 05d2e67 apres 2 runs rouges (correctif de tests seuls, SUCCESS, CLEAN, 2026-11-19), puis ec800fb pousse, pre-commit et pre-push verts 10536/0).
 > **Mesure VM faite le 2026-11-19** (presence, ordre, argv, separation : EXPLOITATION §3.12/hook `--memoire`) ; **la VM porte la
 > branche V0-3e2 @05d2e67 (non fusionnee)**, `valeurs_et_style.md` pose (gabarit). **Il bloque encore la fusion** : `/compact`
-> et Remote Control, non mesures (quota hebdomadaire epuise, remise a zero vendredi 2026-11-20 18:59 Europe/Brussels), et la
-> decision de la personne sur la separation (ligne vide, ordre variable). Chantier
+> et Remote Control, non mesures (quota hebdomadaire epuise, remise a zero vendredi 2026-11-20 18:59 Europe/Brussels).
+> Separation des deux contextes (ligne vide, ordre variable) : ACCEPTEE, decision de la personne 2026-11-19. Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
@@ -241,8 +241,8 @@
       presents ; ordre NON stable (1 run memoire puis sorties, 2 runs l'inverse) ; separation par une ligne vide, chaque bloc garde
       son en-tete et sa ligne de comptes (la crainte de concatenation sans delimiteur ne se realise pas) ; memoire vide : en-tete
       et comptes injectes quand meme. **Reste, avant de sortir du brouillon** : `/compact` (reinjection `SessionStart compact`,
-      poids double) et Remote Control, a mesurer apres le 2026-11-20 18:59 (quota) ; **decision de la personne** : separation par
-      ligne vide + ordre variable acceptables (recommandation : oui, chaque bloc est autoporte, rien ne doit dependre de la position). Quatre passes hostiles (budget 3 annonce, depassement accepte par la
+      poids double) et Remote Control, a mesurer apres le 2026-11-20 18:59 (quota). **Separation par
+      ligne vide + ordre variable : ACCEPTEE telle quelle, decision de la personne 2026-11-19** (chaque bloc est autoporte ; aucun separateur a ajouter ; l'ordre des souvenirs dans le bloc memoire reste celui du code, plus recents d'abord). Quatre passes hostiles (budget 3 annonce, depassement accepte par la
       personne ; echelle C3, C3, C2, C5 : declin, clos). Porte pre-commit : 10536 verts, 0 rouge.
       **Livre sur la branche** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
       sorties, argv `--memoire`), propage par `rendre_settings_projet` et `rendre_profil` ; lanceur :
@@ -257,8 +257,7 @@
       dans le message) ; **Q-F non** (la relecture ne filtre pas par `sessions_oubliees`, a rouvrir avec l'outil
       de rotation).
       **Ce qui bloque la fusion** : (1) mesure VM des deux hooks SessionStart : presence des deux, ordre (3
-      essais), fusion d'argv, `/compact`, RC, **separation des deux `additionalContext`** (les deux en-tetes
-      disent « derniere ligne : comptes ») ; (2) prealable de la personne : (a) poser
+      essais), fusion d'argv, `/compact`, RC, (separation des deux `additionalContext` : mesuree et acceptee) ; (2) prealable de la personne : (a) poser
       `/srv/sophia/valeurs_et_style.md` (§3.12), (b) deployer la roue de la branche (`/srv/sophia/memoire` existe deja). Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
       `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus
       strictes que necessaire : `LC_ALL=UTF-8`, noms sans `.jeu`) et §1.
