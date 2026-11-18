@@ -79,5 +79,23 @@ jobs:
         if: steps.m.outputs.install == 'true'
         run: ./.githooks/atelier-gate.sh installation
 
+      # Garde : le Python de la VM est un python-build-standalone, dont `fcntl`
+      # n'expose pas `F_SEAL_*` (mesure VM du 2026-11-18). Le Python gere est
+      # telecharge dans un repertoire du runner propre a cette etape
+      # (`UV_PYTHON_INSTALL_DIR`, variable portee par cette seule etape) : les
+      # `uv run` des portes ne le voient pas et ne le preferent donc pas, quel que
+      # soit l'ordre des etapes. L'interpreteur des portes reste celui du `.venv`
+      # cree par l'etape d'installation (mesure du relecteur : sans `.venv`
+      # prealable, uv prendrait le Python gere telecharge ; ici non verifie sur un
+      # runner).
+      - name: Importer tous les modules sous python-build-standalone
+        if: steps.m.outputs.python == 'true'
+        env:
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/pbs-python
+        run: |
+          uv venv --managed-python --python 3.14 "$RUNNER_TEMP/pbs"
+          uv pip install --python "$RUNNER_TEMP/pbs/bin/python" .
+          "$RUNNER_TEMP/pbs/bin/python" -I .github/importer_tout.py
+
       - name: Executer la porte CI
         run: ./.githooks/atelier-gate.sh ci

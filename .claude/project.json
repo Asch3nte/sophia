@@ -25,6 +25,7 @@
       "src/sophia/transcription_claude_code.py": "tests/test_transcription_claude_code.py",
       "tests/test_transcription_claude_code.py": "tests/test_transcription_claude_code.py",
       "src/sophia/resumeur_claude_code.py": "tests/test_resumeur_claude_code.py",
+      "tests/test_resumeur_claude_code.py": "tests/test_resumeur_claude_code.py",
       "src/sophia/oubli.py": "tests/test_oubli.py",
       "src/sophia/reporter_oublis.py": "tests/test_reporter_oublis.py",
       "tests/test_reporter_oublis.py": "tests/test_reporter_oublis.py",
