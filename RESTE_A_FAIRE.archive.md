@@ -382,3 +382,7 @@
 ### En cours / V0-3 Memoire par resumes, restes ouverts de V0-3 — archive le 2026-11-18
 
 - ~~**V0-3e1** (crochet + journal + borne, **inerte**) : `crochet_claude_code.py` (`--memoire` en 8e element d'argv, `_rendre_memoire`, `_debut_memoire`, `SOUVENIRS_SESSION` = 5), `journal.py` (`debut_memoire`, motifs `memoire_*`, `Comptes`), `souvenirs.py` (`RENDU_MAX` = 3851, `TROP_LONG` : decision K1), DOMAINE/EXPLOITATION. Decisions : Q-A N = 5, Q-B s'arreter au premier souvenir qui ne tient pas, Q-D `--sans-memoire` = aucun hook, K1 par la borne.~~ ✅ **fait** (2026-11-18) — PR #62, c8483e0, merge 30c4901 ; non deploye ; residus N1, N3, K4, C3 et Q-C restent ouverts dans le fichier actif.
+
+### A faire > Autres — archive le 2026-11-19
+
+- ~~**Inodes de /tmp epuises par la suite complete** — remede `tmp_path_retention_policy = "failed"` dans `[tool.pytest.ini_options]` de `pyproject.toml` ; bancs `tests/test_config_pytest.py`. Mesure : +15 inodes par suite complete au lieu de ~220k-440k (constat d'origine 2026-11-16 ; ENOSPC au 3e passage, incident 2026-11-15).~~ ✅ **fait** (2026-11-19) — PR #65, merge `3453d0b` (commit `1b356e1`).
