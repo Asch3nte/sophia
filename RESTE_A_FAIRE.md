@@ -7,7 +7,7 @@
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. Reste aussi `re._cache` (lot a part).
+> managed) : a la personne. `re._cache` : corrige sur la branche `sortie-lecteur-re-cache`, non fusionne (PR a ouvrir).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -904,9 +904,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 - [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
 - **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
-  lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
-  document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
-  niveau du module. A traiter dans un lot a part.
+  lot) : **corrige sur la branche `sortie-lecteur-re-cache`, NON FUSIONNE, PR a ouvrir** :
+  `_iban_present` n'utilise plus `re` (recherche litterale bornee, `_occurrence_bornee`
+  dans `src/sophia/sortie_lecteur.py`) ; bancs `tests/test_sortie_lecteur_cache.py`. Sur
+  `main`, le defaut subsiste jusqu'a la fusion.
+  - [ ] Le volet interning du banc de retention (`interne_delta == 0` dans `_mesurer`) n'a pas
+    de garde positive : ajouter un temoin `sys.intern` que le detecteur doit voir.
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits

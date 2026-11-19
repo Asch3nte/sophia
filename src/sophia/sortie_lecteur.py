@@ -621,7 +621,7 @@ def _textes(
 # ni un voisin non ASCII (`éBE71...`, chiffre pleine chasse) ; passe adverse 2, P2-2,
 # mesure. Sans consequence sur le canal : la valeur rendue reste fixee par
 # l'occurrence choisie, aucun bit de plus que « quelle occurrence, ou null ».
-_HORS_IBAN = "[0-9A-Za-z]"
+_HORS_IBAN = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 
 
 def _graphies_iban(iban: str) -> tuple[str, str]:
@@ -632,10 +632,27 @@ def _graphies_iban(iban: str) -> tuple[str, str]:
 
 
 def _iban_present(source: str, iban: str) -> bool:
-    return any(
-        re.search(rf"(?<!{_HORS_IBAN}){re.escape(graphie)}(?!{_HORS_IBAN})", source)
-        for graphie in _graphies_iban(iban)
-    )
+    return any(_occurrence_bornee(source, graphie) for graphie in _graphies_iban(iban))
+
+
+def _occurrence_bornee(source: str, graphie: str) -> bool:
+    """`graphie` parait dans `source`, sensible a la casse, ni precedee ni suivie d'un
+    caractere de `_HORS_IBAN`. Toute position est essayee, chevauchements compris.
+
+    Recherche litterale, sans `re` : `re.search` et `re.compile` passent par
+    `re._compile`, qui range le motif compile dans les caches du module (`_cache`,
+    `_cache2` ; CPython 3.14 `Lib/re/__init__.py:324-371`, lu), et un motif construit
+    sur l'IBAN y survivrait a l'appel. `str.find` ne retient rien.
+    """
+    debut = source.find(graphie)
+    while debut != -1:
+        fin = debut + len(graphie)
+        if (debut == 0 or source[debut - 1] not in _HORS_IBAN) and (
+            fin == len(source) or source[fin] not in _HORS_IBAN
+        ):
+            return True
+        debut = source.find(graphie, debut + 1)
+    return False
 
 
 def _graphies_communication(communication: str) -> tuple[str, str]:
