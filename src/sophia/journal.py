@@ -327,8 +327,21 @@ def borner(valeur: object, grammaire: re.Pattern[str]) -> str:
     return f"h:{empreinte(valeur)}"
 
 
-def _maintenant() -> str:
+def horodatage_courant() -> str:
+    """L'instant present, a la seconde, en UTC : `%Y-%m-%dT%H:%M:%SZ`.
+
+    L'horodatage `t` par defaut de `Entree` et des points d'entree qui en construisent
+    (`Horodateur`).
+    """
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# L'horodatage `t` d'une entree a construire : `horodatage_courant`, ou un autre pour
+# les bancs. Rien a voir avec l'horloge monotone d'attente de verrou (`horloge`). Une
+# valeur hors grammaire n'est pas corrigee par `Entree`, qui la refuse (`ValueError`) ;
+# `horodatage_de_secours` la remplace par l'heure reelle, pour les lignes de
+# recuperation seulement.
+Horodateur = Callable[[], str]
 
 
 def _borne(valeur: object, grammaire: re.Pattern[str]) -> bool:
@@ -457,6 +470,24 @@ def _horodatage(valeur: object) -> bool:
     return True
 
 
+def horodatage_de_secours(horodater: Horodateur) -> str:
+    """`horodater()` s'il rend un `t` de la grammaire (`_horodatage`), sinon
+    `horodatage_courant()` : pour une ligne qui dit qu'une autre manque ou la corrige,
+    et ne doit pas manquer a son tour pour l'horloge qui vient d'echouer.
+
+    Un seul appel a `horodater`. Ce qu'il leve en `Exception` est absorbe ; le reste
+    (`KeyboardInterrupt`, une alarme d'echeance) traverse. `t` ne decide rien (lu,
+    dans `src/`, par `Entree.__post_init__`, `_ligne` et `_relire` de ce module
+    seuls : validation, serialisation, relecture) : le substituer ne change que
+    l'horodatage de la ligne.
+    """
+    try:
+        valeur = horodater()
+    except Exception:  # noqa: BLE001 - toute panne de l'horloge injectee : le repli.
+        return horodatage_courant()
+    return valeur if _horodatage(valeur) else horodatage_courant()
+
+
 @dataclass(frozen=True)
 class Entree:
     """Une decision a journaliser. Toute valeur hors grammaire leve `ValueError`.
@@ -474,7 +505,8 @@ class Entree:
     (`VERSION_SANS_PRINCIPAL`) n'a pas non plus la cle `erreur` : elle s'y tient a
     `ABSENT`, et `_ligne` ne l'ecrit pas. `comptes` : `None`, ou des `Comptes` bornes
     sur un debut de memoire reussi seulement. Verdict, classe et motif vont ensemble
-    selon l'evenement (`_coherente`).
+    selon l'evenement (`_coherente`). `t` : l'horodatage, `horodatage_courant` par
+    defaut, dans la grammaire de `_horodatage` (date reelle, a la seconde, `Z`).
     """
 
     evenement: Evenement
@@ -489,7 +521,7 @@ class Entree:
     empreinte_entree: str
     tool_use_id: str
     erreur: str | None = ABSENT
-    t: str = field(default_factory=_maintenant)
+    t: str = field(default_factory=horodatage_courant)
     comptes: Comptes | None = None
 
     def __post_init__(self) -> None:

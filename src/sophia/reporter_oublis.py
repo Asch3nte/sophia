@@ -60,10 +60,12 @@ from sophia.depot import (
     _UneFois,
 )
 from sophia.journal import (
+    Horodateur,
     JournalAltere,
     JournalIndisponible,
     Repere,
     ecrire,
+    horodatage_courant,
     sessions_oubliees,
     sessions_oubliees_archive,
 )
@@ -152,7 +154,12 @@ def _jamais(session: str) -> bool:
 
 
 def _reporter(
-    memoire: Path, journal: Path, session: str, *, presente: bool
+    memoire: Path,
+    journal: Path,
+    session: str,
+    *,
+    presente: bool,
+    horodater: Horodateur,
 ) -> tuple[int, int]:
     """Oublie `session` comme `sophia-oublier` ; rend le nombre de copies retirees, et
     parmi elles de celles qui avaient un autre lien dur. Absente du neuf, l'oubli est
@@ -168,7 +175,7 @@ def _reporter(
         oubli = oublier_souvenir(
             memoire,
             session,
-            journaliser=lambda: ecrire(journal, _entree(session)),
+            journaliser=lambda: ecrire(journal, _entree(session, horodater)),
             prevenir=_prevenir,
             anticipable=_jamais if presente else None,
         )
@@ -195,7 +202,7 @@ def _reporter(
     return len(oubli.retires), len(oubli.autres_liens)
 
 
-def _executer(arguments: Sequence[str] | None) -> int:
+def _executer(arguments: Sequence[str] | None, horodater: Horodateur) -> int:
     analyseur = _Analyseur(
         prog=_PROG, description="Reporte les oublis d'un journal archive."
     )
@@ -227,7 +234,11 @@ def _executer(arguments: Sequence[str] | None) -> int:
                 presente = session in presents
                 try:
                     copies, liens = _reporter(
-                        memoire, journal, session, presente=presente
+                        memoire,
+                        journal,
+                        session,
+                        presente=presente,
+                        horodater=horodater,
                     )
                 except _Arret as arret:
                     if arret.ligne is not _Ligne.ABSENTE:
@@ -278,15 +289,23 @@ def _executer(arguments: Sequence[str] | None) -> int:
     return Sortie.REPORTE
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
+def main(
+    arguments: Sequence[str] | None = None,
+    *,
+    horodater: Horodateur = horodatage_courant,
+) -> int:
     """Reporte une fois les oublis d'un journal archive ; rend un code de `Sortie`.
 
     Un seul cadre : toute exception, `KeyboardInterrupt` et `SystemExit` compris, sort
     par `_sortir`. Ne touche ni aux descripteurs ni aux signaux : un banc l'appelle en
     processus sans perdre ses flux. La sortie du processus est `point_d_entree`.
+    `horodater` donne le `t` de chaque ligne d'oubli reportee, comme
+    `oubli.main` (`horodatage_courant` ; un autre ne sert qu'aux bancs). S'il leve ou
+    sort de la grammaire, la session en cours n'a ni ligne ni retrait : c'est le
+    refus d'une exception imprevue, apres les sessions deja reportees.
     """
     try:
-        return _executer(arguments)
+        return _executer(arguments, horodater)
     except _ArgumentsInvalides:
         return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
     except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.

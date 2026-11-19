@@ -6,6 +6,7 @@ Aucun banc n'appelle claude : les entrees sont forgees ici.
 """
 
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -186,7 +187,7 @@ def _brut(donnees):
     return json.dumps(donnees).encode()
 
 
-def _appel(lieux, entree, evenement=PRE, agents=REELLES, principal=None):
+def _appel(lieux, entree, evenement=PRE, agents=REELLES, principal=None, **kw):
     if not isinstance(entree, bytes):
         entree = _brut(entree)
     return traiter(
@@ -196,6 +197,7 @@ def _appel(lieux, entree, evenement=PRE, agents=REELLES, principal=None):
         journal=lieux["journal"],
         agents=agents,
         principal=_session_de(entree) if principal is None else principal,
+        **kw,
     )
 
 
@@ -2808,20 +2810,288 @@ def test_f1_une_imbrication_extreme_est_entree_invalide_par_traiter(lieux, mode)
     assert _verdict_classe_motif(ligne) == ("refuse", "inconnue", "entree_invalide")
 
 
+T_FIXE = "2001-02-03T04:05:06Z"
+
+
+def _compteur_de_temps():
+    """Un `horodater` qui rend une valeur distincte a chaque appel, dans l'ordre."""
+    valeurs = (f"2001-02-03T04:05:{n:02d}Z" for n in range(60))
+    return lambda: next(valeurs)
+
+
+# --- Horloge injectable : `t` de chaque ligne vient de `horodater` -----------------
+
+
+def test_horloge_une_decision_ordinaire_porte_la_valeur_de_horodater(lieux):
+    issue = _appel(lieux, _deleguer(), horodater=lambda: T_FIXE)
+    assert issue.code == 0
+    (ligne,) = _journal(lieux)
+    assert ligne["t"] == T_FIXE
+
+
+def test_horloge_une_valeur_par_ligne_dans_l_ordre(lieux):
+    horodater = _compteur_de_temps()
+    for _ in range(3):
+        _appel(lieux, _deleguer(), horodater=horodater)
+    assert [x["t"] for x in _journal(lieux)] == [
+        "2001-02-03T04:05:00Z",
+        "2001-02-03T04:05:01Z",
+        "2001-02-03T04:05:02Z",
+    ]
+
+
+def test_horloge_la_ligne_d_erreur_interne_porte_la_valeur_de_horodater(lieux):
+    # Un principal hors ensemble : erreur interne, journalisee avec le `t` injecte.
+    issue = _appel(lieux, _deleguer(), principal="inconnu", horodater=lambda: T_FIXE)
+    assert issue.code == 2
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert ligne["t"] == T_FIXE
+
+
+HORS_GRAMMAIRE = [
+    "pas une date",
+    "",
+    "2001-02-03 04:05:06Z",
+    "2001-02-03T04:05:06",
+    "2001-02-03T04:05:06+00:00",
+    "2001-02-03T04:05:06Zx",
+    "2001-02-03T04:05:06Z\n",
+]
+
+
+@pytest.mark.parametrize("valeur", HORS_GRAMMAIRE)
+def test_horloge_une_valeur_hors_grammaire_n_est_jamais_ecrite_la_ligne_d_erreur_a_l_heure_reelle(
+    lieux, valeur
+):
+    avant = _heure_reelle()
+    issue = _appel(lieux, _deleguer(), horodater=lambda: valeur)
+    apres = _heure_reelle()
+    # La ligne primaire (decision) n'est pas ecrite : le refus, jamais un permis.
+    _refuse(issue)
+    assert b'"t":"' + valeur.encode() + b'"' not in _octets_du_journal(lieux)
+    # Seule reste la ligne de recuperation, a l'heure reelle de la grammaire.
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert avant <= ligne["t"] <= apres
+
+
+def _heure_reelle():
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _panne_oserror():
+    raise OSError(5, "horloge du banc")
+
+
+PANNES_D_HORLOGE = {
+    "leve_oserror": _panne_oserror,
+    "leve_valueerror": lambda: (_ for _ in ()).throw(ValueError("horloge")),
+    "rend_non_str": lambda: 20010203040506,
+    "rend_bytes": lambda: T_FIXE.encode(),
+    "rend_none": lambda: None,
+    "hors_grammaire": lambda: "hier",
+}
+
+# Par evenement : (entree, issue attendue quand la ligne primaire n'est pas ecrite).
+ENTREES_PAR_EVENEMENT = {
+    PRE: lambda: _deleguer(),
+    "PermissionRequest": lambda: {
+        **_deleguer(),
+        "hook_event_name": "PermissionRequest",
+    },
+    "PostToolUse": lambda: {**_deleguer(), "hook_event_name": "PostToolUse"},
+    "PostToolUseFailure": lambda: {
+        **_deleguer(),
+        "hook_event_name": "PostToolUseFailure",
+    },
+    "StopFailure": lambda: {
+        "session_id": "5e5510e0-0000-4000-8000-000000000001",
+        "hook_event_name": "StopFailure",
+        "agent_type": "sophia",
+        "error": "rate_limit",
+    },
+}
+JOURNAL_PAR_EVENEMENT = {
+    PRE: "avant_outil",
+    "PermissionRequest": "demande_permission",
+    "PostToolUse": "apres_outil",
+    "PostToolUseFailure": "echec_outil",
+    "StopFailure": "arret_en_erreur",
+}
+
+
+def _issue_d_echec(evenement):
+    if evenement == PRE:
+        return Issue(2, "", "sophia: refus")
+    if evenement == "PermissionRequest":
+        return Issue(0, REFUS_PERMISSION, "")
+    return Issue(0, "", "")
+
+
+@pytest.mark.parametrize("panne", PANNES_D_HORLOGE)
+@pytest.mark.parametrize("evenement", ENTREES_PAR_EVENEMENT)
+def test_horloge_en_panne_la_ligne_primaire_n_est_pas_ecrite_et_l_issue_n_est_jamais_un_permis(
+    lieux, evenement, panne
+):
+    avant = _heure_reelle()
+    issue = _appel(
+        lieux,
+        ENTREES_PAR_EVENEMENT[evenement](),
+        evenement=evenement,
+        horodater=PANNES_D_HORLOGE[panne],
+    )
+    apres = _heure_reelle()
+    assert issue == _issue_d_echec(evenement)
+    # Seule la ligne de recuperation : erreur interne de l'evenement, `t` reel.
+    (ligne,) = _journal(lieux)
+    assert ligne["evenement"] == JOURNAL_PAR_EVENEMENT[evenement]
+    assert ligne["motif"] == "erreur_interne"
+    assert avant <= ligne["t"] <= apres
+
+
+@pytest.mark.parametrize(
+    "evenement", [PRE, "PermissionRequest", "PostToolUse", "PostToolUseFailure"]
+)
+def test_horloge_en_panne_apres_une_bonne_valeur_l_erreur_interne_porte_une_valeur_valide(
+    lieux, evenement
+):
+    # Premier appel en echec, second bon : la ligne de recuperation porte la valeur
+    # de `horodater` quand elle est valide (pas l'heure reelle, pas de perte).
+    appels = iter([None, "2001-02-03T04:05:06Z"])
+
+    def horodater():
+        valeur = next(appels)
+        if valeur is None:
+            raise OSError(5, "horloge du banc")
+        return valeur
+
+    _appel(
+        lieux,
+        ENTREES_PAR_EVENEMENT[evenement](),
+        evenement=evenement,
+        horodater=horodater,
+    )
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert ligne["t"] == "2001-02-03T04:05:06Z"
+
+
+@pytest.mark.parametrize("evenement", ENTREES_PAR_EVENEMENT)
+def test_horloge_chaque_evenement_porte_la_valeur_exacte_de_horodater(lieux, evenement):
+    # R1 : un site par evenement (dont `_arret_en_erreur`), `t` fixe verifie.
+    _appel(
+        lieux,
+        ENTREES_PAR_EVENEMENT[evenement](),
+        evenement=evenement,
+        horodater=lambda: T_FIXE,
+    )
+    (ligne,) = _journal(lieux)
+    assert ligne["evenement"] == JOURNAL_PAR_EVENEMENT[evenement]
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize(
+    "entree",
+    [b"[", b'{"hook_event_name":"StopFailure","error":3}'],
+    ids=["json_illisible", "error_non_chaine"],
+)
+def test_horloge_arret_en_erreur_entree_invalide_porte_la_valeur_de_horodater(
+    lieux, entree
+):
+    _appel(
+        lieux,
+        entree,
+        evenement="StopFailure",
+        principal="sophia",
+        horodater=lambda: T_FIXE,
+    )
+    (ligne,) = _journal(lieux)
+    assert (ligne["evenement"], ligne["motif"]) == (
+        "arret_en_erreur",
+        "entree_invalide",
+    )
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("evenement", [PRE, "PermissionRequest"])
+def test_horloge_entree_invalide_porte_la_valeur_de_horodater(lieux, evenement):
+    _appel(
+        lieux, b"[", evenement=evenement, principal="sophia", horodater=lambda: T_FIXE
+    )
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "entree_invalide"
+    assert ligne["t"] == T_FIXE
+
+
+# S2 : le `fsync` du permis echoue (ligne ecrite, `ecrire` leve JournalIndisponible),
+# puis l'horloge tombe en panne : la ligne corrective ne doit pas etre perdue.
+def _horloge_bonne_puis(panne):
+    appels = []
+
+    def horodater():
+        appels.append(1)
+        if len(appels) == 1:
+            return T_FIXE
+        return panne()
+
+    return horodater
+
+
+@pytest.mark.parametrize("panne", PANNES_D_HORLOGE)
+def test_horloge_s2_fsync_en_echec_puis_horloge_en_panne_la_ligne_corrective_est_ecrite(
+    lieux, monkeypatch, panne
+):
+    entree = _deleguer()
+    _fsync_qui_echoue(monkeypatch, 1)
+    avant = _heure_reelle()
+    issue = _appel(
+        lieux, entree, horodater=_horloge_bonne_puis(PANNES_D_HORLOGE[panne])
+    )
+    apres = _heure_reelle()
+    assert issue == Issue(2, "", REFUS_JOURNAL)
+    permis, refus = _journal(lieux)
+    assert permis["verdict"] == "permis"
+    assert permis["t"] == T_FIXE
+    assert (refus["verdict"], refus["motif"]) == ("refuse", "journal_indisponible")
+    assert refus["tool_use_id"] == permis["tool_use_id"] == entree["tool_use_id"]
+    assert avant <= refus["t"] <= apres
+    # Aucune ligne erreur_interne : l'horloge n'a pas fait basculer l'issue.
+    assert all(x["motif"] != "erreur_interne" for x in _journal(lieux))
+
+
+def test_horloge_la_ligne_corrective_journal_indisponible_porte_la_valeur_de_horodater(
+    lieux, monkeypatch
+):
+    _fsync_qui_echoue(monkeypatch, 1)
+    issue = _appel(lieux, _deleguer(), horodater=_compteur_de_temps())
+    assert issue == Issue(2, "", REFUS_JOURNAL)
+    assert [x["t"] for x in _journal(lieux)] == [
+        "2001-02-03T04:05:00Z",
+        "2001-02-03T04:05:01Z",
+    ]
+
+
+def test_horloge_par_defaut_la_ligne_porte_l_heure_reelle_a_la_grammaire(lieux):
+    _appel(lieux, _deleguer())
+    (ligne,) = _journal(lieux)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ligne["t"])
+
+
 @pytest.mark.parametrize("mode", ["dontAsk", "auto"])
 def test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire(lieux, mode):
     # Propre : ni ligne minimale d'erreur interne (champs « - »), ni mode_refuse. La
     # ligne a la meme forme que celle d'un JSON illisible quelconque.
-    _appel(lieux, b"[")
-    _appel(lieux, _entree_profonde(mode))
+    _appel(lieux, b"[", horodater=lambda: T_FIXE)
+    _appel(lieux, _entree_profonde(mode), horodater=lambda: T_FIXE)
     ordinaire, profonde = _journal(lieux)
     assert profonde["motif"] != "erreur_interne"
-    # `t` (horodatage a la seconde) differe si le passage chevauche une seconde : on
-    # le compare a part, par sa grammaire, et le reste de la ligne a l'identique.
+    # `t` fixe par `horodater` : la ligne entiere se compare, seul `prec` (le chainage,
+    # propre a la position) differe. Plus de dependance au changement de seconde.
     for ligne in (ordinaire, profonde):
-        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ligne["t"])
-    assert {k: v for k, v in profonde.items() if k not in ("prec", "t")} == {
-        k: v for k, v in ordinaire.items() if k not in ("prec", "t")
+        assert ligne["t"] == T_FIXE
+    assert {k: v for k, v in profonde.items() if k != "prec"} == {
+        k: v for k, v in ordinaire.items() if k != "prec"
     }
 
 
