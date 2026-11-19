@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-18 (main@30c4901). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-19 (main@30c4901). PR #65 (retention pytest) ouverte en parallele de V0-3e2. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Prochain lot : V0-3e2** (rendu + lanceur ; a faire ; **PR brouillon jusqu'a la mesure VM des deux
 > hooks SessionStart**). Prealable de la personne : creer `/srv/sophia/memoire` (absent sur la VM). Chantier
@@ -894,13 +894,18 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] Inodes de /tmp epuises par la suite complete — a faire. Constat 2026-11-16 : chaque
-  passage complet laisse ~220k a 440k inodes dans /tmp/pytest-of-aschnt (pytest garde les 3
-  derniers passages ; bancs a 10 000+ entrees, TROP_ENTREES de souvenirs.py) ; /tmp tmpfs a
-  1 048 576 inodes : au 3e passage ENOSPC, porte rouge massive et harnais bloque. Remede
-  durable : `tmp_path_retention_policy = "failed"` dans la config pytest (pyproject.toml,
-  [tool.pytest.ini_options]) ; a faire par implementeur, porte complete ensuite. En
-  attendant : `rm -rf /tmp/pytest-of-aschnt` avant un push si `df -i /tmp` depasse ~50 %.
+- [ ] **Inodes de /tmp epuises par la suite complete** — code ecrit, teste, porte pre-commit verte
+  (10210 bancs, 0 echec), commite `1b356e1`, **PR #65 ouverte, NON fusionnee** (branche
+  `config-pytest-retention`). Remede : `tmp_path_retention_policy = "failed"` dans
+  `[tool.pytest.ini_options]` de `pyproject.toml` ; bancs `tests/test_config_pytest.py`. Mesure :
+  +15 inodes par suite complete au lieu de ~220k-440k. Constat d'origine 2026-11-16 : chaque
+  passage complet laissait ~220k a 440k inodes dans `/tmp/pytest-of-aschnt` (pytest garde les 3
+  derniers passages ; bancs a 10 000+ entrees, TROP_ENTREES de souvenirs.py) ; `/tmp` tmpfs a
+  1 048 576 inodes : au 3e passage ENOSPC (incident 2026-11-15, registre
+  `/home/aschnt/projets/registres/sophia-v0-3.md`). Reste : fusion de la PR #65. Conseil provisoire
+  tant que non fusionne : `rm -rf /tmp/pytest-of-aschnt` avant un push si `df -i /tmp` depasse ~50 % ;
+  meme apres fusion, les anciens repertoires `pytest-N` (passages anterieurs) restent jusqu'a ce que
+  pytest les fasse tourner.
 - **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
   lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
   document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
@@ -912,9 +917,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
-- **Config pytest `tmp_path_retention_policy = "failed"`** (a proposer comme petit lot) : chaque passage
-  de suite laisse ~169k fichiers dans `/tmp` (tmpfs) ; `/tmp` plein le 2026-11-15 (registre
-  `/home/aschnt/projets/registres/sophia-v0-3.md`, « Incident /tmp »). Non commence.
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
 - **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
