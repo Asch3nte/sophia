@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-19 (main@3453d0b). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-19 (main@2cd3aac). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Prochain lot : V0-3e2** (rendu + lanceur ; a faire ; **PR brouillon jusqu'a la mesure VM des deux
 > hooks SessionStart**). Prealable de la personne : creer `/srv/sophia/memoire` (absent sur la VM). Chantier
@@ -701,9 +701,17 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
-- [ ] **Manifeste : unites de tests manquantes** : une trentaine de `tests/test_*.py` n'ont pas d'unite
-  propre dans `tests.unites` ; en toucher un fait du delta la suite entiere. A traiter par un lot
-  manifeste.
+- [ ] **Manifeste : `tests.unites` trop large / unites manquantes** — EN COURS, EN PR, NON FUSIONNE
+  (branche `manifeste-unites-tests`, non commitee au moment de cette ecriture ; registre
+  `registres/sophia-manifeste-unites.md`). Etat : `.claude/project.json` affine (`tests.unites` par
+  unite, `tests.ignorer` sans `*.md`) ; verifie par `delta --liste`. Restent : commit, PR, fusion ;
+  archiver alors (et seulement alors) cette entree. Contexte : `{"src/sophia/": "tests/"}` faisait du
+  delta la suite entiere (~150 s, ~10 000 bancs), et une trentaine de `tests/test_*.py` n'avaient pas
+  d'unite propre.
+- [ ] **Regle de travail durable (manifeste)** : tout nouveau `src/sophia/*`, `tests/*` ou `.md` a la
+  racine recoit son entree dans `tests.unites` / `tests.ignorer` de `.claude/project.json`, sinon le
+  delta bascule en suite complete (avec message `rattache(s) a aucune unite`). Reste ouverte apres
+  fusion du lot manifeste, comme regle.
 - [ ] **Garde d'import : `--python 3.14` flotte sur 3.14.x** alors que la VM est en 3.14.10 ; a epingler
   ou non, a trancher.
 - [ ] **A examiner (mesure VM V0-3d2b, point « Observations annexes ») : modules integres du moteur dans
@@ -917,9 +925,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
-- **Dette : `tests.unites` du manifeste trop large** (V0-3e1 : delta = quasi toute la suite, 10 084 bancs ; a completer pour crochet/journal ; `atelier-tests.py delta -- <fichier>` relance tout `tests/` ; `claude-security` non lance sur V0-3e1) : `{"src/sophia/": "tests/"}` rattache
-  tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
-  (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a ; le delta de c3 a couru ~7990 bancs, 232 s, soit quasi toute la suite). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.
 
 ## Bloque
 
