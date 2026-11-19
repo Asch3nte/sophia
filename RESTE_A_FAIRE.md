@@ -997,6 +997,20 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
   A trancher dans le lot : noms de fichiers = texte tiers (filtre D10 ou references, R5).
+- [ ] **Memoire v2 : graphe de notes + infra, cadrage** — a faire, NON COMMENCE (demande de la
+  personne, 2026-11-19 ; apres V0-3, avec I-1 ; par `expert-domaine`, questions posees a la
+  personne une a une ; rien a coder avant le cadrage). Idee : memoire en notes Markdown liees
+  (vault lisible/editable dans Obsidian, liens et retroliens), dont des noeuds d'infra
+  (machines, services, configs) ; rappel par recherche semantique (plongements + liens du
+  graphe) au lieu des 5 souvenirs les plus recents. Constat de depart : la memoire V0-3 (un
+  souvenir par conversation, 5 plus recents pousses par SessionStart, 4 Ko, sans recherche)
+  ne passe pas a l'echelle. A trancher : (1) rappel = outil de lecture/recherche donne a
+  Sophia, alors qu'aujourd'hui elle ne recoit que du pousse (surface nouvelle, cadrage
+  securite) ; (2) des notes « sur la personne » rapprochent du profil exclu par Q1/Q6 (anti
+  chambre d'echo) : redessiner la frontiere ; (3) qui ecrit le vault (Sophia, la personne, les
+  deux avec validation) ; (4) noeuds d'infra generes depuis l'etat reel (inventaire, configs
+  lues a la source), pas ecrits a la main, sinon derive ; (5) devenir des souvenirs V0-3
+  (migration ou coexistence).
 - [ ] **I-2 Snapshot ZFS + ecriture reversible A1** sur un dataset dedie, en P3 — a faire
   apres I-1. Prealables : scinder l'acces SSH NAS actuel (`claude_cli`, equivalent root),
   mesure M-a.
