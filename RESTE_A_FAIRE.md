@@ -702,9 +702,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
 - [ ] **Manifeste : `tests.unites` trop large / unites manquantes** — EN COURS, EN PR, NON FUSIONNE
-  (branche `manifeste-unites-tests`, non commitee au moment de cette ecriture ; registre
+  (branche `manifeste-unites-tests`, commitee et poussee, PR #67 ouverte, non fusionnee ; registre
   `registres/sophia-manifeste-unites.md`). Etat : `.claude/project.json` affine (`tests.unites` par
-  unite, `tests.ignorer` sans `*.md`) ; verifie par `delta --liste`. Restent : commit, PR, fusion ;
+  unite, `tests.ignorer` sans `*.md`) ; verifie par `delta --liste`. Reste : fusion de la PR #67 ;
   archiver alors (et seulement alors) cette entree. Contexte : `{"src/sophia/": "tests/"}` faisait du
   delta la suite entiere (~150 s, ~10 000 bancs), et une trentaine de `tests/test_*.py` n'avaient pas
   d'unite propre.
