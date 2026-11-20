@@ -7,7 +7,7 @@
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. `re._cache` : corrige et fusionne (PR #68) ; reste le temoin `sys.intern` (branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee). PR #64 (V0-3e2) en brouillon, attend la mesure VM ; PR #69 (horloge injectable) fusionnee (residus a..d ouverts) ; PR #67 (manifeste) fusionnee.
+> managed) : a la personne. `re._cache` et son temoin `sys.intern` : fusionnes (PR #68, #70). Lot en cours : banc instable `test_arrets_du_terminal`, PR #71 ouverte, non fusionnee (voir « Autres »). PR #64 (V0-3e2) en brouillon, attend la mesure VM ; PR #69 (horloge injectable) fusionnee (residus a..d ouverts) ; PR #67 (manifeste) fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -895,9 +895,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 ### Autres
 
 - [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
-- [ ] **Volet interning du banc de retention (`re._cache`)** — EN COURS sur branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee :
-  le volet interning (`interne_delta == 0` dans `_mesurer`) n'a pas de garde positive ; ajouter un temoin
-  `sys.intern` que le detecteur doit voir. (Le defaut `re._cache` lui-meme est corrige : PR #68 fusionnee.)
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
@@ -919,7 +916,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
-- [ ] **Banc instable en CI : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70. Non traite : delai de `_sonder` a examiner (testeur).
+- [ ] **Banc instable en CI : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
+  **Etat : EN COURS, branche `banc-instable-arrets-terminal`, correctifs commites dans `tests/test_arrets_du_terminal.py`, PR #71 ouverte (2026-11-20), non fusionnee ; CI a surveiller pour le residu ci-dessous (« jamais arrete apres le vidage »), ouvert.**
+  - Cause du rouge CI : identifiee et corrigee dans le banc (aucun defaut de production). Dans le script `MONITEUR`, le `os.setpgid(pid, pid)` du parent rendait EACCES quand le fils avait deja fait son exec (parent retarde sur runner lent) : moniteur mort avant d'ecrire son pid, trace cachee par `stderr=DEVNULL`. Correctif : `PermissionError` toleree (le fils fait deja `setpgid(0, 0)`). Prouve rouge sans correctif en forcant la course.
+  - Seconde course, corrigee : SIGCONT envoye avant que le moniteur ait appele `waitpid(WUNTRACED)`, donc arret jamais consigne (`pid.arrets` absent). Ajouts : garde d'apparition `_sonder(pid.arrets.exists)` avant `fg` ; moniteur en `WUNTRACED | WCONTINUED`, reprises consignees dans `pid.reprises` (diagnostic) ; stderr du moniteur capture et `diagnostic()` joint aux echecs. Mesures : 0/20 au repos (x2), 0/20 sous charge (48 boucles CPU sur 16 coeurs) ; 3/8 rouges sous charge avant ce second correctif.
+  - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le nouveau diagnostic (`pid.reprises`) le dira au prochain rouge. A surveiller sur la CI de la PR ; ne pas archiver l'entree tant qu'il n'est pas tranche.
 
 
 ## Bloque
