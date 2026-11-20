@@ -16,9 +16,17 @@ reprend la simulation deja etablie du `monde` (uid 0 rendu par `os.fstat`/`os.st
 du jeton, tout le reste est inchange.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import collections.abc
 import dataclasses
 import errno
+import gc
 import logging
 import os
 import re
@@ -881,6 +889,7 @@ def test_jeton_unite_fermeture_qui_leve_apres_lecture_sans_trace(
 ):
     poser(config, SENTINELLE_O + b"\n")
     identite = identite_repertoire(config)
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     attendue = KeyboardInterrupt if fermeture is KeyboardInterrupt else Exception
     with monkeypatch.context() as m, pytest.raises(attendue) as erreur:
@@ -900,6 +909,7 @@ def test_jeton_lecteur_fermeture_oserror_apres_lecture_refuse_illisible_sans_tra
     poser(monde.config, SENTINELLE_O + b"\n")
     nom = monde.deposer()
     prep = monde.preparer()
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     suivi = SuiviJeton(monkeypatch, fermeture=lambda: OSError(errno.EIO, "fermeture"))
     refus = exiger_refus_jeton(monde, prep, nom)
@@ -914,6 +924,7 @@ def test_jeton_lecteur_fermeture_interrompue_apres_lecture_sans_trace(
     poser(monde.config, SENTINELLE_O + b"\n")
     nom = monde.deposer()
     prep = monde.preparer()
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     suivi = SuiviJeton(monkeypatch, fermeture=KeyboardInterrupt)
     with pytest.raises(KeyboardInterrupt) as erreur:
@@ -967,6 +978,7 @@ def test_jeton_lecteur_construction_env_memoryerror_apres_lecture_sans_trace(mon
         piege.arme = True
         return resultat
 
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(MemoryError) as erreur:
         monde.lancer(prep, nom, lecture_jeton=lecture)

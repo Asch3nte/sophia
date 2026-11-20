@@ -22,7 +22,15 @@ troncature pendant la lecture) sont posees de facon deterministe dans un espion 
 `os.pread`, jamais par une attente.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import fcntl
+import gc
 import json
 import os
 import time
@@ -87,6 +95,7 @@ def repere_attendu(rep):
 
 
 def altere(rep, ligne=None, **kw):
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalAltere) as erreur:
         liste(rep, **kw)
@@ -97,6 +106,7 @@ def altere(rep, ligne=None, **kw):
 
 
 def indisponible(rep, **kw):
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalIndisponible):
         liste(rep, **kw)
@@ -437,6 +447,7 @@ def test_journal_sans_attribut_ajout_seul_est_indisponible(rep):
 def test_journal_attribut_par_defaut_lu_reellement_est_indisponible(rep):
     # Lecture reelle de l'attribut : un fichier de banc ne le porte pas.
     oublier(rep, A)
+    gc.collect()  # voir le commentaire de tete
     avant = descripteurs()
     with pytest.raises(JournalIndisponible):
         sessions_oubliees(rep)

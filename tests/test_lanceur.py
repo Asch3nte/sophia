@@ -6,10 +6,18 @@ le vrai `claude` : le PATH donne au lanceur ne contient que le faux, ecrit par l
 ne visent que des programmes ecrits par le banc, sous un PATH sans entree reelle.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import contextlib
 import dataclasses
 import errno
 import fcntl
+import gc
 import hashlib
 import json
 import math
@@ -28,7 +36,6 @@ import sys
 import threading
 import time
 import types
-import weakref
 from pathlib import Path
 
 import pytest
@@ -228,6 +235,9 @@ class Monde:
             "repertoire_lecteur": self.lecteur,
             "magasin": self.magasin,
             "sorties": self.sorties,
+            # V0-3e2 : `memoire` sans defaut ; `None` (--sans-memoire) garde a ces
+            # bancs ce qu'ils prouvaient avant le lot.
+            "memoire": None,
             "valeurs_et_style": "",
         }
         args.update(kw)
@@ -926,8 +936,17 @@ def faux_moteur(monkeypatch):
     def chdir(chemin):
         appels["chdir"].append(chemin)
 
+    reel_getcwdb = os.getcwdb
+    courant = []
+
     def fchdir(fd):
         appels["fchdir"].append((os.fstat(fd), os.get_inheritable(fd)))
+        # Le faux ne deplace pas le processus : `getcwdb` rend le repertoire que
+        # designait le descripteur, comme un vrai `fchdir` suivi d'un `getcwd`.
+        courant[:] = [os.fsencode(os.readlink(f"/proc/self/fd/{fd}"))]
+
+    def getcwdb():
+        return courant[0] if courant else reel_getcwdb()
 
     def execvpe(fichier, args, env):
         appels["exec"].append((fichier, args, env))
@@ -935,6 +954,7 @@ def faux_moteur(monkeypatch):
 
     monkeypatch.setattr(os, "chdir", chdir)
     monkeypatch.setattr(os, "fchdir", fchdir)
+    monkeypatch.setattr(os, "getcwdb", getcwdb)
     monkeypatch.setattr(os, "execvpe", execvpe)
     return appels
 
@@ -997,6 +1017,9 @@ def valeurs_lues_comme_par_un_autre_compte(monkeypatch):
 
 
 def arguments(monde, **modif):
+    """L'argv de `main` pour ce monde. V0-3e2 : `--memoire` ou `--sans-memoire` est
+    requis ; sans `--memoire` dans `modif`, `--sans-memoire` s'ajoute en fin, ce qui
+    garde a chaque banc ce qu'il prouvait avant le lot."""
     base = {
         "--repertoire-execution": str(monde.execution),
         "--config-dir": str(monde.config),
@@ -1007,7 +1030,11 @@ def arguments(monde, **modif):
         "--valeurs-et-style": str(monde.valeurs),
     }
     base.update(modif)
-    return [x for paire in base.items() for x in paire]
+    fin = [] if "--memoire" in base else [SANS_MEMOIRE]
+    return [x for paire in base.items() for x in paire] + fin
+
+
+SANS_MEMOIRE = "--sans-memoire"
 
 
 @pytest.fixture
@@ -1039,13 +1066,20 @@ OPTIONS_OBLIGATOIRES = (
 
 def test_main_sans_option_obligatoire_sort_en_erreur_d_usage(monde, faux_moteur):
     complet = arguments(monde)
+    assert complet[-1] == SANS_MEMOIRE
+    complet = complet[:-1]
     paires = dict(zip(complet[::2], complet[1::2], strict=True))
     assert tuple(paires) == OPTIONS_OBLIGATOIRES
     jeux = [[]]
     # Chaque option seule, et toutes sauf une : aucune n'a de valeur par defaut.
+    # `--sans-memoire` (V0-3e2) accompagne chaque jeu : l'option ote reste la seule
+    # cause du refus.
     for option in OPTIONS_OBLIGATOIRES:
-        jeux.append([option, paires[option]])
-        jeux.append([x for o, v in paires.items() if o != option for x in (o, v)])
+        jeux.append([option, paires[option], SANS_MEMOIRE])
+        jeux.append(
+            [x for o, v in paires.items() if o != option for x in (o, v)]
+            + [SANS_MEMOIRE]
+        )
     for args in jeux:
         with pytest.raises(SystemExit) as info:
             main(args)
@@ -1086,9 +1120,11 @@ def test_main_rend_1_sur_une_erreur_systeme_sans_trace(
         raise FileNotFoundError(2, "claude introuvable")
 
     monkeypatch.setattr(os, "fchdir", lambda fd: None)
+    monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
     monkeypatch.setattr(os, "execvpe", echec)
     assert main(arguments(monde)) == 1
-    assert "sophia" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "sophia" in err and "claude introuvable" in err
 
 
 def test_main_rend_1_si_le_repertoire_ne_peut_etre_ecrit(
@@ -1132,6 +1168,7 @@ def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(
                 str(interdit.parent / "sor_sophia_banc"),
                 "--valeurs-et-style",
                 str(valeurs),
+                "--sans-memoire",
             ]
         )
         assert code == 1
@@ -2176,6 +2213,7 @@ def panne_de_refus(monde, monkeypatch):
 def test_le_verrou_est_libere_si_ecrire_profil_echoue(
     monde, enfants, monkeypatch, panne
 ):
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     contexte, attendues = panne(monde, monkeypatch)
     with contexte, pytest.raises(attendues):
@@ -2192,6 +2230,7 @@ def echec_os(*a):
 def test_le_verrou_est_ferme_si_exec_n_a_pas_lieu(monde, enfants, monkeypatch, appel):
     lancement = monde.preparer()
     monkeypatch.setattr(os, "fchdir", (lambda fd: None))
+    monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
     monkeypatch.setattr(os, "execvpe", echec_os)
     monkeypatch.setattr(os, appel, echec_os)
     with pytest.raises(OSError):
@@ -2203,7 +2242,9 @@ def test_main_ne_fuit_pas_le_verrou_si_exec_echoue(
     monde, enfants, monkeypatch, depot_et_home_factices, capsys
 ):
     monkeypatch.setattr(os, "fchdir", (lambda fd: None))
+    monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
     monkeypatch.setattr(os, "execvpe", echec_os)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     assert main(arguments(monde)) == 1
     assert descripteurs_ouverts() == ouverts
@@ -2557,6 +2598,7 @@ sys.exit(
             "--magasin", magasin,
             "--sorties", sorties,
             "--valeurs-et-style", valeurs,
+            "--sans-memoire",
         ]
     )
 )
@@ -2651,7 +2693,12 @@ def test_le_manque_de_memoire_rend_1_sans_trace(monde, config_existant):
             monde.sorties,
             monde.valeurs,
         ],
-        env={**os.environ, "PATH": monde.base["PATH"]},
+        # Locale fixee : l'enfant ne depend pas de celle de la machine de test.
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("LC_")},
+            "PATH": monde.base["PATH"],
+            "LANG": "C.UTF-8",
+        },
         check=False,
         capture_output=True,
         text=True,
@@ -2720,7 +2767,8 @@ def _lire_en_autre_compte(chemin):
 _l.lire_valeurs_et_style = _lire_en_autre_compte
 sys.exit(main(["--repertoire-execution", sys.argv[2], "--config-dir", sys.argv[3], "--journal", sys.argv[4],
                "--repertoire-lecteur", str(_r / "lecteur"), "--magasin", str(_r / "magasin"),
-               "--sorties", str(_r / "sorties"), "--valeurs-et-style", str(_v)]))
+               "--sorties", str(_r / "sorties"), "--valeurs-et-style", str(_v),
+               "--sans-memoire"]))
 """
 )
 # Le meme lanceur, apres que la personne a accepte le dialogue de confiance (D11).
@@ -2998,6 +3046,7 @@ try:
         repertoire_lecteur=Path(lecteur),
         magasin=Path(magasin),
         sorties=Path(sorties),
+        memoire=None,
         depot=Path(depot),
         home=Path(home),
         base={"PATH": chemin},
@@ -4206,22 +4255,35 @@ DELEGATION = json.dumps(
 ).encode()
 
 
-def append_sur(fichier):
-    """Lecture d'attributs ou seul l'objet `fichier` (son st_dev, st_ino) porte +a :
-    ce que root aurait pose. Un objet mis a sa place ne l'a pas.
+@pytest.fixture
+def append_sur():
+    """Fabrique de lectures d'attributs ou seul l'objet `fichier` (son st_dev,
+    st_ino) porte +a : ce que root aurait pose. Un objet mis a sa place ne l'a pas.
 
-    L'objet pose est tenu ouvert (O_PATH) tant que la lecture vit : sans cela, un
+    L'objet pose est tenu ouvert (O_PATH) jusqu'a la fin du banc : sans cela, un
     fichier supprime libere son inode, que ext4 redonne aussitot au fichier cree a sa
     place (meme st_ino) ; le faux lui preterait alors +a et le banc permettrait
-    (vu en CI, run 42551471424 ; tmpfs, lui, ne reutilise pas le numero)."""
-    garde = os.open(fichier, os.O_PATH)
-    pose = os.fstat(garde)
+    (vu en CI, run 42551471424 ; tmpfs, lui, ne reutilise pas le numero).
 
-    def lire(descripteur):
-        return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
+    La garde se ferme au teardown, pas a la recolte de la lecture : tenue par un
+    cycle (trace d'exception, monkeypatch), elle se fermait quand passait le
+    ramasse-miettes, au milieu d'un banc ulterieur dont elle faussait l'instantane
+    de descripteurs."""
+    gardes = []
 
-    weakref.finalize(lire, os.close, garde)
-    return lire
+    def fabriquer(fichier):
+        garde = os.open(fichier, os.O_PATH)
+        gardes.append(garde)
+        pose = os.fstat(garde)
+
+        def lire(descripteur):
+            return FS_APPEND_FL if os.path.samestat(os.fstat(descripteur), pose) else 0
+
+        return lire
+
+    yield fabriquer
+    for garde in gardes:
+        os.close(garde)
 
 
 def pre_delegation(execution, journal, lire_attributs):
@@ -4237,7 +4299,7 @@ def pre_delegation(execution, journal, lire_attributs):
 
 @sans_root
 def test_un_fichier_remplace_apres_le_controle_est_refuse_par_le_crochet(
-    protege, journal_prive
+    protege, journal_prive, append_sur
 ):
     """T5-2 requalifie (decision P1) : le crochet relit +a sur ce qu'il ouvre ; un
     fichier mis a la place de celui que root a pose est refuse (code 2), rien n'y
@@ -4388,7 +4450,7 @@ def test_un_ancetre_inscriptible_par_le_groupe_ou_les_autres_n_est_pas_examine(
 
 @sans_root
 def test_un_journal_vierge_substitue_par_un_ancetre_est_refuse_a_l_ecriture(
-    branche, journal_prive
+    branche, journal_prive, append_sur
 ):
     """Le chemin d'atteinte de T5-1, par le compte seul (sans root) : le parent ferme
     (0o555) n'empeche pas de renommer l'ancetre et de poser un journal vierge. Depuis
@@ -4994,6 +5056,7 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
     perime = monde.execution / ".claude" / "agents" / "perime.md"
     perime.write_text("rien ne doit etre ecrit")
     tenant = tenir(enfants, monde.lecteur)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     with pytest.raises(LancementRefuse) as exc:
         monde.preparer()
@@ -5008,6 +5071,7 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
 def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
     """Depuis V0-2c3, le repertoire d'execution ancre reste ouvert aussi (F1.f) : les
     descripteurs nouveaux sont exactement le verrou de Sophia et l'ancre."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     assert len(fds_ouverts()) == len(ouverts) + 2
@@ -5018,6 +5082,7 @@ def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
     assert os.path.samestat(os.fstat(lancement.ancre), monde.execution.stat())
     exiger_libre(enfants, monde.lecteur)
     exiger_tenu(enfants, monde.execution)
+    gc.collect()  # voir le commentaire de tete
     avant_fermeture = descripteurs_ouverts()
     os.close(lancement.ancre)
     os.close(lancement.verrou)
@@ -5077,6 +5142,7 @@ def test_sl4a1_un_echec_a_chaque_etape_ne_lance_rien_et_libere_les_deux_verrous(
     monde, faux_moteur, depot_et_home_factices, enfants, monkeypatch, etape, erreur
 ):
     echouer_etape(monkeypatch, etape, erreur)
+    gc.collect()  # voir le commentaire de tete
     ouverts = descripteurs_ouverts()
     assert main(arguments(monde)) == 1
     assert faux_moteur["exec"] == []
@@ -5121,6 +5187,7 @@ lancement = lanceur.preparer_lancement(
     repertoire_lecteur=Path(lecteur),
     magasin=Path(magasin),
     sorties=Path(sorties),
+    memoire=None,
     depot=Path(depot),
     home=Path(home),
     base={"PATH": outils},
@@ -6475,6 +6542,7 @@ def test_sl4b2e_1_attente_nulle_une_tentative_aucun_sommeil(
         kw["attente"] = 0
     elif forme == "attente_0.0":
         kw["attente"] = 0.0
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     if tenu:
         with pytest.raises(lanceur.VerrouTenu):
@@ -6516,6 +6584,7 @@ def test_sl4b2e_2_tenu_par_un_autre_processus_attend_borne_puis_refuse_tenu(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(lanceur.VerrouTenu):
         prendre_verrou(
@@ -6602,6 +6671,7 @@ def test_sl4b2e_5_erreur_hors_blocking_io_refus_immediat_sans_sommeil(
     appels = espionner_flock(
         monkeypatch, temps, panne=lambda fd: OSError(numero, "panne du banc")
     )
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises((OSError, LancementRefuse)) as info:
         prendre_verrou(
@@ -6623,6 +6693,7 @@ def test_sl4b2e_5_verrou_non_vide_refuse_apres_prise_sans_attendre(
     (execution / VERROU).write_bytes(b"pas vide")
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(LancementRefuse) as info:
         prendre_verrou(
@@ -6649,6 +6720,7 @@ def test_sl4b2e_6_attente_invalide_refusee_avant_toute_ouverture(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises((TypeError, ValueError)):
         prendre_verrou(
@@ -6674,6 +6746,7 @@ def test_sl4b2e_k5_entier_hors_de_float_est_un_value_error_rien_cree(
     temps = Temps()
     appels = espionner_flock(monkeypatch, temps)
     ouvertures = espionner_ouvertures(monkeypatch, execution / VERROU)
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(ValueError) as info:
         prendre_verrou(
@@ -6699,6 +6772,7 @@ def test_sl4b2e_7_interruption_du_sommeil_remonte_descripteur_ferme(
         sommeils.append(duree)
         raise KeyboardInterrupt
 
+    gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()
     with pytest.raises(KeyboardInterrupt):
         prendre_verrou(execution, attente=5.0, sommeil=sommeil)
@@ -6715,6 +6789,7 @@ def test_sl4b2e_8_seconde_prise_du_meme_processus_epuise_l_attente_puis_refuse(
     premier = prendre_verrou(execution)
     try:
         temps = Temps()
+        gc.collect()  # voir le commentaire de tete
         avant = fds_ouverts()
         with pytest.raises(lanceur.VerrouTenu):
             prendre_verrou(
@@ -7026,6 +7101,7 @@ def exiger_rien_lance(faux_moteur) -> None:
 def test_f1_c3_echange_apres_preparer_refuse_avant_exec(monde, faux_moteur, echange):
     """B2 / B4 : entre `preparer_lancement` et `executer`."""
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     F1_ECHANGES[echange](monde)
@@ -7055,6 +7131,7 @@ def test_f1_c3_echange_apres_preparer_via_main_rend_1_sur_stderr(
 
     monkeypatch.setattr(lanceur, "preparer_lancement", preparer)
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     assert main(arguments(monde)) == 1
     err = capsys.readouterr().err
@@ -7123,6 +7200,7 @@ def test_f1_c3_echange_pendant_les_profils_ou_la_version_refuse_avant_exec(
 
         kw = {"version_moteur": version}
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     with pytest.raises(LancementRefuse) as info:
         executer(monde.preparer(**kw))
@@ -7168,6 +7246,7 @@ def test_f1_c3_panne_dans_executer_ne_laisse_aucun_descripteur(
     monde, faux_moteur, enfants, monkeypatch, appel, erreur
 ):
     """B5 / F1.e : l'echec remonte tel quel, ni l'ancre ni le verrou ne restent."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     reel = getattr(os, appel)
@@ -7261,6 +7340,7 @@ def test_f1_c3_chaque_ouverture_de_repertoire_qui_leve_ne_laisse_rien(
             return reel(nom, *a, **kw)
 
         monkeypatch.setattr(lanceur, "ouvrir_repertoire", ouvrir)
+        gc.collect()  # voir le commentaire de tete
         ouverts = fds_ouverts()
         with pytest.raises((LancementRefuse, KeyboardInterrupt)) as info:
             executer(monde.preparer())
@@ -7291,6 +7371,7 @@ def test_f1_c3_interruption_apres_l_ancrage_ferme_l_ancre(
     """F1.e : `BaseException` sous les verrous, apres l'ancrage, dans
     `preparer_lancement` : rien ne reste ouvert."""
     echouer_etape(monkeypatch, etape, KeyboardInterrupt())
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     with pytest.raises(KeyboardInterrupt):
         monde.preparer()
@@ -7322,6 +7403,8 @@ def test_f1_c3_ordre_fchdir_puis_heritage_du_seul_verrou_puis_exec(monde, monkey
 
     monkeypatch.setattr(os, "chdir", chdir)
     monkeypatch.setattr(os, "fchdir", fchdir)
+    # Le faux `fchdir` ne deplace rien : `getcwdb` rend le repertoire designe.
+    monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
     monkeypatch.setattr(os, "set_inheritable", set_inheritable)
     monkeypatch.setattr(os, "execvpe", execvpe)
     with pytest.raises(Exec):
@@ -7480,6 +7563,7 @@ def test_f1_c3_echange_a_la_fin_de_la_revalidation_refuse_avant_les_profils(
     `recree_avec_le_verrou_tenu` / `recree_avec_lien_dur` : le substitut contient le
     fichier tenu, une ancre prise apres la revalidation l'accepterait."""
     courant = os.getcwd()
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     etat = _f1_echanger_a_la_fin_de_la_revalidation(monde, monkeypatch, echange)
     with pytest.raises(LancementRefuse) as info:
@@ -7556,6 +7640,7 @@ def test_f1_c3_close_en_panne_sous_un_refus_d_executer_garde_le_refus(
     """SF-c3-1 : pendant qu'`executer` refuse, la fermeture de l'ancre et du verrou
     leve. Le refus d'origine sort (sa cause intacte), avec une note de la fermeture
     en echec ; aucun descripteur ne reste."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     F1_ECHANGES[echange](monde)
@@ -7580,6 +7665,7 @@ def test_f1_c3_close_en_panne_sous_une_interruption_garde_l_interruption(
 ):
     """SF-c3-1 : `fchdir` interrompu, puis la fermeture de l'ancre et du verrou leve :
     c'est l'interruption elle-meme qui sort, annotee ; rien ne reste ouvert."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     interruption = KeyboardInterrupt()
@@ -7607,6 +7693,7 @@ def test_f1_c3_close_en_panne_sous_un_refus_de_preparer_garde_le_refus(
     de l'ancre et du verrou de Sophia leve. Le refus sort, annote ; rien ne reste.
     Le verrou du Lecteur n'est pas mis en panne : sa fermeture (`finally`) n'est pas
     dans ce correctif (registre, « vus non corriges »)."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     cibles = set()
     reel_prendre = lanceur.prendre_verrou
@@ -7648,6 +7735,7 @@ def test_f1_c3_close_de_l_ancre_en_panne_apres_fchdir_est_visible(
 ):
     """SF-c3-1, chemin de succes : `fchdir` reussi, la fermeture de l'ancre leve.
     L'erreur sort (pas avalee), pas d'`exec`, rien ne reste ouvert."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
     pannes = _f1_close_en_panne(monkeypatch, {lancement.ancre})
@@ -7674,6 +7762,7 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
         faux_moteur["fchdir"].append(fd)
 
     monkeypatch.setattr(os, "fchdir", fchdir)
+    monkeypatch.setattr(os, "getcwdb", lambda: os.fsencode(monde.execution))
 
     def compter(lancement) -> int:
         vus = []
@@ -7693,6 +7782,7 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
     faux_moteur["fchdir"].clear()
     assert total >= 2  # le verrou tenu, et l'identite du repertoire
     for rang in range(total):
+        gc.collect()  # voir le commentaire de tete
         ouverts = fds_ouverts()
         lancement = monde.preparer()
         erreur = OSError(errno.EIO, "panne du banc", F1_NOM_SECRET)
@@ -7724,6 +7814,7 @@ def test_f1_c3_memoire_epuisee_a_la_construction_du_lancement_ne_laisse_rien(
 ):
     """SF-c3-2 : `MemoryError` en construisant le `Lancement` rendu : elle remonte,
     l'ancre et le verrou sont fermes, les deux verrous libres."""
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     epuisee = MemoryError()
 
@@ -7928,6 +8019,7 @@ def test_valeurs_3b_prime_un_fstat_du_parent_en_echec_est_refuse(
 
 def test_valeurs_3b_prime_ferme_le_parent(tmp_path, autre_compte, monkeypatch):
     fichier = poser_valeurs(tmp_path, b"Texte")
+    gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
 
     def fstat(fd):
@@ -8256,6 +8348,7 @@ def test_preparer_lancement_exige_valeurs_et_style(monde):
             repertoire_lecteur=monde.lecteur,
             magasin=monde.magasin,
             sorties=monde.sorties,
+            memoire=None,
             depot=monde.depot,
             home=monde.home,
             base=monde.base,
@@ -8384,3 +8477,1970 @@ def test_valeurs_f1_le_fichier_est_lu_en_mode_bloquant(
     assert lire_valeurs(fichier) == "Texte"
     monkeypatch.undo()
     assert bloquant and all(bloquant)
+
+
+# --- V0-3e2 : --memoire PATH | --sans-memoire ----------------------------------------
+#
+# Contrat : registre sophia-v0-3, cadrage expert V0-3e §6 C14-C16, decisions de la
+# personne V0-3e2 (Q-E ; gardes de --memoire : disjonction B9 et parent sur),
+# Implementation V0-3e2 L1-L8 et « Gardes --memoire » (messages exacts). Tout refus de
+# --memoire : code 1, stderr exact, jamais la valeur, rien d'ecrit, memoire jamais
+# creee.
+
+from sophia import lecteur_claude_code as _lc
+from sophia import souvenirs as _souvenirs
+from sophia.souvenirs import Souvenir
+
+PREFIXE_MEMOIRE = "sophia : --memoire : "
+REFUS_PARENT_MEMOIRE = (
+    "parent modifiable par un autre compte que root ou celui-ci ; le donner a root "
+    "ou a ce compte, sans ecriture pour le groupe ni les autres"
+)
+AVERTISSEMENT = (
+    "sophia : avertissement : --memoire : {} nom(s) en doublon, ecarte(s) a chaque "
+    "relecture\n"
+)
+NOM_MEMOIRE = "souv_Zq7"
+
+
+def lieu_memoire(monde, droits=0o755) -> Path:
+    """Le parent de la memoire, hors de tout repertoire du lancement."""
+    lieu = monde.racine / "lieu_m"
+    lieu.mkdir(exist_ok=True)
+    lieu.chmod(droits)
+    return lieu
+
+
+def memoire_privee(monde) -> Path:
+    m = lieu_memoire(monde) / NOM_MEMOIRE
+    m.mkdir(mode=0o700)
+    m.chmod(0o700)
+    return m
+
+
+def session_banc(i: int) -> str:
+    return f"{i:08x}-0003-e2"
+
+
+def souvenir_banc(i, date="2025-06-01") -> Souvenir:
+    return Souvenir(
+        session=session_banc(i),
+        date=date,
+        resume=f"recit {i}",
+        positions_sophia=(),
+        affirmations_utilisateur=(),
+    )
+
+
+def deposer(rep: Path, nom: str, octets: bytes, mode=0o400) -> Path:
+    chemin = rep / nom
+    chemin.write_bytes(octets)
+    chemin.chmod(mode)
+    return chemin
+
+
+def poser_valide(rep: Path, i: int, date="2025-06-01") -> Path:
+    s = souvenir_banc(i, date)
+    return deposer(
+        rep, _souvenirs.nom_souvenir(s), _souvenirs.canonique_souvenir(s), 0o400
+    )
+
+
+def poser_doublon(rep: Path, i: int, noms=2):
+    """`noms` fichiers pour une meme session : `noms` noms DOUBLON."""
+    s = souvenir_banc(i)
+    for j in range(noms):
+        deposer(
+            rep,
+            f"2025-06-{j + 1:02d}_{s.session}.json",
+            _souvenirs.canonique_souvenir(s),
+        )
+
+
+def etat_memoire(m: Path, atimes=False):
+    """Noms, modes, contenus, mtimes (atimes si `atimes`) des entrees ; mode, mtime, inode du
+    repertoire (son atime bouge au listage, qui est permis). Ne lit pas ce que le
+    mode interdit."""
+    if not os.path.lexists(m):
+        return None
+    e = os.lstat(m)
+    tete = (e.st_mode, e.st_mtime_ns, e.st_ino)
+    if not stat.S_ISDIR(e.st_mode):
+        return tete, m.read_bytes() if stat.S_ISREG(e.st_mode) else os.readlink(m)
+    try:
+        noms = sorted(os.listdir(m))
+    except PermissionError:
+        return tete, None
+    entrees = {}
+    for nom in noms:
+        f = os.lstat(m / nom)
+        lisible = stat.S_ISREG(f.st_mode) and f.st_mode & 0o400
+        entrees[nom] = (
+            f.st_mode,
+            f.st_mtime_ns,
+            f.st_atime_ns if atimes else None,
+            f.st_ino,
+            _lire_sans_atime(m / nom) if lisible else None,
+        )
+    return tete, entrees
+
+
+def _lire_sans_atime(chemin: Path) -> bytes:
+    """Le banc lit sans poser l'atime (O_NOATIME, fichier du compte) : sa propre
+    lecture ne masque pas celle de la sonde."""
+    fd = os.open(chemin, os.O_RDONLY | os.O_NOATIME | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, 1 << 20)
+    finally:
+        os.close(fd)
+
+
+def args_memoire(monde, memoire, **modif):
+    return arguments(monde, **{"--memoire": str(memoire), **modif})
+
+
+def hooks_session(execution: Path):
+    reglages = json.loads((execution / ".claude" / "settings.json").read_text())
+    return reglages["hooks"]["SessionStart"]
+
+
+def argv_crochet(hook) -> list[str]:
+    args = hook["args"]
+    return args[args.index("SessionStart") :]
+
+
+def exiger_refus_memoire(
+    monde, faux_moteur, capsys, monkeypatch, memoire, attendu, pendant=None
+):
+    """Code 1, stderr exactement `sophia : --memoire : <attendu>\\n`, rien sur stdout,
+    aucun moteur, aucun fichier ni verrou, memoire intacte (absente : absente)."""
+    avant = monde.arbre(monde.srv, monde.home, monde.depot)
+    etat = etat_memoire(memoire)
+    with monkeypatch.context() as mp:
+        if pendant is not None:
+            pendant(mp)
+        code = main(args_memoire(monde, memoire))
+    sortie = capsys.readouterr()
+    assert (code, sortie.out) == (1, "")
+    assert sortie.err == PREFIXE_MEMOIRE + attendu + "\n"
+    assert str(memoire) not in sortie.err and NOM_MEMOIRE not in sortie.err
+    assert faux_moteur["exec"] == []
+    assert monde.arbre(monde.srv, monde.home, monde.depot) == avant
+    assert etat_memoire(memoire) == etat
+    return sortie.err
+
+
+# C14 : deux hooks sous --memoire, un seul sous --sans-memoire, Lecteur jamais.
+
+
+def test_v0_3e2_c14_main_avec_memoire_rend_deux_hooks_sessionstart(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    m = memoire_privee(monde)
+    avant = etat_memoire(m)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == ""
+    (groupe,) = hooks_session(monde.execution)
+    assert groupe["matcher"] == "*"
+    h_s, h_m = groupe["hooks"]
+    assert cc._arguments(argv_crochet(h_s))[5:] == (monde.sorties, None)
+    assert cc._arguments(argv_crochet(h_m)) == (
+        "SessionStart",
+        monde.execution,
+        monde.journal,
+        "sophia",
+        None,
+        None,
+        m,
+    )
+    assert h_m["args"][-2:] == ["--memoire", str(m)]
+    assert "--memoire" not in (monde.lecteur / ".claude" / "settings.json").read_text()
+    assert etat_memoire(m) == avant
+
+
+def test_v0_3e2_c14_main_sans_memoire_rend_un_seul_hook_sans_memoire(
+    monde, faux_moteur, depot_et_home_factices
+):
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    (groupe,) = hooks_session(monde.execution)
+    (h_s,) = groupe["hooks"]
+    assert "--sorties" in h_s["args"]
+    for execution in (monde.execution, monde.lecteur):
+        assert "--memoire" not in (execution / ".claude" / "settings.json").read_text()
+
+
+def test_v0_3e2_c14_une_memoire_relative_est_portee_absolue(monde, monkeypatch):
+    m = memoire_privee(monde)
+    monkeypatch.chdir(m.parent)
+    monde.preparer_puis_liberer(memoire=Path(NOM_MEMOIRE))
+    (_, h_m) = hooks_session(monde.execution)[0]["hooks"]
+    assert h_m["args"][-1] == str(m)
+    assert Path(h_m["args"][-1]).is_absolute()
+
+
+def test_v0_3e2_l7_un_lien_dans_un_ancetre_est_resolu(monde):
+    m = memoire_privee(monde)
+    lien = monde.racine / "lien_m"
+    lien.symlink_to(m.parent)
+    monde.preparer_puis_liberer(memoire=lien / NOM_MEMOIRE)
+    (_, h_m) = hooks_session(monde.execution)[0]["hooks"]
+    assert h_m["args"][-1] == str(m)
+
+
+def test_v0_3e2_l8_le_lecteur_ne_recoit_jamais_memoire(monde):
+    monde.preparer_puis_liberer(memoire=memoire_privee(monde))
+    assert "--memoire" not in (monde.lecteur / ".claude" / "settings.json").read_text()
+    for fonction in (_lc.preparer_lecteur, _lc.lancer_lecteur):
+        assert "memoire" not in inspect_parametres(fonction)
+
+
+def inspect_parametres(fonction):
+    import inspect
+
+    return inspect.signature(fonction).parameters
+
+
+def test_v0_3e2_preparer_lancement_exige_memoire_sans_defaut(monde):
+    parametre = inspect_parametres(preparer_lancement)["memoire"]
+    assert parametre.default is parametre.empty
+    with pytest.raises(TypeError, match="memoire"):
+        preparer_lancement(
+            monde.execution,
+            monde.config,
+            monde.journal,
+            repertoire_lecteur=monde.lecteur,
+            magasin=monde.magasin,
+            sorties=monde.sorties,
+            depot=monde.depot,
+            home=monde.home,
+            base=monde.base,
+            valeurs_et_style="",
+        )
+
+
+# C15 / L1 : ni l'une ni l'autre, ou les deux : code 2 d'argparse, rien ecrit.
+
+
+@pytest.mark.parametrize(
+    "cas", ["aucune", "les_deux", "les_deux_inverses", "sans_valeur"]
+)
+def test_v0_3e2_c15_memoire_et_sans_memoire_exclusives_et_requises(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, cas
+):
+    m = memoire_privee(monde)
+    sans = arguments(monde)[:-1]
+    argv = {
+        "aucune": sans,
+        "les_deux": [*sans, "--memoire", str(m), SANS_MEMOIRE],
+        "les_deux_inverses": [*sans, SANS_MEMOIRE, "--memoire", str(m)],
+        "sans_valeur": [*sans, "--memoire"],
+    }[cas]
+    lus = []
+    monkeypatch.setattr(lanceur, "lire_valeurs_et_style", lambda *a: lus.append(a))
+    avant = monde.arbre(monde.srv, monde.home, monde.depot)
+    etat = etat_memoire(m)
+    with pytest.raises(SystemExit) as info:
+        main(argv)
+    err = capsys.readouterr().err
+    assert info.value.code == 2
+    if cas == "aucune":
+        assert "one of the arguments --memoire --sans-memoire is required" in err
+    elif cas == "les_deux":
+        assert "argument --sans-memoire: not allowed with argument --memoire" in err
+    elif cas == "les_deux_inverses":
+        assert "argument --memoire: not allowed with argument --sans-memoire" in err
+    assert lus == []
+    assert faux_moteur["exec"] == []
+    assert monde.arbre(monde.srv, monde.home, monde.depot) == avant
+    assert etat_memoire(m) == etat
+
+
+# C16 : la sonde refuse, code 1, sans la valeur.
+
+
+def _lien_vers_prive(monde):
+    lieu = lieu_memoire(monde)
+    vraie = lieu / "vraie"
+    vraie.mkdir(mode=0o700)
+    (lieu / NOM_MEMOIRE).symlink_to(vraie)
+    return lieu / NOM_MEMOIRE
+
+
+def _non_prive(droits):
+    def poser(monde):
+        m = memoire_privee(monde)
+        m.chmod(droits)
+        return m
+
+    return poser
+
+
+def _fichier(monde):
+    return deposer(lieu_memoire(monde), NOM_MEMOIRE, b"", 0o600)
+
+
+def _lien_pendant(monde):
+    (lieu_memoire(monde) / NOM_MEMOIRE).symlink_to(monde.racine / "nulle_part")
+    return lieu_memoire(monde) / NOM_MEMOIRE
+
+
+def _point_point(monde):
+    memoire_privee(monde)
+    return lieu_memoire(monde) / NOM_MEMOIRE / ".."
+
+
+def _dollar(monde):
+    return lieu_memoire(monde) / "so$uv_Zq7"
+
+
+def _dollar_ancetre(monde):
+    lieu = monde.racine / "li$eu"
+    lieu.mkdir()
+    return lieu / NOM_MEMOIRE
+
+
+def _boucle(monde):
+    lieu = lieu_memoire(monde)
+    (lieu / "boucle").symlink_to(lieu / "boucle")
+    return lieu / "boucle" / NOM_MEMOIRE
+
+
+REFUS_SONDE = {
+    "absente": (lambda monde: lieu_memoire(monde) / NOM_MEMOIRE, "memoire_absente"),
+    "ancetre_absent": (
+        lambda monde: lieu_memoire(monde) / "absent" / NOM_MEMOIRE,
+        "memoire_absente",
+    ),
+    "mode_0750": (_non_prive(0o750), "memoire"),
+    "mode_0705": (_non_prive(0o705), "memoire"),
+    "mode_0770": (_non_prive(0o770), "memoire"),
+    "mode_0701": (_non_prive(0o701), "memoire"),
+    "lien": (_lien_vers_prive, "memoire"),
+    "lien_pendant": (_lien_pendant, "memoire"),
+    "fichier": (_fichier, "memoire"),
+    "point_point": (_point_point, "memoire"),
+    "dollar": (_dollar, "`$` interdit dans le chemin"),
+    "dollar_ancetre": (_dollar_ancetre, "`$` interdit dans le chemin"),
+    # Une boucle de liens dans un ancetre : `resolve` non strict ne leve pas, le stat
+    # de l'ascendance echoue (ELOOP) -> « illisible », sans le chemin.
+    "boucle": (_boucle, f"illisible ({os.strerror(errno.ELOOP)})"),
+}
+
+
+@pytest.mark.parametrize("cas", REFUS_SONDE)
+def test_v0_3e2_c16_la_sonde_refuse_sans_la_valeur_et_sans_rien_ecrire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, cas
+):
+    poser, attendu = REFUS_SONDE[cas]
+    memoire = poser(monde)
+    exiger_refus_memoire(monde, faux_moteur, capsys, monkeypatch, memoire, attendu)
+    if attendu == "memoire_absente":
+        assert not os.path.lexists(memoire)
+        assert not os.path.lexists(memoire.parent) or memoire.parent == lieu_memoire(
+            monde
+        )
+
+
+def test_v0_3e2_c16_au_dela_de_max_entrees_trop_entrees(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    for i in range(4):
+        poser_valide(m, i, f"2025-01-0{i + 1}")
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        "trop_entrees",
+        pendant=lambda mp: mp.setattr(_souvenirs, "MAX_ENTREES", 3),
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits du repertoire")
+def test_v0_3e2_c16_memoire_privee_mais_illisible_memoire_panne(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    poser_valide(m, 1)
+    m.chmod(0o300)
+    try:
+        exiger_refus_memoire(
+            monde, faux_moteur, capsys, monkeypatch, m, "memoire_panne EACCES"
+        )
+    finally:
+        m.chmod(0o700)
+
+
+# Gardes --memoire (decision de la personne) : disjonction B9, parent sur.
+
+INTERDITS_MEMOIRE = (
+    ("--repertoire-execution", "execution"),
+    ("--repertoire-lecteur", "lecteur"),
+    ("--config-dir", "config"),
+    ("--journal", "journal"),
+    ("--magasin", "magasin"),
+    ("--sorties", "sorties"),
+    ("le depot", "depot"),
+    ("le home", "home"),
+)
+
+
+@pytest.mark.parametrize("relation", ["egal", "dedans"])
+@pytest.mark.parametrize(
+    "nom,attribut", INTERDITS_MEMOIRE, ids=[a for _, a in INTERDITS_MEMOIRE]
+)
+def test_v0_3e2_garde_memoire_recoupe_un_repertoire_du_lancement(
+    monde,
+    faux_moteur,
+    depot_et_home_factices,
+    capsys,
+    monkeypatch,
+    nom,
+    attribut,
+    relation,
+):
+    interdit = getattr(monde, attribut)
+    memoire = interdit if relation == "egal" else interdit / NOM_MEMOIRE
+    exiger_refus_memoire(
+        monde, faux_moteur, capsys, monkeypatch, memoire, f"recoupe {nom}"
+    )
+
+
+@pytest.mark.parametrize(
+    "contenant,nom",
+    [
+        (lambda monde: monde.srv, "--repertoire-execution"),
+        (lambda monde: monde.racine, "--repertoire-execution"),
+        (lambda monde: monde.home.parent, "le home"),
+        (lambda monde: monde.journal.parent, "--repertoire-execution"),
+    ],
+    ids=["srv", "racine", "parent_du_home", "parent_du_journal"],
+)
+def test_v0_3e2_garde_memoire_qui_contient_un_repertoire_du_lancement(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, contenant, nom
+):
+    """Le premier interdit recoupe, dans l'ordre du contrat, est nomme."""
+    exiger_refus_memoire(
+        monde, faux_moteur, capsys, monkeypatch, contenant(monde), f"recoupe {nom}"
+    )
+
+
+@pytest.mark.parametrize("ou", ["egal", "dedans"])
+def test_v0_3e2_garde_memoire_recoupe_les_sorties_sous_un_autre_nom(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, ou
+):
+    """Identite (casse simulee) : refus SANS cause OSError -> « recoupe ... sous un
+    autre nom », pas « illisible » (point 3 : tri par `__cause__`)."""
+    monde.preparer_puis_liberer()
+    alias = monde.srv / monde.sorties.name.upper()
+    alias.mkdir(mode=0o700)
+    memoire = alias if ou == "egal" else alias / NOM_MEMOIRE
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        memoire,
+        "recoupe --sorties " + SOUS_UN_AUTRE_NOM,
+        pendant=lambda mp: casse_simulee(mp, alias, monde.sorties),
+    )
+
+
+def _stat_refuse(cible: Path, appelant=None):
+    """`os.stat(cible)` leve EACCES ; seulement depuis `appelant` s'il est donne."""
+
+    def installer(mp):
+        reel = os.stat
+
+        def stat_(chemin, *a, **k):
+            if os.fspath(chemin) == os.fspath(cible) and (
+                appelant is None or sys._getframe(1).f_code.co_name == appelant
+            ):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            return reel(chemin, *a, **k)
+
+        mp.setattr(os, "stat", stat_)
+
+    return installer
+
+
+def test_v0_3e2_garde_memoire_illisible_dit_illisible_et_sa_cause(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        f"illisible ({os.strerror(errno.EACCES)})",
+        pendant=_stat_refuse(m),
+    )
+
+
+def test_v0_3e2_garde_memoire_un_ancetre_illisible_dit_illisible(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        f"illisible ({os.strerror(errno.EACCES)})",
+        pendant=_stat_refuse(m.parent),
+    )
+
+
+def test_v0_3e2_garde_memoire_parent_illisible_a_la_garde_du_parent(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """Le parent devient illisible entre la disjonction et la garde du parent : refus
+    « parent illisible », jamais « parent modifiable »."""
+    m = memoire_privee(monde)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        f"parent illisible ({os.strerror(errno.EACCES)})",
+        pendant=_stat_refuse(m.parent, appelant="_exiger_parent_sur"),
+    )
+
+
+@pytest.mark.parametrize("droits", [0o777, 0o1777, 0o775, 0o757, 0o770], ids=oct)
+@pytest.mark.parametrize("presente", [True, False], ids=["presente", "absente"])
+def test_v0_3e2_garde_memoire_parent_inscriptible_par_des_tiers(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, droits, presente
+):
+    m = memoire_privee(monde) if presente else lieu_memoire(monde) / NOM_MEMOIRE
+    lieu_memoire(monde, droits)
+    exiger_refus_memoire(
+        monde, faux_moteur, capsys, monkeypatch, m, REFUS_PARENT_MEMOIRE
+    )
+
+
+def test_v0_3e2_garde_memoire_premier_ancetre_present_inscriptible(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = lieu_memoire(monde, 0o777) / "absent" / NOM_MEMOIRE
+    exiger_refus_memoire(
+        monde, faux_moteur, capsys, monkeypatch, m, REFUS_PARENT_MEMOIRE
+    )
+
+
+def test_v0_3e2_garde_memoire_parent_d_un_autre_compte(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        REFUS_PARENT_MEMOIRE,
+        pendant=lambda mp: proprietaire_simule(mp, m.parent, os.geteuid() + 1, 0o755),
+    )
+
+
+@pytest.mark.parametrize("temoin", ["root_0755", "compte_0700", "compte_0755"])
+def test_v0_3e2_garde_memoire_temoins_parent_sur_passe(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, temoin
+):
+    m = memoire_privee(monde)
+    lieu_memoire(monde, 0o700 if temoin == "compte_0700" else 0o755)
+    if temoin == "root_0755":
+        proprietaire_simule(monkeypatch, m.parent, 0, 0o755)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert hooks_session(monde.execution)[0]["hooks"][1]["args"][-1] == str(m)
+
+
+# L3 : les autres chemins et la confiance passent avant la sonde.
+
+
+def test_v0_3e2_l3_un_refus_des_sorties_passe_avant_la_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    m = memoire_privee(monde)
+    poser_doublon(m, 1)
+    code = main(args_memoire(monde, m, **{"--sorties": str(monde.depot / "s")}))
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.startswith("sophia : ") and "--memoire" not in err
+    assert "avertissement" not in err
+
+
+def test_v0_3e2_l3_la_confiance_passe_avant_la_memoire(monde):
+    absente = lieu_memoire(monde) / NOM_MEMOIRE
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(confiance=False, memoire=absente)
+    assert not str(exc.value).startswith("--memoire")
+    assert not os.path.lexists(absente)
+
+
+# Non-regression : les gardes des autres options gardent leurs messages (avec chemin).
+
+
+@pytest.mark.parametrize("cle", ARGUMENTS_A_PARENT)
+def test_v0_3e2_les_autres_options_gardent_leur_message_de_parent(monde, cle):
+    m = memoire_privee(monde)
+    parent, kw = sous_un_parent(monde, cle, 0o777)
+    exiger_refus_parent(monde, cle, parent, {**kw, "memoire": m})
+
+
+def test_v0_3e2_les_autres_options_gardent_leur_message_d_alias(monde, monkeypatch):
+    m = memoire_privee(monde)
+    monde.preparer_puis_liberer()
+    vise = monde.lecteur
+    alias = monde.srv / vise.name.upper()
+    alias.mkdir(mode=0o700)
+    casse_simulee(monkeypatch, alias, vise)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(sorties=alias / "x", memoire=m)
+    assert str(exc.value) == refus_alias(
+        "--sorties", alias / "x", vise, "--repertoire-lecteur"
+    )
+
+
+def test_v0_3e2_les_autres_options_gardent_leur_message_de_recoupement(monde):
+    m = memoire_privee(monde)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(sorties=monde.magasin / "sorties", memoire=m)
+    assert str(exc.value) == f"{monde.magasin / 'sorties'} recoupe {monde.magasin}"
+
+
+# Q-E / L4 : avertissement sur DOUBLON seul ; L5 : lecture seule.
+
+
+@pytest.mark.parametrize(
+    "noms_par_session,attendu",
+    [((2,), 2), ((3,), 3), ((2, 2), 4)],
+    ids=["une_session_deux_noms", "une_session_trois_noms", "deux_sessions"],
+)
+def test_v0_3e2_qe_les_doublons_s_annoncent_et_le_lancement_continue(
+    monde, faux_moteur, depot_et_home_factices, capsys, noms_par_session, attendu
+):
+    m = memoire_privee(monde)
+    poser_valide(m, 0x50)
+    for i, noms in enumerate(noms_par_session):
+        poser_doublon(m, 0x60 + i, noms)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == AVERTISSEMENT.format(attendu)
+    assert len(hooks_session(monde.execution)[0]["hooks"]) == 2
+
+
+def test_v0_3e2_qe_l_avertissement_sort_avant_la_prise_du_verrou(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    poser_doublon(m, 1)
+    vu = []
+
+    def prendre(*a, **k):
+        if not vu:
+            vu.append(capsys.readouterr().err)
+        return prendre_verrou(*a, **k)
+
+    monkeypatch.setattr(lanceur, "prendre_verrou", prendre)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert vu == [AVERTISSEMENT.format(2)]
+    assert capsys.readouterr().err == ""
+
+
+def test_v0_3e2_qe_sans_doublon_aucun_avertissement_meme_avec_d_autres_ecarts(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    m = memoire_privee(monde)
+    poser_valide(m, 1)
+    deposer(m, "pas-un-souvenir.txt", b"x")  # NOM
+    deposer(m, f"2025-07-01_{session_banc(2)}.json", b"{")  # JSON
+    futur = souvenir_banc(3, "9999-01-01")
+    deposer(m, _souvenirs.nom_souvenir(futur), b"{}")  # FUTUR
+    s = souvenir_banc(4, "2025-07-02")
+    deposer(m, _souvenirs.nom_souvenir(s), _souvenirs.canonique_souvenir(s), 0o600)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == ""
+
+
+def test_v0_3e2_qe_memoire_vide_aucun_avertissement(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    with pytest.raises(Exec):
+        main(args_memoire(monde, memoire_privee(monde)))
+    assert capsys.readouterr().err == ""
+
+
+def test_v0_3e2_l5_la_sonde_ne_modifie_ni_ne_lit_la_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    m = memoire_privee(monde)
+    poser_valide(m, 1, "2025-01-01")
+    poser_valide(m, 2, "2025-01-02")
+    poser_doublon(m, 3)
+    deposer(m, "pas-un-souvenir.txt", b"x")
+    # Un souvenir candidat illisible : la sonde n'ouvre aucun fichier.
+    illisible = souvenir_banc(4, "2025-05-01")
+    deposer(
+        m,
+        _souvenirs.nom_souvenir(illisible),
+        _souvenirs.canonique_souvenir(illisible),
+        0o000,
+    )
+    # atime < mtime : une lecture le poserait meme sous relatime.
+    for nom in os.listdir(m):
+        e = os.lstat(m / nom)
+        os.utime(
+            m / nom, ns=(e.st_mtime_ns - 10**9, e.st_mtime_ns), follow_symlinks=False
+        )
+    avant = etat_memoire(m, atimes=True)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == AVERTISSEMENT.format(2)
+    assert etat_memoire(m, atimes=True) == avant
+
+
+# --- V0-3e2, correctifs de la passe hostile 1 (H1, H2, S1, S3, lien, irresolvable) ---
+#
+# Contrat (registre sophia-v0-3, « Correctifs passe hostile 1 V0-3e2 ») : un chemin
+# non UTF-8 d'une option que le rendu porte en chaine est refuse AVANT tout verrou et
+# toute ecriture, code 1, `sophia : <option> : chemin non UTF-8`, sans la valeur ; un
+# repertoire de memoire sans lecture ou traversee effective est `memoire` ; un lien au
+# dernier composant est `memoire`, meme vers un interdit.
+
+# Nom de dernier composant dont l'octet \xff n'est pas de l'UTF-8 (rendu `\udcff`).
+NON_UTF8 = "n\udcffom"
+
+
+def _refus_sans_trace(monde, faux_moteur, capsys, argv, attendu, valeur):
+    """Code 1, stdout vide, stderr EXACT `sophia : <attendu>\\n` sans la valeur ;
+    aucun moteur ; RIEN de cree ni de modifie sous la racine du monde (donc ni verrou
+    ni profil du lecteur : le defaut d'origine prenait les verrous et les ecrivait)."""
+    avant = monde.arbre(monde.racine)
+    code = main(argv)
+    sortie = capsys.readouterr()
+    assert (code, sortie.out) == (1, "")
+    assert sortie.err == f"sophia : {attendu}\n"
+    assert "udcff" not in sortie.err and valeur not in sortie.err
+    assert faux_moteur["exec"] == []
+    assert monde.arbre(monde.racine) == avant
+
+
+def _a_lecteur_et_verrous_inchanges(monde):
+    # Garde-fou du banc : le monde de depart n'a ni verrou ni profil du lecteur.
+    assert not list(monde.racine.rglob(VERROU))
+
+
+@pytest.mark.parametrize(
+    "option,fabrique",
+    [
+        ("--repertoire-execution", lambda monde: monde.srv / NON_UTF8),
+        ("--repertoire-lecteur", lambda monde: monde.srv / NON_UTF8),
+        ("--sorties", lambda monde: monde.srv / NON_UTF8),
+        ("--journal", lambda monde: monde.journal.parent / (NON_UTF8 + ".jsonl")),
+    ],
+    ids=["execution", "lecteur", "sorties", "journal"],
+)
+def test_v0_3e2h_h1_un_chemin_non_utf8_d_option_est_refuse_avant_tout_verrou(
+    monde, faux_moteur, depot_et_home_factices, capsys, option, fabrique
+):
+    chemin = fabrique(monde)
+    _a_lecteur_et_verrous_inchanges(monde)
+    argv = arguments(monde, **{option: str(chemin)})
+    _refus_sans_trace(
+        monde, faux_moteur, capsys, argv, f"{option} : chemin non UTF-8", str(chemin)
+    )
+    assert not list(monde.racine.rglob(VERROU))
+
+
+def test_v0_3e2h_h1_memoire_non_utf8_meme_dans_un_repertoire_reel_prive(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    """Regression : la repro du relecteur (repertoire reel 0700 au nom invalide) ;
+    sans le correctif, `srv/run` et `srv/lecteur` et leurs verrous etaient crees."""
+    reel = lieu_memoire(monde) / NON_UTF8
+    os.mkdir(reel, 0o700)
+    _a_lecteur_et_verrous_inchanges(monde)
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        args_memoire(monde, reel),
+        "--memoire : chemin non UTF-8",
+        str(reel),
+    )
+    assert not list(monde.racine.rglob(VERROU))
+    assert not monde.execution.exists() and not monde.lecteur.exists()
+
+
+def test_v0_3e2h_h1_memoire_non_utf8_dans_un_ancetre(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    ancetre = lieu_memoire(monde) / NON_UTF8
+    os.mkdir(ancetre)
+    (ancetre / NOM_MEMOIRE).mkdir(mode=0o700)
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        args_memoire(monde, ancetre / NOM_MEMOIRE),
+        "--memoire : chemin non UTF-8",
+        str(ancetre),
+    )
+
+
+def test_v0_3e2h_h1_interpreteur_non_utf8_est_refuse_avant_tout_verrou(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monkeypatch.setattr(sys, "executable", "/usr/bin/py" + NON_UTF8)
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        "interpreteur : chemin non UTF-8",
+        "/usr/bin/py",
+    )
+
+
+def test_v0_3e2h_h1_commande_crochet_refuse_un_interpreteur_non_utf8(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/usr/bin/py" + NON_UTF8)
+    with pytest.raises(LancementRefuse) as info:
+        commande_crochet()
+    assert str(info.value) == "interpreteur : chemin non UTF-8"
+
+
+def test_v0_3e2h_h1_temoin_un_chemin_accentue_valide_reste_accepte(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    """Le refus vise l'octet invalide, pas le non-ASCII : é est de l'UTF-8."""
+    m = lieu_memoire(monde) / "mémoire"
+    m.mkdir(mode=0o700)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == ""
+
+
+# H2 : un repertoire sans lecture ou sans traversee effective.
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits du repertoire")
+@pytest.mark.parametrize("droits", [0o600, 0o400], ids=oct)
+@pytest.mark.parametrize("contenu", ["vide", "souvenir"])
+def test_v0_3e2h_h2_une_memoire_sans_traversee_est_refusee(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, droits, contenu
+):
+    m = memoire_privee(monde)
+    if contenu == "souvenir":
+        poser_valide(m, 1)
+    # L'etat de reference se prend en 0700 : sous 0600/0400 le banc ne lirait rien.
+    avant = monde.arbre(monde.srv, monde.home, monde.depot)
+    etat = etat_memoire(m)
+    m.chmod(droits)
+    try:
+        code = main(args_memoire(monde, m))
+        sortie = capsys.readouterr()
+        assert (code, sortie.out) == (1, "")
+        assert sortie.err == PREFIXE_MEMOIRE + "memoire\n"
+        assert faux_moteur["exec"] == []
+        assert monde.arbre(monde.srv, monde.home, monde.depot) == avant
+    finally:
+        m.chmod(0o700)
+    assert etat_memoire(m) == etat
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits du repertoire")
+def test_v0_3e2h_h2_0300_reste_memoire_panne_le_listage_echoue_avant(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """0300 (ecriture + traversee, pas de lecture) : le listage echoue deja, code
+    `memoire_panne EACCES` (ce que le crochet dirait) : le correctif H2 n'y change rien."""
+    m = memoire_privee(monde)
+    m.chmod(0o300)
+    try:
+        exiger_refus_memoire(
+            monde, faux_moteur, capsys, monkeypatch, m, "memoire_panne EACCES"
+        )
+    finally:
+        m.chmod(0o700)
+
+
+@pytest.mark.parametrize("contenu", ["vide", "souvenir"])
+def test_v0_3e2h_h2_temoin_0700_est_accepte(
+    monde, faux_moteur, depot_et_home_factices, capsys, contenu
+):
+    m = memoire_privee(monde)
+    if contenu == "souvenir":
+        poser_valide(m, 1)
+    m.chmod(0o700)
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().err == ""
+
+
+# Lien en dernier composant : `memoire`, vers un repertoire valide comme vers un interdit.
+
+
+@pytest.mark.parametrize(
+    "attribut",
+    ["sorties", "execution", "lecteur", "magasin", "journal", "config"],
+)
+def test_v0_3e2h_lien_dernier_composant_vers_un_interdit_est_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, attribut
+):
+    """Ancien attendu : `recoupe <nom> sous un autre nom` (l'identite suit les liens) ;
+    le lien est desormais juge avant les gardes."""
+    monde.preparer_puis_liberer()
+    cible = getattr(monde, attribut)
+    lien = lieu_memoire(monde) / NOM_MEMOIRE
+    lien.symlink_to(cible)
+    exiger_refus_memoire(monde, faux_moteur, capsys, monkeypatch, lien, "memoire")
+
+
+@pytest.mark.parametrize("vers", ["depot", "home"])
+def test_v0_3e2h_lien_dernier_composant_vers_depot_ou_home_est_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, vers
+):
+    lien = lieu_memoire(monde) / NOM_MEMOIRE
+    lien.symlink_to(getattr(monde, vers))
+    exiger_refus_memoire(monde, faux_moteur, capsys, monkeypatch, lien, "memoire")
+
+
+def test_v0_3e2h_lien_dernier_composant_vers_un_repertoire_valide_est_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    lien = _lien_vers_prive(monde)
+    exiger_refus_memoire(monde, faux_moteur, capsys, monkeypatch, lien, "memoire")
+
+
+# S1 : l'OSError nomme celui dont l'ascendance est illisible.
+
+
+def test_v0_3e2h_s1_ascendance_de_la_memoire_illisible_nomme_memoire(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        f"illisible ({os.strerror(errno.EIO)})",
+        pendant=_stat_refuse_avec(m.parent, errno.EIO),
+    )
+
+
+@pytest.mark.parametrize(
+    "attribut,nom", [("sorties", "--sorties"), ("journal", "--journal")]
+)
+def test_v0_3e2h_s1_ascendance_d_un_interdit_illisible_nomme_l_interdit(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, attribut, nom
+):
+    """Ni imputee a `--memoire` (message `illisible (...)` seul), ni `recoupe`."""
+    monde.preparer_puis_liberer()
+    m = memoire_privee(monde)
+    cible = getattr(monde, attribut)
+    exiger_refus_memoire(
+        monde,
+        faux_moteur,
+        capsys,
+        monkeypatch,
+        m,
+        f"{nom} illisible ({os.strerror(errno.EACCES)})",
+        pendant=_stat_refuse_avec(cible, errno.EACCES, hors=m),
+    )
+
+
+def _stat_refuse_avec(cible: Path, numero: int, hors: Path | None = None):
+    """`os.stat(cible)` leve `numero`. Si `hors` est donne, seulement quand la pile ne
+    vient pas de la lecture de l'ascendance de `hors` (la memoire), c'est-a-dire pour
+    la lecture de l'ascendance de l'interdit."""
+
+    def installer(mp):
+        reel = os.stat
+        etat = {"memoire_lue": hors is None}
+
+        def stat_(chemin, *a, **k):
+            if os.fspath(chemin) == os.fspath(hors or ""):
+                etat["memoire_lue"] = True
+            if os.fspath(chemin) == os.fspath(cible) and etat["memoire_lue"]:
+                raise OSError(numero, os.strerror(numero))
+            return reel(chemin, *a, **k)
+
+        mp.setattr(os, "stat", stat_)
+
+    return installer
+
+
+# Chemin irresolvable : cwd supprime et memoire relative.
+
+
+def test_v0_3e2h_chemin_irresolvable_cwd_supprime_et_memoire_relative(
+    monde, depot_et_home_factices, capsys, monkeypatch
+):
+    """Un vrai cwd supprime : `faux_moteur` remplace `os.chdir`, donc il n'est pas
+    demande ici ; `exec`/`fchdir` sont neutralises a la main (un refus manque
+    lancerait sinon le vrai moteur)."""
+    execs = []
+
+    def execvpe(*a):
+        execs.append(a)
+        raise Exec
+
+    monkeypatch.setattr(os, "execvpe", execvpe)
+    monkeypatch.setattr(os, "fchdir", lambda fd: None)
+    mort = monde.racine / "cwd_mort"
+    mort.mkdir()
+    avant = monde.arbre(monde.srv, monde.home, monde.depot)
+    monkeypatch.chdir(mort)
+    mort.rmdir()
+    with pytest.raises(FileNotFoundError):
+        os.getcwd()
+    code = main(arguments(monde, **{"--memoire": NOM_MEMOIRE}))
+    sortie = capsys.readouterr()
+    monkeypatch.chdir(monde.racine)
+    assert (code, sortie.out) == (1, "")
+    assert sortie.err == PREFIXE_MEMOIRE + "chemin irresolvable\n"
+    assert execs == []
+    assert monde.arbre(monde.srv, monde.home, monde.depot) == avant
+
+
+# S3 : avertir_doublons ne fait jamais echouer le lancement.
+
+
+class _StderrQuiEchoue:
+    def __init__(self, erreur):
+        self.erreur = erreur
+
+    def write(self, texte):
+        raise self.erreur
+
+    def flush(self):
+        raise self.erreur
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        None,
+        _StderrQuiEchoue(OSError(errno.EBADF, "Bad file descriptor")),
+        _StderrQuiEchoue(ValueError("I/O operation on closed file")),
+    ],
+    ids=["none", "oserror", "valueerror"],
+)
+def test_v0_3e2h_s3_avertir_doublons_au_mieux(monkeypatch, capsys, stderr):
+    monkeypatch.setattr(sys, "stderr", stderr)
+    lanceur.avertir_doublons(2)
+    assert capsys.readouterr().out == ""
+
+
+def test_v0_3e2h_s3_le_lancement_continue_quand_stderr_est_inutilisable(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    m = memoire_privee(monde)
+    poser_doublon(m, 1)
+    monkeypatch.setattr(
+        sys, "stderr", _StderrQuiEchoue(OSError(errno.EBADF, "Bad file descriptor"))
+    )
+    with pytest.raises(Exec):
+        main(args_memoire(monde, m))
+    assert capsys.readouterr().out == ""
+    assert len(hooks_session(monde.execution)[0]["hooks"]) == 2
+
+
+def test_v0_3e2h_s3_fd_2_reellement_ferme_aucune_exception_rien_sur_stdout():
+    code = (
+        "import os, sys\n"
+        "from sophia.lanceur import avertir_doublons\n"
+        "os.close(2)\n"
+        "avertir_doublons(3)\n"
+        "sys.stdout.write('fini')\n"
+        "sys.stdout.flush()\n"
+        # Sortie sans arret normal : l'arret de l'interpreteur echouerait (code 120)
+        # a vider son propre stderr ferme, ce qui n'est pas ce que le banc juge.
+        "os._exit(0)\n"
+    )
+    fini = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    # stderr de l'enfant est ferme : le code de sortie et stdout sont les seuls temoins.
+    assert (fini.returncode, fini.stdout) == (0, "fini")
+
+
+# --- V0-3e2, correctifs de la passe hostile 2 (frontiere UTF-8, flux standard, 0300) ---
+#
+# Contrat (registre sophia-v0-3, « Correctifs passe hostile 2 V0-3e2 ») : tout ce que
+# le lancement transmet au moteur (repertoire de session, environnement construit,
+# commande, profils, reglages) s'encode en UTF-8 strict, sinon refus code 1 AVANT tout
+# verrou, stderr `sophia : <message>`, sans la valeur, stdout vide, rien cree.
+
+
+def _non_utf8_bytes(texte: str) -> bool:
+    try:
+        texte.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _moteur_dans(dossier: Path, *, vers: Path | None = None) -> Path:
+    """Un `claude` de banc dans `dossier` (un lien vers `vers` s'il est donne)."""
+    dossier.mkdir(parents=True, exist_ok=True)
+    moteur = dossier / "claude"
+    if vers is None:
+        moteur.write_text(FAUX_MOTEUR)
+        moteur.chmod(0o755)
+    else:
+        vers.parent.mkdir(parents=True, exist_ok=True)
+        vers.write_text(FAUX_MOTEUR)
+        vers.chmod(0o755)
+        moteur.symlink_to(vers)
+    return moteur
+
+
+def test_v0_3e2f_h2_1_config_dir_non_utf8_est_refuse_avant_tout_verrou(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    """La repro H2-1 : config dir au nom `conf\\xff`, confiance posee dedans (donc
+    `verifier_config_dir` et la confiance passent) ; sans la frontiere le lancement
+    allait jusqu'a l'exec avec `CLAUDE_CONFIG_DIR` non UTF-8."""
+    config = monde.srv / "conf\udcff"
+    monde.poser_confiance(config)
+    assert (config / ".claude.json").is_file()
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde, **{"--config-dir": str(config)}),
+        "--config-dir : chemin non UTF-8",
+        str(config),
+    )
+    assert not list(monde.racine.rglob(VERROU))
+    assert not monde.execution.exists() and not monde.lecteur.exists()
+
+
+@pytest.mark.parametrize("nom", ["HOME", "TMPDIR", "LC_ALL", "LC_MESSAGES", "PATH"])
+def test_v0_3e2f_h2_variable_conservee_non_utf8_est_refusee_en_la_nommant(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, nom
+):
+    if nom == "PATH":
+        # Un dossier de moteur au nom invalide : le moteur existe, c'est le PATH
+        # lui-meme qui est refuse (avant `moteur`, voir la priorite plus bas).
+        valeur = str(monde.racine / "out\udcff")
+        _moteur_dans(Path(valeur))
+    else:
+        valeur = "/valeur/x\udcff"
+    monkeypatch.setenv(nom, valeur)
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        f"environnement {nom} : non UTF-8",
+        valeur,
+    )
+
+
+def test_v0_3e2f_h2_nom_de_variable_non_utf8_est_refuse_sans_le_nom(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monkeypatch.setenv("LC_\udcff", "fr")
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        "environnement : nom non UTF-8",
+        "LC_",
+    )
+
+
+def test_v0_3e2f_h2_moteur_resolu_non_utf8_est_refuse(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """Le PATH est valide ; c'est le `realpath` du moteur (un lien) qui ne s'encode
+    pas."""
+    outils = monde.racine / "outils_lien"
+    vrai = monde.racine / "versions" / "m\udcffoteur"
+    _moteur_dans(outils, vers=vrai)
+    assert _non_utf8_bytes(os.path.realpath(outils / "claude"))
+    monkeypatch.setenv("PATH", str(outils))
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        "moteur : chemin non UTF-8",
+        str(vrai),
+    )
+
+
+def test_v0_3e2f_h2_priorite_config_dir_avant_les_autres_variables(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    config = monde.srv / "conf\udcff"
+    monde.poser_confiance(config)
+    monkeypatch.setenv("HOME", "/h\udcff")
+    monkeypatch.setenv("PATH", str(monde.racine / "out\udcff"))
+    _moteur_dans(monde.racine / "out\udcff")
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde, **{"--config-dir": str(config)}),
+        "--config-dir : chemin non UTF-8",
+        str(config),
+    )
+
+
+def test_v0_3e2f_h2_priorite_environnement_avant_moteur(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """PATH non UTF-8 ET moteur resolu non UTF-8 : le PATH est nomme."""
+    outils = monde.racine / "out\udcff"
+    _moteur_dans(outils, vers=monde.racine / "versions" / "m\udcff")
+    monkeypatch.setenv("PATH", str(outils))
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        "environnement PATH : non UTF-8",
+        str(outils),
+    )
+
+
+def _main_sans_capsys(monkeypatch, argv):
+    """`main` avec des flux sans encodage strict : le refus d'un config dir non UTF-8
+    cite la valeur (message de `verifier_confiance_dossier`, anterieur a la
+    frontiere) ; le vrai stderr d'un processus est `backslashreplace`, pas `capsys`."""
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    code = main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_v0_3e2f_h2_un_refus_anterieur_garde_son_message_confiance_absente(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch
+):
+    """Config dir non UTF-8 SANS confiance : le refus de la confiance passe d'abord
+    (la frontiere est apres), son message ne devient pas `chemin non UTF-8`. Le
+    jumeau UTF-8 donne le meme refus."""
+    sorties = []
+    for nom in ("confx", "conf\udcff"):
+        config = monde.srv / nom
+        config.mkdir(mode=0o700)
+        code, out, err = _main_sans_capsys(
+            monkeypatch, arguments(monde, **{"--config-dir": str(config)})
+        )
+        assert (code, out) == (1, "")
+        sorties.append(err.replace(str(config), "<config>"))
+    assert sorties[0] == sorties[1]
+    assert "non UTF-8" not in sorties[1]
+    assert sorties[1].startswith("sophia : ")
+    assert faux_moteur["exec"] == []
+
+
+def test_v0_3e2f_h2_un_refus_anterieur_garde_son_message_config_dir_absent(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch
+):
+    """Config dir non UTF-8 absent : le refus de `verifier_confiance_dossier` passe
+    avant la frontiere et garde son message (qui cite le chemin en `repr`, d'ou pas
+    de comparaison exacte avec le jumeau UTF-8)."""
+    config = monde.srv / "absent\udcff"
+    code, out, err = _main_sans_capsys(
+        monkeypatch, arguments(monde, **{"--config-dir": str(config)})
+    )
+    assert (code, out) == (1, "")
+    assert err.startswith("sophia : confiance du dossier non acceptee pour ")
+    assert "non UTF-8" not in err
+    assert faux_moteur["exec"] == []
+
+
+def test_v0_3e2f_h2_temoin_des_valeurs_accentuees_valides_sont_acceptees(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    """Le refus vise l'octet invalide, pas le non-ASCII : config dir, HOME, TMPDIR,
+    LC_*, PATH et moteur accentues, tous de l'UTF-8 valide, arrivent a l'exec."""
+    config = monde.srv / "confé"
+    monde.poser_confiance(config)
+    outils = monde.racine / "outilsé"
+    _moteur_dans(outils)
+    monkeypatch.setenv("PATH", str(outils))
+    monkeypatch.setenv("HOME", "/home/usagé")
+    monkeypatch.setenv("TMPDIR", "/tmp/tmpé")
+    # Locale accentuee VALIDE (jeu UTF-8) sur une variable que la frontiere ne juge
+    # pas comme categorie de locale : seul son encodage compte ici.
+    monkeypatch.setenv("LC_TERMINAL", "fr_BE.é")
+    with pytest.raises(Exec):
+        main(arguments(monde, **{"--config-dir": str(config)}))
+    assert capsys.readouterr().err == ""
+    ((_, _, env),) = faux_moteur["exec"]
+    assert env["CLAUDE_CONFIG_DIR"] == str(config)
+    assert (env["HOME"], env["LC_TERMINAL"]) == ("/home/usagé", "fr_BE.é")
+
+
+# Filets, par appel direct de `_exiger_transmis_utf8` (inatteignables par `main` tant
+# que les gardes par option tiennent).
+
+_MAUVAIS = "x\udcff"
+
+
+def _profil(relatif="a.md", contenu="c"):
+    return ProfilRendu(fichiers_execution={relatif: contenu}, settings_utilisateur="{}")
+
+
+def _frontiere(**remplace):
+    args = {
+        "repertoire": Path("/srv/run"),
+        "commande": ("/usr/bin/claude",),
+        "environnement": {"PATH": "/usr/bin"},
+        "profils": (("profil sophia", _profil()), ("profil lecteur", _profil())),
+        "settings": "{}",
+    }
+    args.update(remplace)
+    lanceur._exiger_transmis_utf8(**args)
+
+
+def test_v0_3e2f_frontiere_directe_temoin_tout_valide_ne_leve_rien():
+    _frontiere(
+        repertoire=Path("/srv/rué"),
+        commande=("/usr/bin/clâude",),
+        environnement={"PATH": "/usr/bin", "CLAUDE_CONFIG_DIR": "/c/é", "LC_é": "é"},
+        profils=(("profil sophia", _profil("é.md", "é")),),
+        settings='{"é": 1}',
+    )
+
+
+FILETS = {
+    "repertoire": (
+        {"repertoire": Path("/srv/run" + _MAUVAIS)},
+        "--repertoire-execution : chemin non UTF-8",
+    ),
+    "config_dir": (
+        {"environnement": {"CLAUDE_CONFIG_DIR": "/c" + _MAUVAIS}},
+        "--config-dir : chemin non UTF-8",
+    ),
+    "valeur": (
+        {"environnement": {"PATH": "/usr/bin", "HOME": "/h" + _MAUVAIS}},
+        "environnement HOME : non UTF-8",
+    ),
+    "nom": (
+        {"environnement": {"PATH": "/usr/bin", "LC_" + _MAUVAIS: "ok"}},
+        "environnement : nom non UTF-8",
+    ),
+    "moteur": ({"commande": ("/m" + _MAUVAIS,)}, "moteur : chemin non UTF-8"),
+    "argument": (
+        {"commande": ("/usr/bin/claude", "--" + _MAUVAIS)},
+        "argument du moteur : chemin non UTF-8",
+    ),
+    "profil_sophia_chemin": (
+        {"profils": (("profil sophia", _profil("a" + _MAUVAIS)),)},
+        "profil sophia : non UTF-8",
+    ),
+    "profil_sophia_contenu": (
+        {"profils": (("profil sophia", _profil(contenu="c" + _MAUVAIS)),)},
+        "profil sophia : non UTF-8",
+    ),
+    "profil_lecteur_chemin": (
+        {"profils": (("profil lecteur", _profil("a" + _MAUVAIS)),)},
+        "profil lecteur : non UTF-8",
+    ),
+    "profil_lecteur_contenu": (
+        {"profils": (("profil lecteur", _profil(contenu="c" + _MAUVAIS)),)},
+        "profil lecteur : non UTF-8",
+    ),
+    "settings": ({"settings": "{" + _MAUVAIS + "}"}, "settings.json : non UTF-8"),
+}
+
+
+@pytest.mark.parametrize("cas", FILETS)
+def test_v0_3e2f_frontiere_directe_message_exact_sans_la_valeur(cas):
+    remplace, attendu = FILETS[cas]
+    with pytest.raises(LancementRefuse) as info:
+        _frontiere(**remplace)
+    assert str(info.value) == attendu
+    assert "udcff" not in str(info.value)
+
+
+def test_v0_3e2f_frontiere_directe_le_second_profil_est_atteint_si_le_premier_est_bon():
+    with pytest.raises(LancementRefuse) as info:
+        _frontiere(
+            profils=(
+                ("profil sophia", _profil()),
+                ("profil lecteur", _profil(contenu=_MAUVAIS)),
+            )
+        )
+    assert str(info.value) == "profil lecteur : non UTF-8"
+
+
+@pytest.mark.parametrize(
+    "remplace,attendu",
+    [
+        # Repertoire d'abord, avant tout le reste.
+        (
+            {
+                "repertoire": Path("/r" + _MAUVAIS),
+                "environnement": {"HOME": _MAUVAIS},
+                "commande": (_MAUVAIS,),
+            },
+            "--repertoire-execution : chemin non UTF-8",
+        ),
+        # CLAUDE_CONFIG_DIR avant les autres variables, meme insere en dernier.
+        (
+            {"environnement": {"HOME": _MAUVAIS, "CLAUDE_CONFIG_DIR": _MAUVAIS}},
+            "--config-dir : chemin non UTF-8",
+        ),
+        # Les autres variables dans l'ordre d'insertion ; nom puis valeur.
+        (
+            {"environnement": {"HOME": _MAUVAIS, "LC_" + _MAUVAIS: "x"}},
+            "environnement HOME : non UTF-8",
+        ),
+        (
+            {"environnement": {"LC_" + _MAUVAIS: _MAUVAIS, "HOME": _MAUVAIS}},
+            "environnement : nom non UTF-8",
+        ),
+        # Environnement avant commande, commande avant profils, profils avant settings.
+        (
+            {"environnement": {"HOME": _MAUVAIS}, "commande": (_MAUVAIS,)},
+            "environnement HOME : non UTF-8",
+        ),
+        (
+            {
+                "commande": (_MAUVAIS,),
+                "profils": (("profil sophia", _profil(contenu=_MAUVAIS)),),
+            },
+            "moteur : chemin non UTF-8",
+        ),
+        (
+            {
+                "profils": (("profil sophia", _profil(contenu=_MAUVAIS)),),
+                "settings": _MAUVAIS,
+            },
+            "profil sophia : non UTF-8",
+        ),
+    ],
+    ids=[
+        "repertoire",
+        "config_avant_autres",
+        "ordre_insertion",
+        "nom_avant_valeur_suivante",
+        "env_avant_commande",
+        "commande_avant_profils",
+        "profils_avant_settings",
+    ],
+)
+def test_v0_3e2f_frontiere_directe_priorites(remplace, attendu):
+    with pytest.raises(LancementRefuse) as info:
+        _frontiere(**remplace)
+    assert str(info.value) == attendu
+
+
+# H2-2 : `rouvrir_flux_standard` dans un VRAI processus enfant dont 0/1/2 sont fermes
+# avant que l'interpreteur ne demarre (redirections du shell, sans `preexec_fn`).
+
+ENFANT_FLUX = """
+import json, os, sys
+from sophia.lanceur import rouvrir_flux_standard
+
+def etat(fd):
+    try:
+        s = os.fstat(fd)
+    except OSError:
+        return None
+    return [s.st_dev, s.st_ino]
+
+avant = [etat(i) for i in range(3)]
+rouvrir_flux_standard()
+flux = (sys.stdin, sys.stdout, sys.stderr)
+ecriture = []
+for i in (1, 2):
+    if avant[i] is None:
+        flux[i].write("perdu")
+        flux[i].flush()
+        ecriture.append(i)
+resultat = {
+    "avant": avant,
+    "apres": [etat(i) for i in range(3)],
+    "liens": [os.readlink(f"/proc/self/fd/{i}") for i in range(3)],
+    "heritables": [os.get_inheritable(i) for i in range(3)],
+    "flux": [f is not None for f in flux],
+    "ecrit": ecriture,
+}
+with open(sys.argv[1], "w") as sortie:
+    json.dump(resultat, sortie)
+"""
+
+_FERMETURE = {0: "0<&-", 1: "1>&-", 2: "2>&-"}
+
+
+def _lancer_flux_ferme(fermes, argv_python, *, extra_env=None, timeout=120):
+    """`argv_python` sous `sh` qui ferme les descripteurs `fermes` avant l'`exec`."""
+    redirections = " ".join(_FERMETURE[i] for i in fermes)
+    return subprocess.run(
+        [
+            shutil.which("sh") or "/bin/sh",
+            "-c",
+            f'exec "$@" {redirections}',
+            "sh",
+            sys.executable,
+            *argv_python,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=extra_env,
+    )
+
+
+@pytest.mark.parametrize(
+    "fermes",
+    [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2)],
+    ids=["0", "1", "2", "01", "02", "12", "012"],
+)
+def test_v0_3e2f_h2_2_les_flux_fermes_sont_rouverts_sur_dev_null_heritables(
+    tmp_path, fermes
+):
+    sortie = tmp_path / "flux.json"
+    fini = _lancer_flux_ferme(fermes, ["-c", ENFANT_FLUX, str(sortie)])
+    assert fini.returncode == 0, fini.stderr
+    r = json.loads(sortie.read_text())
+    for i in range(3):
+        if i in fermes:
+            # Garde-fou : le descripteur etait vraiment ferme au depart.
+            assert r["avant"][i] is None
+            assert r["liens"][i] == "/dev/null"
+            assert r["heritables"][i] is True
+        else:
+            # Un descripteur ouvert n'est pas touche.
+            assert r["apres"][i] == r["avant"][i] is not None
+        assert r["flux"][i] is True
+    assert r["ecrit"] == [i for i in (1, 2) if i in fermes]
+    # Rien de ce qui a ete ecrit sur un flux rouvert n'a atteint le tube de stdout.
+    assert fini.stdout == ""
+
+
+# Un lancement reel (`main` dans l'enfant, moteur ecrit par le banc) : stderr ferme au
+# demarrage. Le moteur liste ses descripteurs dans un fichier.
+INVENTAIRE_LIENS = """
+import json, os, sys
+liens = {}
+for nom in os.listdir("/proc/self/fd"):
+    try:
+        liens[nom] = os.readlink(f"/proc/self/fd/{nom}")
+    except OSError:
+        pass
+with open(sys.argv[1], "w") as sortie:
+    json.dump(liens, sortie)
+"""
+
+ENFANT_MAIN = (
+    PROTECTION_FACTICE
+    + """
+import json, os, sys
+from pathlib import Path
+from sophia import lanceur
+
+donnees = json.loads(sys.argv[1])
+reel_lstat = os.lstat
+racine = Path(donnees["racine"])
+marqueurs = set(donnees["marqueurs"])
+
+def lstat(chemin, *a, **k):
+    p = Path(os.fspath(chemin))
+    if p.name in marqueurs and p.parent in racine.parents:
+        raise FileNotFoundError(2, "masque par le banc", os.fspath(chemin))
+    return reel_lstat(chemin, *a, **k)
+
+os.lstat = lstat
+lanceur._depot = lambda: Path(donnees["depot"])
+lanceur._home = lambda: Path(donnees["home"])
+lire = lanceur.lire_valeurs_et_style
+reel_euid = os.geteuid
+
+def lire_autre(chemin):
+    os.geteuid = lambda: reel_euid() + 1
+    try:
+        return lire(chemin)
+    finally:
+        os.geteuid = reel_euid
+
+lanceur.lire_valeurs_et_style = lire_autre
+code = lanceur.main(donnees["argv"])
+with open(donnees["code"], "w") as sortie:
+    sortie.write(str(code))
+sys.exit(code)
+"""
+)
+
+
+def _lancer_main_stderr_ferme(monde, tmp_path, argv, moteur_dir):
+    donnees = {
+        "argv": argv,
+        "racine": str(monde.racine),
+        "marqueurs": sorted(TOUS_MARQUEURS),
+        "depot": str(monde.depot),
+        "home": str(monde.home),
+        "code": str(tmp_path / "code.txt"),
+    }
+    # Locale fixee : ni LC_* ni LANG de la machine de test ne decide du refus.
+    env = {**os.environ, "PATH": str(moteur_dir), "LANG": "C.UTF-8"}
+    for nom in [n for n in env if n.startswith("LC_")]:
+        del env[nom]
+    return _lancer_flux_ferme(
+        (2,), ["-c", ENFANT_MAIN, json.dumps(donnees)], extra_env=env
+    )
+
+
+def test_v0_3e2f_h2_2_lancement_reussi_stderr_ferme_le_moteur_recoit_dev_null_pas_le_verrou(
+    monde, tmp_path
+):
+    monde.poser_confiance()
+    inventaire = tmp_path / "inventaire_liens.py"
+    inventaire.write_text(INVENTAIRE_LIENS)
+    liens = tmp_path / "liens.json"
+    outils = monde.racine / "outils_liens"
+    outils.mkdir()
+    moteur = outils / "claude"
+    moteur.write_text(
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; '
+        f"exit 0; fi\nexec {sys.executable} {inventaire} {liens}\n"
+    )
+    moteur.chmod(0o755)
+    fini = _lancer_main_stderr_ferme(monde, tmp_path, arguments(monde), outils)
+    assert (fini.returncode, fini.stdout) == (0, "")
+    recus = json.loads(liens.read_text())
+    verrou = os.path.realpath(monde.execution / VERROU)
+    # Le descripteur 2 du moteur est /dev/null ; le verrou est tenu, sur un autre.
+    assert recus["2"] == "/dev/null"
+    assert [n for n, lien in recus.items() if lien == verrou] != []
+    assert recus["2"] != verrou
+
+
+def test_v0_3e2f_h2_2_refus_stderr_ferme_rien_sur_stdout(monde, tmp_path):
+    monde.poser_confiance()
+    outils = monde.racine / "outils_refus"
+    _moteur_dans(outils)
+    absente = lieu_memoire(monde) / NOM_MEMOIRE
+    avant = monde.arbre(monde.racine)
+    fini = _lancer_main_stderr_ferme(
+        monde, tmp_path, arguments(monde, **{"--memoire": str(absente)}), outils
+    )
+    # Avant le correctif, `print(file=None)` ecrivait le refus sur stdout.
+    assert fini.stdout == ""
+    assert fini.returncode == 1
+    assert (tmp_path / "code.txt").read_text() == "1"
+    assert monde.arbre(monde.racine) == avant
+
+
+# H2-3 : sonde, sans lecture -> memoire_panne (0600/0400 -> memoire, deja couvert).
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits du repertoire")
+@pytest.mark.parametrize("mode", [0o300, 0o000], ids=["0300", "0000"])
+@pytest.mark.parametrize("contenu", ["vide", "souvenir"])
+def test_v0_3e2f_h2_3_memoire_sans_lecture_est_memoire_panne_eacces(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, mode, contenu
+):
+    m = memoire_privee(monde)
+    if contenu == "souvenir":
+        poser_valide(m, 1)
+    m.chmod(mode)
+    try:
+        exiger_refus_memoire(
+            monde, faux_moteur, capsys, monkeypatch, m, "memoire_panne EACCES"
+        )
+    finally:
+        m.chmod(0o700)
+
+
+# ---------------------------------------------------------------------------
+# V0-3e2 passe hostile 3 : H3-1 (encodage des fichiers et locale transmise) et H3-2
+# (repertoire courant different du repertoire controle). Contrat : registre
+# « Correctifs passe hostile 3 V0-3e2 ». Les enfants fixent leur locale ; aucun ne
+# lance le vrai `claude`.
+# ---------------------------------------------------------------------------
+
+# `ENFANT_MAIN`, mais l'argv de `main` est celui de l'enfant, en octets, tel quel :
+# un chemin a octet invalide arrive sans passer par du JSON.
+ENFANT_ARGV = ENFANT_MAIN.replace('donnees["argv"]', "sys.argv[2:]")
+MSG_ENCODAGE = b"sophia : encodage des fichiers non UTF-8 (locale)\n"
+
+
+def _locale_presente(nom: str) -> bool:
+    sortie = subprocess.run(
+        ["locale", "-a"], capture_output=True, text=True, check=False, timeout=30
+    )
+    return nom in sortie.stdout.split()
+
+
+def _enfant_main_reel(monde, tmp_path, argv, moteur_dir, env_extra):
+    """`main` reel dans un enfant, argv en octets, environnement du monde (LANG=C)
+    plus `env_extra`. Retourne le `CompletedProcess` (octets)."""
+    donnees = {
+        "racine": str(monde.racine),
+        "marqueurs": sorted(TOUS_MARQUEURS),
+        "depot": str(monde.depot),
+        "home": str(monde.home),
+        "code": str(tmp_path / "code.txt"),
+    }
+    env = {**monde.base, "PATH": str(moteur_dir), **env_extra}
+    return subprocess.run(
+        [sys.executable, "-c", ENFANT_ARGV, json.dumps(donnees), *argv],
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+
+
+_ENVIRONNEMENTS_NON_UTF8 = [
+    pytest.param({"LC_ALL": "fr_BE.iso88591"}, id="iso88591"),
+    pytest.param(
+        {"LC_ALL": "fr_BE.iso88591", "PYTHONUTF8": "0"}, id="iso88591-pythonutf8-0"
+    ),
+    pytest.param(
+        {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
+        id="C-sans-mode-utf8-ni-coercition",
+    ),
+]
+
+
+def _exiger_locale_machine(env_extra):
+    if env_extra.get("LC_ALL") == "fr_BE.iso88591" and not _locale_presente(
+        "fr_BE.iso88591"
+    ):
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+
+
+@pytest.mark.parametrize("env_extra", _ENVIRONNEMENTS_NON_UTF8)
+@pytest.mark.parametrize("option", [None, "--help"], ids=["argv-normal", "help"])
+def test_v0_3e2l_h3_1_encodage_des_fichiers_non_utf8_est_refuse_avant_tout(
+    monde, tmp_path, env_extra, option
+):
+    """Sous un encodage de fichiers non UTF-8, le controle porte sur la `str`, pas
+    sur les octets : refus en tete de `main` (avant argparse, donc meme `--help`),
+    code 1, aucun verrou, arbre inchange."""
+    _exiger_locale_machine(env_extra)
+    monde.poser_confiance()
+    outils = monde.racine / "outils_l"
+    _moteur_dans(outils)
+    argv = [option] if option else [os.fsencode(a) for a in arguments(monde)]
+    avant = monde.arbre(monde.racine)
+    fini = _enfant_main_reel(monde, tmp_path, argv, outils, env_extra)
+    assert (fini.returncode, fini.stdout, fini.stderr) == (1, b"", MSG_ENCODAGE)
+    assert (tmp_path / "code.txt").read_text() == "1"
+    assert not list(monde.racine.rglob(VERROU))
+    assert monde.arbre(monde.racine) == avant
+
+
+@pytest.mark.skipif(
+    sys.getfilesystemencoding() != "utf-8",
+    reason="le banc pose un nom a octet invalide",
+)
+@pytest.mark.parametrize(
+    "locale,attendu",
+    [
+        ("fr_BE.iso88591", MSG_ENCODAGE),
+        ("C.UTF-8", b"sophia : --config-dir : chemin non UTF-8\n"),
+    ],
+    ids=["latin1-regression-h3", "utf8-temoin"],
+)
+def test_v0_3e2l_h3_1_la_repro_config_dir_xff_ne_va_plus_jusqu_a_l_exec(
+    monde, tmp_path, locale, attendu
+):
+    """Regression de la passe 3 : `--config-dir conf\\xff`, confiance posee. Sous
+    latin-1 elle allait jusqu'a l'exec (code 0, verrou pris, profil ecrit dans
+    `conf\\xff`) ; sous UTF-8 elle est refusee par la frontiere. Dans les deux cas :
+    code 1, aucun verrou, aucun profil, arbre inchange, jamais la valeur."""
+    if locale == "fr_BE.iso88591" and not _locale_presente(locale):
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    config = monde.srv / "conf\udcff"
+    monde.poser_confiance(config)
+    outils = monde.racine / "outils_l"
+    _moteur_dans(outils)
+    argv = [os.fsencode(a) for a in arguments(monde, **{"--config-dir": str(config)})]
+    avant = monde.arbre(monde.racine)
+    fini = _enfant_main_reel(monde, tmp_path, argv, outils, {"LC_ALL": locale})
+    assert (fini.returncode, fini.stdout, fini.stderr) == (1, b"", attendu)
+    assert b"conf\xff" not in fini.stderr and b"udcff" not in fini.stderr
+    assert not list(monde.racine.rglob(VERROU))
+    assert not (config / "settings.json").exists()
+    assert monde.arbre(monde.racine) == avant
+
+
+# H3-1, locale transmise au moteur : LANG et chaque categorie LC_* sont jugees.
+
+_NOMS_DE_LOCALE = [
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_COLLATE",
+    "LC_MONETARY",
+    "LC_MESSAGES",
+    "LC_PAPER",
+    "LC_NAME",
+    "LC_ADDRESS",
+    "LC_TELEPHONE",
+    "LC_MEASUREMENT",
+    "LC_IDENTIFICATION",
+]
+
+
+def _seule_locale(monkeypatch, nom, valeur):
+    """L'environnement du processus ne porte, comme locale, que `nom=valeur`."""
+    for autre in [n for n in os.environ if n == "LANG" or n.startswith("LC_")]:
+        monkeypatch.delenv(autre)
+    monkeypatch.setenv(nom, valeur)
+
+
+@pytest.mark.parametrize("valeur", ["fr_BE", "fr_BE@euro", "fr_BE.ISO-8859-1"])
+@pytest.mark.parametrize("nom", _NOMS_DE_LOCALE)
+def test_v0_3e2l_h3_1_une_locale_transmise_non_utf8_est_refusee_par_son_nom(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, nom, valeur
+):
+    _seule_locale(monkeypatch, nom, valeur)
+    _refus_sans_trace(
+        monde,
+        faux_moteur,
+        capsys,
+        arguments(monde),
+        f"environnement {nom} : locale non UTF-8",
+        valeur,
+    )
+
+
+@pytest.mark.parametrize(
+    "valeur", ["", "C", "POSIX", "fr_BE.UTF-8", "fr_BE.utf8", "x.UTF-8@euro"]
+)
+@pytest.mark.parametrize("nom", _NOMS_DE_LOCALE)
+def test_v0_3e2l_h3_1_une_locale_transmise_utf8_ou_neutre_est_acceptee(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, nom, valeur
+):
+    _seule_locale(monkeypatch, nom, valeur)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert capsys.readouterr().err == ""
+    ((_, _, env),) = faux_moteur["exec"]
+    if valeur:
+        assert env[nom] == valeur
+
+
+@pytest.mark.parametrize("valeur", ["iTerm2", "fr_BE.iso88591"])
+def test_v0_3e2l_h3_1_lc_terminal_n_est_pas_une_categorie_de_locale(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, valeur
+):
+    """iTerm2 envoie `LC_TERMINAL` par ssh : le juger bloquerait ces lancements."""
+    _seule_locale(monkeypatch, "LC_TERMINAL", valeur)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert capsys.readouterr().err == ""
+    ((_, _, env),) = faux_moteur["exec"]
+    assert env["LC_TERMINAL"] == valeur
+
+
+# H3-2 : le repertoire courant du moteur est celui que la frontiere a controle.
+
+MSG_DEPLACE = "repertoire d'execution deplace : "
+
+
+def test_v0_3e2l_h3_2_un_ancetre_renomme_pendant_version_est_refuse_en_banc_reel(
+    monde, tmp_path
+):
+    """La repro de la passe 3 : pendant `--version` (sous verrou, apres la
+    revalidation), `srv` devient `srv\\xff` et `srv` un lien vers lui. Vrai `fchdir`,
+    en enfant : le `getcwd` du moteur serait non UTF-8. Refus code 1, chemin resolu
+    controle cite (jamais le `getcwd`), aucun exec, verrou relache."""
+    monde.poser_confiance()
+    sortie = tmp_path / "sortie"
+    sortie.mkdir()
+    outils = monde.racine / "outils_l"
+    outils.mkdir()
+    srv = monde.srv
+    moteur = outils / "claude"
+    moteur.write_text(
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then '
+        f'/usr/bin/mv {srv} {srv}$(printf "\\377"); '
+        f'/usr/bin/ln -s {srv.name}$(printf "\\377") {srv}; '
+        f'echo "{VERSION_VALIDE}"; exit 0; fi\n'
+        f"/usr/bin/readlink /proc/$$/cwd > {sortie}/cwd\nexit 0\n"
+    )
+    moteur.chmod(0o755)
+    argv = [os.fsencode(a) for a in arguments(monde)]
+    fini = _enfant_main_reel(monde, tmp_path, argv, outils, {"LC_ALL": "C.UTF-8"})
+    assert fini.returncode == 1, fini.stderr
+    assert fini.stdout == b""
+    assert fini.stderr == f"sophia : {MSG_DEPLACE}{monde.execution}\n".encode()
+    assert b"\xff" not in fini.stderr
+    assert not (sortie / "cwd").exists()  # le moteur n'a jamais ete execute
+    assert (tmp_path / "code.txt").read_text() == "1"
+    # Le renommage a bien eu lieu (garde-fou du banc), et le verrou est libre.
+    assert os.path.islink(srv)
+    descripteur = os.open(monde.execution / VERROU, os.O_RDWR)
+    try:
+        fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(descripteur)
+
+
+def _getcwdb_en_panne(*_):
+    raise FileNotFoundError(errno.ENOENT, "repertoire supprime")
+
+
+@pytest.mark.parametrize(
+    "faux_courant",
+    [
+        pytest.param(lambda: b"/ailleurs/run", id="autre-chemin"),
+        pytest.param(lambda: b"/srv/ancetre-\xff/run", id="chemin-non-utf8"),
+        pytest.param(_getcwdb_en_panne, id="getcwdb-enoent"),
+    ],
+)
+def test_v0_3e2l_h3_2_un_getcwd_different_du_repertoire_controle_refuse_sans_rien_laisser(
+    monde, faux_moteur, monkeypatch, faux_courant
+):
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    monkeypatch.setattr(os, "getcwdb", faux_courant)
+    with pytest.raises(RepertoireRemplace) as info:
+        executer(lancement)
+    monkeypatch.undo()
+    # Le chemin cite est le chemin resolu controle, jamais la valeur de `getcwd`.
+    assert str(info.value) == f"{MSG_DEPLACE}{monde.execution}"
+    assert faux_moteur["exec"] == []
+    assert len(faux_moteur["fchdir"]) == 1
+    assert fds_ouverts() == ouverts  # ancre et verrou fermes
+    descripteur = os.open(monde.execution / VERROU, os.O_RDWR)
+    try:
+        fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)  # verrou relache
+    finally:
+        os.close(descripteur)
+
+
+def test_v0_3e2l_h3_2_temoin_un_getcwd_conforme_mene_a_l_exec(monde, faux_moteur):
+    lancement = monde.preparer()
+    with pytest.raises(Exec):
+        executer(lancement)
+    assert len(faux_moteur["exec"]) == 1

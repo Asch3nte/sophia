@@ -25,12 +25,20 @@ present, parent « a root »), comme dans `test_lanceur.py`.
 Echeances : `delai_s` reduit a 1 s par parametre ; aucune attente de 60 s.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import ast
 import contextlib
 import copy
 import dataclasses
 import enum
 import errno
+import gc
 import hashlib
 import inspect
 import json
@@ -811,6 +819,7 @@ def test_un_lecteur_deja_verrouille_est_refuse_verrou_tenu_sans_fuite_de_descrip
     # SL4b2e (E2 tranche) : un verrou tenu, meme a attente 0, est VERROU_TENU.
     tenu = prendre_verrou(monde.lecteur)
     try:
+        gc.collect()  # voir le commentaire de tete
         avant = set(os.listdir("/proc/self/fd"))
         with pytest.raises(lc.LectureRefusee) as refus:
             monde.preparer()
@@ -873,6 +882,7 @@ def test_preparer_lancement_de_sophia_pendant_une_lecture_est_refuse(monde):
             repertoire_lecteur=monde.lecteur,
             magasin=monde.magasin,
             sorties=monde.sorties,
+            memoire=None,
             depot=monde.depot,
             home=monde.home,
             base=monde.base,
@@ -1782,6 +1792,7 @@ def test_une_erreur_sur_le_tube_de_stderr_lui_meme(monde, monkeypatch, injectee)
         return donnees
 
     attendue = lc.LectureRefusee if isinstance(injectee, OSError) else injectee
+    gc.collect()  # voir le commentaire de tete
     avant = _descripteurs()
     monkeypatch.setattr(os, "read", read)
     with pytest.raises(attendue) as erreur:
@@ -2745,6 +2756,7 @@ def _fds() -> int:
 def test_aucun_descripteur_ne_fuit_en_succes(monde):
     nom = monde.deposer()
     prep = monde.preparer()
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     assert monde.lancer(prep, nom).code == 0
     assert _fds() == avant
@@ -2753,6 +2765,7 @@ def test_aucun_descripteur_ne_fuit_en_succes(monde):
 def test_aucun_descripteur_ne_fuit_sur_refus_du_dossier_du_managed(monde):
     nom = monde.deposer()
     prep = monde.preparer()
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     monde.chmod_temporaire(monde.managed.parent, 0o777)
     exiger_refus(monde, prep, nom, Code.MANAGED_ILLISIBLE)
@@ -4328,6 +4341,7 @@ def test_sl4b1b2b2_hygiene_rien_journalise_ni_ecrit_ni_descripteur_fui(
     prep, nom, resultat, kw, code = _scenario(cas, monde, monkeypatch)
     journal = _fichier_journal(monde).read_bytes()
     caplog.set_level(logging.DEBUG)
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     with pytest.raises(lc.LectureRefusee) as refus:
         _accepter_b2(prep, nom, resultat, **kw)
@@ -4343,6 +4357,7 @@ def test_sl4b1b2b2_hygiene_rien_journalise_ni_ecrit_ni_descripteur_fui(
 def test_sl4b1b2b2_succes_sans_descripteur_fui_ni_journalisation(monde, caplog, capfd):
     nom, prep, repere = _b2(monde)
     caplog.set_level(logging.DEBUG)
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     _accepter_b2(prep, nom, _resultat_b2(repere))
     assert _fds() == avant
@@ -4361,6 +4376,7 @@ def test_sl4b1b2b2_une_valueerror_de_rebatir_remonte_telle_quelle(monde, monkeyp
         raise ValueError("defaut interne du banc")
 
     monkeypatch.setattr(mg, "rebatir_pour_sophia", rebatir)
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     with pytest.raises(ValueError) as erreur:
         _accepter_b2(prep, nom, _resultat_b2(repere))
@@ -4391,6 +4407,7 @@ def test_sl4b1b2b2_keyboardinterrupt_et_memoryerror_traversent(
         monkeypatch.setattr(mg, "ranger", lever)
     else:
         monkeypatch.setattr(lc, "publier_sortie", lever)
+    gc.collect()  # voir le commentaire de tete
     avant = _fds()
     with pytest.raises(exception) as erreur:
         _accepter_b2(prep, nom, _resultat_b2(repere))
@@ -5870,6 +5887,7 @@ def _libre(repertoire: Path) -> bool:
 
 def test_sl4b2e_9_verrou_tenu_jusqu_a_l_echeance_est_verrou_tenu(monde):
     with _detenteur(monde.lecteur):
+        gc.collect()  # voir le commentaire de tete
         avant = set(os.listdir("/proc/self/fd"))
         debut = time.monotonic()
         with pytest.raises(lc.LectureRefusee) as refus:
@@ -5911,6 +5929,7 @@ def test_sl4b2e_9_verrou_inutilisable_est_verrou_pas_verrou_tenu(
             return reel(fd, operation)
 
         monkeypatch.setattr(fcntl, "flock", flock)
+    gc.collect()  # voir le commentaire de tete
     avant = set(os.listdir("/proc/self/fd"))
     debut = time.monotonic()
     with pytest.raises(lc.LectureRefusee) as refus:

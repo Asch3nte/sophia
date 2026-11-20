@@ -13,9 +13,24 @@ sont posees de facon deterministe dans `journaliser` ou dans un espion de `os`,
 jamais par une attente.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import errno
 import fcntl
 import functools
+import gc
 import inspect
 import json
 import math
@@ -2121,6 +2136,7 @@ def test_verrou_interruption_pendant_le_sommeil_traverse_descripteur_ferme(memoi
     def interrompre(_duree):
         raise KeyboardInterrupt
 
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -2646,6 +2662,7 @@ def test_commande_le_verrou_est_rendu_quelle_que_soit_l_issue(
         return ecrire_journal(rep, entree, lire_attributs=lambda fd: FS_APPEND_FL)
 
     monkeypatch.setattr(commande, "ecrire", ecrire)
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     code = lancer(capfd, argv(memoire, journal, session))[0]
     assert code == {"oublie": 0, "anticipe": 3}.get(issue, 1)

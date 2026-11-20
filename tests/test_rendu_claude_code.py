@@ -2073,3 +2073,195 @@ def test_c2_s1_les_hooks_existants_sont_inchanges_par_stopfailure():
             assert groupe["matcher"] == "*"
             (crochet,) = groupe["hooks"]
             assert (crochet.get("onFailure") == "block") == (evenement in FERMES)
+
+
+# --- V0-3e2 : le second hook SessionStart, `--memoire` --------------------------------
+#
+# Contrat : registre sophia-v0-3, cadrage expert V0-3e §6 C14/C17, Implementation V0-3e2
+# R1-R4 ; N4 (cadrage, « Non vu ») : un argv rendu que le crochet n'admettrait pas
+# priverait Sophia de memoire sans aucun signal, d'ou l'aller-retour sur chaque hook.
+
+MEMOIRE = Path("/srv/sophia/memoire")
+DEBUT = "SessionStart"
+
+
+def hooks_memoire(memoire=MEMOIRE, commande=COMMANDE):
+    return rendre_hooks(
+        commande,
+        execution=EXECUTION,
+        journal=JOURNAL,
+        principal="sophia",
+        sorties=SORTIES,
+        memoire=memoire,
+    )
+
+
+def test_v0_3e2_avec_memoire_deux_hooks_sessionstart_dans_le_meme_matcher():
+    avec, sans = hooks_memoire(), hooks_rendus()
+    assert avec[DEBUT] == [{"matcher": "*", "hooks": avec[DEBUT][0]["hooks"]}]
+    h_s, h_m = avec[DEBUT][0]["hooks"]
+    # Le hook des sorties, inchange ; le second, de forme exacte (R1).
+    assert h_s == sans[DEBUT][0]["hooks"][0]
+    assert h_m == {
+        "type": "command",
+        "command": COMMANDE[0],
+        "args": [
+            *COMMANDE[1:],
+            DEBUT,
+            "--execution",
+            str(EXECUTION),
+            "--journal",
+            str(JOURNAL),
+            "--principal",
+            "sophia",
+            "--memoire",
+            str(MEMOIRE),
+        ],
+        "timeout": DELAI_CROCHET_S,
+    }
+    assert "onFailure" not in h_m
+    # Tous les autres evenements, identiques au rendu sans memoire.
+    assert {k: v for k, v in avec.items() if k != DEBUT} == {
+        k: v for k, v in sans.items() if k != DEBUT
+    }
+    assert list(avec) == list(sans)
+
+
+def test_v0_3e2_sans_memoire_un_seul_hook_et_aucun_memoire():
+    for rendu in (hooks_rendus(), hooks_memoire(memoire=None)):
+        (entree,) = rendu[DEBUT]
+        (crochet,) = entree["hooks"]
+        assert "--sorties" in crochet["args"]
+        assert "--memoire" not in json.dumps(rendu)
+    assert hooks_memoire(memoire=None) == hooks_rendus()
+
+
+def test_v0_3e2_seul_le_second_hook_sessionstart_porte_memoire():
+    for evenement, crochet in _commandes(hooks_memoire()):
+        porte = crochet["args"].count("--memoire")
+        assert porte == (evenement == DEBUT and "--sorties" not in crochet["args"])
+        if porte:
+            assert crochet["args"][-2:] == ["--memoire", str(MEMOIRE)]
+
+
+@pytest.mark.parametrize(
+    "memoire",
+    [
+        MEMOIRE,
+        Path("/"),
+        Path("/srv/sophia/mémoire de vie"),
+        Path("/srv/a b/--sorties"),
+        Path("/srv/" + "m" * 200),
+    ],
+    ids=["nominal", "racine", "accent-espace", "nom-d-option", "long"],
+)
+def test_v0_3e2_n4_chaque_hook_rendu_est_admis_par_le_crochet(memoire):
+    """N4 : rendu -> `crochet._arguments`, sur chaque hook, aussi apres le passage par
+    le JSON des reglages (ce que le moteur relit)."""
+    reglages = json.loads(
+        rendre_settings_projet_pour(
+            principal="sophia",
+            commande_crochet=COMMANDE,
+            execution=EXECUTION,
+            journal=JOURNAL,
+            sorties=SORTIES,
+            memoire=memoire,
+        )
+    )
+    for hooks in (hooks_memoire(memoire), reglages["hooks"]):
+        vus = []
+        for evenement, crochet in _commandes(hooks):
+            assert [crochet["command"], *crochet["args"][: len(COMMANDE) - 1]] == list(
+                COMMANDE
+            )
+            admis = _cc._arguments(crochet["args"][len(COMMANDE) - 1 :])
+            assert admis is not None, (evenement, crochet["args"])
+            assert admis[:4] == (evenement, EXECUTION, JOURNAL, "sophia")
+            vus.append((evenement, admis[5], admis[6]))
+        assert vus.count((DEBUT, None, memoire)) == 1
+        assert vus.count((DEBUT, SORTIES, None)) == 1
+        assert all(m is None for e, _, m in vus if e != DEBUT)
+
+
+def test_v0_3e2_n4_le_hook_memoire_rend_le_septuplet_exact():
+    (_, h_m) = hooks_memoire()[DEBUT][0]["hooks"]
+    assert _cc._arguments(h_m["args"][len(COMMANDE) - 1 :]) == (
+        DEBUT,
+        EXECUTION,
+        JOURNAL,
+        "sophia",
+        None,
+        None,
+        MEMOIRE,
+    )
+
+
+@pytest.mark.parametrize("par", ["profil", "settings_projet"])
+def test_v0_3e2_r4_le_profil_et_les_reglages_portent_les_deux_hooks(par):
+    kw = {
+        "principal": "sophia",
+        "commande_crochet": COMMANDE,
+        "execution": EXECUTION,
+        "journal": JOURNAL,
+        "sorties": SORTIES,
+        "memoire": MEMOIRE,
+    }
+    if par == "profil":
+        texte = rendre_profil_pour(None, **kw).fichiers_execution[
+            ".claude/settings.json"
+        ]
+    else:
+        texte = rendre_settings_projet_pour(**kw)
+    assert json.loads(texte)["hooks"] == hooks_memoire()
+
+
+@pytest.mark.parametrize(
+    "kw,message",
+    [
+        (
+            {"principal": "lecteur", "sorties": None},
+            "memoire absolue, pour sophia seul",
+        ),
+        ({"memoire": Path("memoire")}, "memoire absolue, pour sophia seul"),
+        ({"memoire": Path("./m")}, "memoire absolue, pour sophia seul"),
+        ({"memoire": "/srv/sophia/memoire"}, "memoire absolue, pour sophia seul"),
+        ({"memoire": Path("/srv/$HOME/m")}, "`$` interdit dans memoire du crochet"),
+        ({"memoire": Path("/srv/m$")}, "`$` interdit dans memoire du crochet"),
+    ],
+    ids=["lecteur", "relative", "point", "chaine", "dollar", "dollar-fin"],
+)
+def test_v0_3e2_c17_memoire_invalide_est_refusee(kw, message):
+    args = {
+        "execution": EXECUTION,
+        "journal": JOURNAL,
+        "principal": "sophia",
+        "sorties": SORTIES,
+        "memoire": MEMOIRE,
+        **kw,
+    }
+    with pytest.raises(DefinitionInvalide) as exc:
+        rendre_hooks(COMMANDE, **args)
+    assert str(exc.value) == message
+
+
+@pytest.mark.parametrize("par", ["profil", "settings_projet"])
+def test_v0_3e2_c17_le_profil_du_lecteur_refuse_memoire(par):
+    kw = {
+        "principal": "lecteur",
+        "commande_crochet": COMMANDE,
+        "execution": EXECUTION,
+        "journal": JOURNAL,
+        "memoire": MEMOIRE,
+    }
+    with pytest.raises(DefinitionInvalide):
+        if par == "profil":
+            rendre_profil_pour(None, **kw)
+        else:
+            rendre_settings_projet_pour(**kw)
+
+
+def test_v0_3e2_le_profil_du_lecteur_ne_porte_jamais_memoire():
+    texte = json.dumps(
+        [hooks_rendus(principal="lecteur"), rendre_settings_projet("lecteur")]
+    )
+    assert "--memoire" not in texte

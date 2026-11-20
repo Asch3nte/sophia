@@ -7,7 +7,15 @@ FIFO ou un socket sont gardes par une echeance (`SIGALRM`) : une ouverture qui b
 fait rougir le banc au lieu de le suspendre.
 """
 
+# Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
+# seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
+# monkeypatch) ferme son fd quand passe le ramasse-miettes : s'il passe entre
+# `avant` et `apres`, le banc voit fermer un fd qui n'est pas le sien (vu en CI,
+# tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
+# que le code sous test laisserait dans un cycle.
+
 import errno
+import gc
 import itertools
 import json
 import os
@@ -1233,6 +1241,7 @@ _ATTENDU = {"ouvert": C.SORTIES, "dur": C.LIEN}
 def test_l_exception_ne_porte_que_son_code_et_aucune_cause(cas, sorties, tmp_path):
     chemin, n = _CAS[cas](sorties, tmp_path)
     attendu = _ATTENDU.get(cas, cas)
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     with echeance(), pytest.raises(SortieIllisible) as info:
         lire_sortie(chemin, n, emetteurs=EMETTEURS, comptes=COMPTES)
@@ -1295,6 +1304,7 @@ def test_le_code_est_un_ensemble_ferme():
 def test_aucun_descripteur_n_est_laisse_par_le_listage_et_le_rendu(sorties, tmp_path):
     ecrire(sorties, nom(1), canon(VALIDE))
     ecrire(sorties, nom(2), b"junk")
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     lister_sorties(sorties, maximum=5)
     rendre(sorties)
@@ -1437,6 +1447,7 @@ def test_une_panne_de_lecture_traverse_et_rien_n_est_rendu(
     _deux_sorties(sorties)
     espion = _espionner(monkeypatch)
     espion.erreur_read = _panne(code)
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     with pytest.raises(OSError) as info:
         rendre(sorties)
@@ -1454,6 +1465,7 @@ def test_une_panne_de_stat_au_listage_traverse(code, sorties, tmp_path, monkeypa
     _deux_sorties(sorties)
     espion = _espionner(monkeypatch)
     espion.erreurs_stat[nom(1)] = _panne(code, nom(1))
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     with pytest.raises(OSError) as info:
         lister_sorties(sorties, maximum=10)
@@ -1580,6 +1592,7 @@ def test_un_fichier_valide_remplace_entre_stat_et_ouverture_est_remplacee(
     _remplacer_avant_ouverture(
         espion, sorties, tmp_path, nom(2), lambda c: os.rename(remplacant, c)
     )
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     if appel == "lire":
         with echeance(), pytest.raises(SortieIllisible) as info:
@@ -1611,6 +1624,7 @@ def test_un_fifo_substitue_entre_stat_et_ouverture_est_ecarte_sans_bloquer(
     _deux_sorties(sorties)
     espion = _espionner(monkeypatch)
     _remplacer_avant_ouverture(espion, sorties, tmp_path, nom(2), _fifo)
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     if appel == "lire":
         assert code_de(sorties, nom(2)) is C.REMPLACEE
@@ -1649,6 +1663,7 @@ def test_un_lien_ou_un_socket_substitue_entre_stat_et_ouverture_est_ecarte(
     _remplacer_avant_ouverture(
         espion, sorties, tmp_path, nom(2), lambda c: poser(c, ouverts)
     )
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     try:
         assert code_de(sorties, nom(2)) is attendu
@@ -1679,6 +1694,7 @@ def test_le_fichier_ouvert_repasse_les_memes_controles(
     _deux_sorties(sorties)
     espion = _espionner(monkeypatch)
     espion.avant_open[nom(2)] = lambda: effet(sorties / nom(2))
+    gc.collect()  # voir le commentaire de tete
     avant = fds()
     assert code_de(sorties, nom(2)) is attendu
     assert fds() == avant
