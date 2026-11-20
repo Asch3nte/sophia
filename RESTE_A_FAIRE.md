@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-20. **Etat present** : **la VM porte main@6f1b210** (installe le 2026-11-20 23:51 CET, roue sha256
+> Mis a jour le 2026-11-21. **Etat present** : **la VM porte main@6f1b210** (installe le 2026-11-20 23:51 CET, roue sha256
 > 23c2f0d7..., controles tous verts, registre `sophia-v0-3.md` « Deploiement main@6f1b210 sur la VM »). **Sont deployes** :
 > tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
 > f1, f2) ; les hooks portent `--memoire`. Roue de retour 05d2e67 gardee sous `/opt/sophia-roues/` ; **retour a a0b042d
@@ -44,17 +44,19 @@
     - **V0-3d2b** (commande `sophia-resumer`) : PR #58 (2e874d4, 2026-11-18) integree a main, **deploye** (2026-11-20) ;
       entree archivee. **Le code ne s'importait pas sur le Python de la VM : correctif F_SEAL
       fusionne (PR #60, 48f3827) et deploye le 2026-11-20 (main@6f1b210).** Reste ouvert :
-      - **(a) Mesures VM restantes** (deploiement F_SEAL fait ; inscrites au lot « mesures VM post-deploiement »), a faire apres le
-        2026-11-20 19:00 (limite hebdomadaire du compte sophia : 429, 0 jeton) : bout en bout `sophia-resumer`
-        code 0 avec souvenir ecrit ; depot git a marqueur en ancetre du cwd avec/sans
-        `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` (la detection du depot est mesuree, la presence du
-        gitStatus dans le prompt ne s'observe que par la reponse du modele) ; `ultracode` dans un
-        tour (init identique avec/sans, effet sur le tour non mesure). **`CLAUDE_MDS` : geste de la
-        personne** (poser un marqueur dans `/srv/sophia/config/CLAUDE.md`, puis separement
-        `/etc/claude-code/CLAUDE.md`, un agent de mesure lance un `-p` avec/sans la variable, la
-        personne retire les fichiers ; procedure au registre sophia-v0-3, « Mesures VM V0-3d2b »,
-        « Gestes proposes a la personne » ; `_ouvrir_config` refuse deja un `config_dir/CLAUDE.md`,
-        la mesure ne vaut que pour la ceinture).
+      - **(a) Mesures VM restantes** — **PASSE 1 FAITE le 2026-11-21** (registre sophia-v0-3, « Mesures VM V0-3d2b (a),
+        passe 1 ») : faux serveur local, 0 appel au modele pour A2, A3, A4a. **Reste ouvert** :
+        - **A2** (depot git a marqueur, `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`) : MESURE le 2026-11-21, conforme
+          (marqueur absent avec la variable, present sans). Faux serveur, 0 appel.
+        - **A4a** (`CLAUDE_CODE_DISABLE_CLAUDE_MDS`, config temporaire) : MESURE le 2026-11-21, conforme.
+          **A4b** (`/etc/claude-code/CLAUDE.md`) reste un geste de la personne, prevu pendant P-1.
+        - **A3** (`ultracode`) : non discriminant par faux serveur (le declencheur n'est vu dans aucun cas, meme sans
+          la variable). **Decision de la personne (2026-11-21)** : pas de repli avec le vrai modele ; residu inscrit,
+          la variable reste posee par precaution.
+        - **A1** (bout en bout `sophia-resumer`, session 3984a642) : **ECHEC** le 2026-11-21. rc 1, `resume souvenir
+          trop_long`, 1 appel haiku paye, rien d'ecrit, journal inchange. Relance rc 3 NON verifiee. **Decision de la
+          personne (2026-11-21)** : ouvrir d'abord le lot de code « Resume trop long » (section A faire, « v0 — lots »),
+          puis refaire A1.
       - **(b) Nettoyage par la personne** des deux repertoires vides (0775) de d1 sous
         `/srv/sophia/config/projects/` (origine etablie : mesures VM de d1 sans
         `CLAUDE_CODE_DISABLE_AUTO_MEMORY` ; `sophia-resumer` n'en cree pas) :
@@ -62,6 +64,8 @@
         /srv/sophia/config/projects/-tmp-tmp-2m7GQTf50N-cwd
         /srv/sophia/config/projects/-tmp-mesL12-EJzE1J-cwd/memory
         /srv/sophia/config/projects/-tmp-mesL12-EJzE1J-cwd`.
+        Restent aussi sur la VM (constat 2026-11-21) : `mesure-sl5b fin`, `/tmp/sophia-0.1.0-py3-none-any.whl` et
+        `/tmp/valeurs_et_style.exemple.md`.
       - **(c) Dette de testabilite** : `main` de `resumer.py` sans point d'injection (bancs par
         remplacement de noms importes dans `sophia.resumer`, dont `datetime` et `os`).
       - Recreation/report du journal et restauration ZFS : decisions P1/P2, renvoyees au chantier
@@ -160,8 +164,9 @@
 
 - **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6f1b210). Rien
   mesure encore sauf mention. Composantes :
-  - V0-3d2b (a) : bout en bout `sophia-resumer`, depot git a marqueur, `ultracode`, `CLAUDE_MDS` (geste de la personne) ; apres
-    2026-11-20 19:00 (quota hebdomadaire) ; detail sous V0-3d2b.
+  - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
+    de la personne) ; **A1 en ECHEC** (`trop_long`), a refaire apres le lot de code « Resume trop long » ; A4b geste de la
+    personne pendant P-1 ; detail sous V0-3d2b.
   - Q-C `RESUME_MAX` : mesure de 3 a 5 vrais souvenirs.
   - Constat `queued_command` sous Remote Control (voir « Restes de V0-3c »).
   - Mesures « Avant deploiement SL5b2 » de EXPLOITATION §5 : P3 (10 000 sorties), fd 1 du crochet sous Bun, crochet tue ou
@@ -710,6 +715,12 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
+- [ ] **Resume trop long** (lot de code, a ouvrir ; NON COMMENCE, decision de la personne du 2026-11-21) : corriger le defaut
+  « un resume trop long est refuse `TROP_LONG` apres l'appel paye, le schema du resumeur ignorant la borne totale »
+  (mesure A1 du 2026-11-21 : rc 1, 1 appel haiku perdu sur la session 3984a642). Lie a Q-C `RESUME_MAX` (effet connu
+  deja decrit sous Q-C dans V0-3, non duplique ici). Ensuite : refaire A1 (V0-3d2b (a)) et verifier la relance rc 3.
+  **Constat annexe a joindre** : quand le modele repond en texte au lieu d'appeler `StructuredOutput`, le moteur sort
+  quand meme rc 0 `success` ; c'est `_sortie` (resumer) qui doit refuser. A verifier dans le code au moment du lot.
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
