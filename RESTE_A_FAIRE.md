@@ -1,16 +1,16 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
-> fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
-> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; branche `v0-3e2-rendu-lanceur`, **PR #64 prete a fusionner,
-> NON fusionnee** : la fusion est a la personne). Mesure VM COMPLETE (2026-11-19 et 2026-11-20), CI verte, pre-commit
-> et pre-push verts ; separation des deux contextes ACCEPTEE (decision 2026-11-19). **La VM porte la branche V0-3e2
-> @05d2e67 (non fusionnee)**, `valeurs_et_style.md` pose (gabarit). Quota hebdomadaire revenu (ne bloque plus que
-> V0-3d2b (a)). Chantier « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la.
+> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, **e2** (PR #64, 3742a22),
+> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. Reste ouvert de V0-3 : mesures VM de V0-3d2b (a) et Q-C `RESUME_MAX`
+> (mesure de vrais souvenirs), restes de V0-3e (voir « Restes ouverts de V0-3e »), puis le deploiement de V0-3d/e (aucun
+> hook ne porte `--memoire` en version fusionnee). **La VM porte la branche V0-3e2 @05d2e67 (code identique a main pour
+> ce lot), `valeurs_et_style.md` pose (gabarit)**. V0-3d deployable (correctif F_SEAL fusionne, PR #60). Quota
+> hebdomadaire revenu (ne bloque plus que V0-3d2b (a)). Chantier « Outil de rotation root du journal » ouvert : rotation
+> du journal INTERDITE d'ici la.
 > V0-2 : code entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
 > managed) : a la personne. Ouverts hors lot : residus a..d de l'horloge injectable, banc instable
-> `test_arrets_du_terminal` (residu non explique ; voir « Autres »).
+> `test_arrets_du_terminal` (residu non explique, PR #71 fusionnee ; voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -37,7 +37,7 @@
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
   - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1, d2a et d2b fusionnes, non deployes). **V0-3e**
-    reinjection, **decoupee en e1 (fusionne, PR #62, non deploye) / e2** (voir « Restes ouverts de V0-3 »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
+    reinjection, **decoupee en e1 (fusionne, PR #62, non deploye) / e2 (fusionne, PR #64, non deploye)** (voir « Restes ouverts de V0-3e »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
     - **V0-3d2a** (oubli anticipe) : PR #56 (638a955, 2026-11-17) integree a main, **non deploye** ; entree
       archivee. L'attente du verrou memoire (10 s) a ete mesuree sur la VM le 2026-11-18 : ~0,5 s
@@ -131,9 +131,6 @@
     - **V0-3a, echantillons complementaires** (sous-agents, compaction auto, images, autres
       versions du moteur) : non vus. `mesure-sl5b fin` (supprime les transcriptions) est de
       nouveau possible, a la personne, le releve J+1 etant clos.
-    - **Prealable de la mesure VM de V0-3e2** : FAIT le 2026-11-19. `/srv/sophia/memoire` et `/srv/sophia/resumeur`
-      (2026-11-18), `/srv/sophia/valeurs_et_style.md` (gabarit, aschnt:sophia 0640) et roue de la branche (git archive
-      05d2e67, `uv build --wheel`, dans `/opt/sophia/venv`) sont en place ; la VM porte donc V0-3e2 @05d2e67, NON fusionne.
     - **V0-3d2b** (fusionne, PR #58, 2e874d4 ; non deploye) : `sophia-resumer` appelle `ecrire_souvenir` et
       n'arme aucune alarme (SIGALRM) : la fenetre post-link reste a revoir si une alarme est
       ajoutee ; course PRESENT entre deux dates resolue en doublon : deux resumes simultanes de la
@@ -144,45 +141,13 @@
       verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
       (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
       `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
-    - **V0-3e2, CI rouge puis verte (2026-11-19)** : les 2 premiers runs de la PR #64 ont echoue sur
-      `tests/test_resumer.py::test_un_oubli_au_bout_d_une_fenetre_pleine_est_vu` (« descripteur laisse ouvert »).
-      Cause : `tests/test_quarantaine.py::test_b13_verrou_tenu_par_un_autre_processus_refuse` ne fermait pas
-      `detenteur.stdout` (Popen PIPE) ; le tube, retenu par un cycle `pytest.raises`/cadre, etait ferme par le GC
-      au milieu d'un banc ulterieur ; les bancs ajoutes par V0-3e2 ont deplace le moment du GC. Correctif tests
-      seuls, commite (05d2e67) : fermeture du tube, `gc.collect()` avant chaque instantane « avant » de
-      `/proc/self/fd` (14 fichiers de tests), fixture `append_sur` a fermeture deterministe. Pas de `gc.collect()`
-      avant « apres », volontairement (ne pas masquer une fuite de production). **CI relancee : VERTE sur 05d2e67 (SUCCESS, CLEAN, 2026-11-19)**, puis ec800fb pousse (pre-commit et pre-push verts, 10536/0).
-    - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste, relu et commite (24ca5d9, correctif de tests 05d2e67), NON fusionne** (branche
-      `v0-3e2-rendu-lanceur`, base main@30c4901) ; **PR #64 prete a fusionner (sortie du brouillon le 2026-11-20), non fusionnee ; mesure VM COMPLETE**. **Mesure VM des deux hooks faite le 2026-11-19**
-      (3 lancements `--memoire`, moteur 2.1.322, managed inchange) : deux hooks distincts (pas de fusion d'argv), deux contextes
-      presents ; ordre NON stable (1 run memoire puis sorties, 2 runs l'inverse) ; separation par une ligne vide, chaque bloc garde
-      son en-tete et sa ligne de comptes (la crainte de concatenation sans delimiteur ne se realise pas) ; memoire vide : en-tete
-      et comptes injectes quand meme. **Mesure du 2026-11-20** (moteur 2.1.322, roue @05d2e67, lanceur reel `--memoire /srv/sophia/memoire`, memoire vide ; comptes seuls) :
-      **`/compact`** (session 3984a642) : le `SessionStart` source `compact` relance les DEUX hooks (seconde paire `debut_session` +
-      `debut_memoire` au journal, comptes `injectes 0`) ; le resume de compaction ne contient AUCUN des deux en-tetes et la premiere requete
-      apres compaction porte chaque en-tete UNE fois : pas de reinjection verbatim en double. **Remote Control** (session 5d6ca613) : les deux
-      hooks `SessionStart:startup` et les deux en-tetes atteignent le modele sous RC (requete du tour envoye du telephone). **`/clear` depuis
-      le telephone** (session 6309798b) : declenche `SessionStart:clear`, deux hooks, deux en-tetes (Q-D de SL5b2 : mesuree). Residu
-      (EXPLOITATION, residu « compact ») : le resume peut PARAPHRASER l'injection precedente (observe) ; poids reel avec de vrais souvenirs non mesure
-      (memoire vide). **Separation par
-      ligne vide + ordre variable : ACCEPTEE telle quelle, decision de la personne 2026-11-19** (chaque bloc est autoporte ; aucun separateur a ajouter ; l'ordre des souvenirs dans le bloc memoire reste celui du code, plus recents d'abord). Quatre passes hostiles (budget 3 annonce, depassement accepte par la
-      personne ; echelle C3, C3, C2, C5 : declin, clos). Porte pre-commit : 10536 verts, 0 rouge.
-      **Livre sur la branche** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
-      sorties, argv `--memoire`), propage par `rendre_settings_projet` et `rendre_profil` ; lanceur :
-      `--memoire PATH` | `--sans-memoire`, exactement un requis (`--sans-memoire` = aucun hook) ; `sonder_memoire`
-      avec gardes B9 (disjonction de huit interdits, par le texte puis par l'identite) et `_exiger_parent_sur`
-      (parent non remplacable) ; refus `$` ; avertissement stderr sur `DOUBLON` seul (Q-E) ; frontiere UTF-8
-      unique de ce qui atteint le moteur (argv, environnement, fichiers rendus) ; refus d'encodage des
-      fichiers non UTF-8 (`_exiger_encodage_utf8`) et d'une locale transmise non UTF-8 ; controle du cwd
-      apres `fchdir` (`_exiger_courant_designe`) ; descripteurs 0/1/2 rouverts sur `/dev/null` s'ils sont
-      fermes ; refus habituel (echec ferme) de PermissionRequest/PreToolUse/ConfigChange sous `--memoire`.
-      Decisions de la personne : **Q-E oui** (DOUBLON seul, code de sortie inchange, aucun nom/date/session
-      dans le message) ; **Q-F non** (la relecture ne filtre pas par `sessions_oubliees`, a rouvrir avec l'outil
-      de rotation).
-      **Ce qui bloque la fusion** : plus rien cote mesure (mesure VM des deux hooks, `/compact`, RC : faites) ni cote prealable (valeurs_et_style pose, roue deployee, 2026-11-19) ; reste la fusion, a la personne. Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
-      `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus
-      strictes que necessaire : `LC_ALL=UTF-8`, noms sans `.jeu`) et §1.
-      **Incident passe 2** : session du moteur ouverte par erreur, reste efface sur accord de la personne.
+    - **Restes ouverts de V0-3e** (V0-3e2 fusionne, PR #64, 3742a22 ; non deploye : la VM porte la branche @05d2e67, code identique, `valeurs_et_style.md` pose en gabarit ; aucun hook ne porte encore `--memoire` en version fusionnee) :
+      - Residu « compact » (EXPLOITATION) : le resume de compaction peut PARAPHRASER l'injection precedente (observe) ; poids reel avec de vrais souvenirs non mesure (memoire vide lors des mesures).
+      - Ordre des deux hooks `SessionStart` non stable, separation par ligne vide : ACCEPTES (decision de la personne, 2026-11-19), rien a faire.
+      - **Q-F non** (decision de la personne) : la relecture ne filtre pas par `sessions_oubliees` ; a rouvrir avec l'outil de rotation du journal.
+      - Residus documentes en EXPLOITATION §2.5 et §1 : frontiere UTF-8, fenetre `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus stricts que necessaire (`LC_ALL=UTF-8`, noms sans `.jeu`).
+      - Constat `queued_command` sous Remote Control : a verifier, voir « Restes de V0-3c ».
+      - Hors lot, inscrits dans « Autres » : frontiere UTF-8/locale pour Lecteur et resumeur, messages citant un chemin, mode 0500 non documente, fixture de locale.
     - **Q-C `RESUME_MAX`** (2000 aujourd'hui) : **en attente** d'une mesure de 3 a 5 vrais souvenirs sur la
       VM (apres 2026-11-20 19:00 et deploiement F_SEAL) ; decision avant le premier souvenir reel deploye.
       Elle ne regle plus K1 (ferme par `RENDU_MAX`) mais le nombre de souvenirs injectes (rec. 800 ; garder
@@ -969,11 +934,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
-- [ ] **Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** (hors lot V0-3e2, lot a part) : seul le lanceur de Sophia
+- [ ] **Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** (hors lot, residu de V0-3e2 fusionne ; lot a part) : seul le lanceur de Sophia
   les porte (`lanceur._exiger_encodage_utf8`, `_exiger_transmis_utf8`) ; `lecteur_claude_code` et `resumeur_claude_code` ne les appellent pas. Non commence.
-- [ ] **Messages preexistants qui citent un chemin en clair** (hors lot V0-3e2) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
-- [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot V0-3e2) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
-- [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot V0-3e2) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
+- [ ] **Messages preexistants qui citent un chemin en clair** (hors lot, residu de V0-3e2 fusionne) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
+- [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot, residu de V0-3e2 fusionne) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
+- [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot, residu de V0-3e2 fusionne) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
 - [ ] **Fuite de descripteur preexistante (V0-1)** : `_ecrire_settings` (`src/sophia/lanceur.py`) — si `os.fdopen`
   leve apres `mkstemp`, le fd brut n'est jamais ferme (le temporaire, lui, est supprime). Exerce par
   `tests/test_lanceur.py::test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare` (injection EIO
@@ -983,15 +948,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   d'arrivee du SIGINT auto-envoye. A faire.
 - [ ] **Decision : garde permanent contre les fd fermes par le GC entre bancs** (sonde mesuree ~7,7 ms/banc, ~70 s
   sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
-- [ ] **Delta de test escalade en suite complete sur la branche V0-3e2** (cible `tests/`, 22 fichiers depuis main) :
+- [ ] **Delta de test escalade en suite complete par V0-3e2** (cible `tests/`, 22 fichiers ; lot fusionne, PR #64) :
   verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
-- [ ] **Banc instable en CI : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
-  **Etat : correctifs des deux courses FUSIONNES dans main (PR #71, fea30b1) ; reste OUVERT pour le residu ci-dessous (« jamais arrete apres le vidage »), a surveiller en CI.**
-  - Cause du rouge CI : identifiee et corrigee dans le banc (aucun defaut de production). Dans le script `MONITEUR`, le `os.setpgid(pid, pid)` du parent rendait EACCES quand le fils avait deja fait son exec (parent retarde sur runner lent) : moniteur mort avant d'ecrire son pid, trace cachee par `stderr=DEVNULL`. Correctif : `PermissionError` toleree (le fils fait deja `setpgid(0, 0)`). Prouve rouge sans correctif en forcant la course.
-  - Seconde course, corrigee : SIGCONT envoye avant que le moniteur ait appele `waitpid(WUNTRACED)`, donc arret jamais consigne (`pid.arrets` absent). Ajouts : garde d'apparition `_sonder(pid.arrets.exists)` avant `fg` ; moniteur en `WUNTRACED | WCONTINUED`, reprises consignees dans `pid.reprises` (diagnostic) ; stderr du moniteur capture et `diagnostic()` joint aux echecs. Mesures : 0/20 au repos (x2), 0/20 sous charge (48 boucles CPU sur 16 coeurs) ; 3/8 rouges sous charge avant ce second correctif.
-  - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le nouveau diagnostic (`pid.reprises`) le dira au prochain rouge. A surveiller sur la CI de la PR ; ne pas archiver l'entree tant qu'il n'est pas tranche.
-
-
+- [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
+  - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
 ## Bloque
 
 - Taches planifiees : bloquees tant que les conditions d'Anthropic sur l'usage
