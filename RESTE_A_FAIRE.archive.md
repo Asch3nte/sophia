@@ -394,3 +394,7 @@
 ### Autres — archive le 2026-11-20
 
 - ~~**`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12) : `_iban_present` n'utilise plus `re` (recherche litterale bornee, `_occurrence_bornee` dans `src/sophia/sortie_lecteur.py`) ; bancs `tests/test_sortie_lecteur_cache.py`~~ ✅ **fait** (2026-11-19) — PR #68 fusionnee (branche `sortie-lecteur-re-cache`). Le volet interning reste ouvert, remonte en entree autonome.
+
+### Autres — archive le 2026-11-20
+
+- ~~**Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : parametre `horodater` sur `crochet_claude_code.traiter`, `oubli.main`, `reporter_oublis.main` ; `journal.horodatage_courant` (ex-`_maintenant`) et `horodatage_de_secours` ; bancs `test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire` et `test_commande_oublie_toutes_les_copies_code_zero` comparent la ligne entiere.~~ ✅ **fait** (2026-11-19) — PR #69 fusionnee dans main (branche `horloge-injectable-journal`) ; residus a..d restes ouverts dans RESTE_A_FAIRE.md

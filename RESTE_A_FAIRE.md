@@ -1,13 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-20 (main@73b025d). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Prochain lot : V0-3e2** (rendu + lanceur ; a faire ; **PR brouillon jusqu'a la mesure VM des deux
 > hooks SessionStart**). Prealable de la personne : creer `/srv/sophia/memoire` (absent sur la VM). Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. `re._cache` : corrige et fusionne (PR #68) ; reste le temoin `sys.intern` (branche `temoin-intern-re-cache`, non fusionne). PR #64 (V0-3e2) en brouillon, attend la mesure VM ; PR #69 (horloge injectable) ouverte, non fusionnee ; PR #67 (manifeste) fusionnee.
+> managed) : a la personne. `re._cache` : corrige et fusionne (PR #68) ; reste le temoin `sys.intern` (branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee). PR #64 (V0-3e2) en brouillon, attend la mesure VM ; PR #69 (horloge injectable) fusionnee (residus a..d ouverts) ; PR #67 (manifeste) fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -895,7 +895,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 ### Autres
 
 - [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
-- [ ] **Volet interning du banc de retention (`re._cache`)** — EN COURS sur branche `temoin-intern-re-cache`, non fusionne :
+- [ ] **Volet interning du banc de retention (`re._cache`)** — EN COURS sur branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee :
   le volet interning (`interne_delta == 0` dans `_mesurer`) n'a pas de garde positive ; ajouter un temoin
   `sys.intern` que le detecteur doit voir. (Le defaut `re._cache` lui-meme est corrige : PR #68 fusionnee.)
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
@@ -910,7 +910,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- [ ] **Horloge injectable pour `journal.Entree.t` / `ecrire`** — PR #69 ouverte (branche `horloge-injectable-journal`), CI verte, NON FUSIONNEE (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Reste : fusion de la PR #69 ; archiver alors.
+- **Horloge (residu a)** : `crochet_claude_code.main`/`_calculer` n'exposent pas `horodater` (bancs `tests/test_crochet_session.py:1753,1768` a 2 arguments) ; les bancs en sous-processus, dont celui du lecteur (`tests/test_lecteur_claude_code.py` ~l.3017, deja immunise), restent sur l'horloge reelle.
+- **Horloge (residu b)** : `tests/test_crochet_memoire.py:1198` normalise `t` par regex ; desserrable par `horodater=` (si `tcs.session` transmet `**kw`).
+- **Horloge (residu c)** : message vague « interrompu, des oublis ont pu etre reportes » de `reporter_oublis.main` quand l'horloge echoue ; aucun banc S3 cote report.
+- **Horloge (residu d)** : chemin `close` en echec avec horloge a etat (la ligne primaire reussit puis `_journaliser_erreur` rappelle l'horloge) non couvert.
 
 - **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.

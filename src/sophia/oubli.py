@@ -59,9 +59,11 @@ from sophia.journal import (
     Constat,
     Entree,
     Evenement,
+    Horodateur,
     JournalIndisponible,
     SansObjet,
     ecrire,
+    horodatage_courant,
 )
 from sophia.magasin import _fermer
 from sophia.souvenirs import (
@@ -88,8 +90,9 @@ class Sortie(enum.IntEnum):
     ABSENT = 3
 
 
-def _entree(session: str) -> Entree:
-    """La ligne d'oubli de `session` : la session seule, tout le reste `ABSENT`."""
+def _entree(session: str, horodater: Horodateur = horodatage_courant) -> Entree:
+    """La ligne d'oubli de `session` : la session seule, tout le reste `ABSENT` ; `t`
+    de `horodater`."""
     return Entree(
         evenement=Evenement.OUBLI,
         session=session,
@@ -102,7 +105,24 @@ def _entree(session: str) -> Entree:
         mode=ABSENT,
         empreinte_entree=ABSENT,
         tool_use_id=ABSENT,
+        t=horodater(),
     )
+
+
+class _LigneNonConstruite(Exception):
+    """La ligne d'oubli ne s'est pas construite (`_entree` a leve, `horodater`
+    compris) : rien n'est ecrit au journal."""
+
+
+def _journaliser(journal: Path, session: str, horodater: Horodateur) -> None:
+    """La ligne d'oubli de `session`, construite avant toute ecriture : une
+    construction qui echoue leve `_LigneNonConstruite`, distincte de ce que leve
+    `ecrire`."""
+    try:
+        entree = _entree(session, horodater)
+    except Exception as erreur:  # Rien d'ecrit, quelle que soit la cause.
+        raise _LigneNonConstruite from erreur
+    ecrire(journal, entree)
 
 
 def _cause(code: CodeOubli | CodeVerrou, cause: int | None) -> str:
@@ -173,7 +193,7 @@ def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
     return _sortir(message, Sortie.REFUS)
 
 
-def _executer(arguments: Sequence[str] | None) -> int:
+def _executer(arguments: Sequence[str] | None, horodater: Horodateur) -> int:
     analyseur = _Analyseur(prog=_PROG, description="Oublie le souvenir d'une session.")
     for option in _OPTIONS:
         analyseur.add_argument(option, required=True, action=_UneFois)
@@ -211,19 +231,27 @@ def _executer(arguments: Sequence[str] | None) -> int:
         )
     # Sous le verrou, l'oubli seul : les messages attendent qu'il soit rendu, sauf
     # l'alerte de `_prevenir`, qui doit preceder la ligne.
-    issue: Oubli | JournalIndisponible | OubliRefuse
+    issue: Oubli | JournalIndisponible | OubliRefuse | _LigneNonConstruite
     try:
         issue = oublier_souvenir(
             memoire,
             session,
-            journaliser=lambda: ecrire(journal, _entree(session)),
+            journaliser=lambda: _journaliser(journal, session, horodater),
             prevenir=_prevenir,
             anticipable=lambda valeur: SESSION_COMPLETE.fullmatch(valeur) is not None,
         )
-    except (JournalIndisponible, OubliRefuse) as probleme:
+    except (JournalIndisponible, OubliRefuse, _LigneNonConstruite) as probleme:
         issue = probleme
     finally:
         _fermer(verrou)
+    if isinstance(issue, _LigneNonConstruite):
+        # Rien d'ecrit (`_journaliser`), et rien de retire : `oublier_souvenir`
+        # appelle `journaliser` avant `_retirer` et laisse traverser ce qu'il leve
+        # (souvenirs.py, `oublier_souvenir`, lu).
+        return _sortir(
+            f"{_PROG} : ligne d'oubli non construite, rien n'est journalise ni retire",
+            Sortie.REFUS,
+        )
     if isinstance(issue, JournalIndisponible):
         return _sortir(
             f"{_PROG} : journal indisponible, rien n'est retire, "
@@ -247,15 +275,27 @@ def _executer(arguments: Sequence[str] | None) -> int:
     return _rendre(issue, None, None)
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
+def main(
+    arguments: Sequence[str] | None = None,
+    *,
+    horodater: Horodateur = horodatage_courant,
+) -> int:
     """Oublie une fois le souvenir d'une session ; rend un code de `Sortie`.
 
     Un seul cadre : toute exception, `KeyboardInterrupt` et `SystemExit` compris, sort
     par `_sortir`. Ne touche ni aux descripteurs ni aux signaux : un banc l'appelle en
     processus sans perdre ses flux. La sortie du processus est `point_d_entree`.
+    `horodater` donne le `t` de la ligne d'oubli (`horodatage_courant` ; un autre ne
+    sert qu'aux bancs, sans option ni variable d'environnement). S'il leve
+    (`Exception`), ou rend une valeur hors grammaire (`Entree` leve `ValueError`),
+    la ligne n'est pas ecrite et rien n'est retire (`souvenirs.oublier_souvenir` :
+    l'exception de `journaliser` traverse, avant tout retrait) : refus, et stderr le
+    dit (`ligne d'oubli non construite`). Ce qui traverse jusqu'ici est une
+    interruption ou un imprevu dont l'effet n'est pas connu : son message dit que
+    l'oubli a pu etre journalise, pas qu'il l'a ete.
     """
     try:
-        return _executer(arguments)
+        return _executer(arguments, horodater)
     except _ArgumentsInvalides:
         return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
     except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.

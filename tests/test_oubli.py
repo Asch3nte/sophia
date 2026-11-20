@@ -20,6 +20,7 @@ import inspect
 import json
 import math
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -637,9 +638,9 @@ def argv(memoire: Path, journal: Path, session: str = S) -> list[str]:
     return ["--memoire", str(memoire), "--journal", str(journal), "--", session]
 
 
-def lancer(capfd, arguments) -> tuple[int, str, str]:
+def lancer(capfd, arguments, **options) -> tuple[int, str, str]:
     capfd.readouterr()
-    code = commande.main(arguments)
+    code = commande.main(arguments, **options)
     sortie = capfd.readouterr()
     return code, sortie.out, sortie.err
 
@@ -662,7 +663,9 @@ def test_commande_oublie_toutes_les_copies_code_zero(
     copies = sorted(
         [poser_souvenir(memoire, date=DATE_2), poser_souvenir(memoire, date=DATE_1)]
     )
-    code, out, err = lancer(capfd, argv(memoire, journal))
+    code, out, err = lancer(
+        capfd, argv(memoire, journal), horodater=lambda: "2001-02-03T04:05:06Z"
+    )
     assert code == commande.Sortie.OUBLIE == 0
     assert out == "".join(f"oublie {c}\n" for c in copies)
     assert err == ""
@@ -670,8 +673,10 @@ def test_commande_oublie_toutes_les_copies_code_zero(
     (ligne,) = lignes(journal)
     assert verifier_chaine(journal / FICHIER) == 1
     donnees = json.loads(ligne)
-    assert {k: v for k, v in donnees.items() if k not in ("t", "prec")} == {
+    assert donnees == {
         "v": 3,
+        "t": "2001-02-03T04:05:06Z",
+        "prec": "0" * 64,
         "evenement": "oubli",
         "session": S,
         "principal": "-",
@@ -689,6 +694,84 @@ def test_commande_oublie_toutes_les_copies_code_zero(
     texte = ligne.decode()
     for interdit in (DATE_1, DATE_2, ".json", "courges", "compost", "semis", "jardin"):
         assert interdit not in texte
+
+
+def test_horloge_la_ligne_d_oubli_porte_la_valeur_de_horodater_et_le_defaut_la_grammaire(
+    memoire, journal, append_only, capfd
+):
+    poser_souvenir(memoire)
+    lancer(capfd, argv(memoire, journal), horodater=lambda: "2001-02-03T04:05:06Z")
+    poser_souvenir(memoire)
+    code, _, _ = lancer(capfd, argv(memoire, journal))
+    assert code == 0
+    premiere, seconde = (json.loads(x) for x in lignes(journal))
+    assert premiere["t"] == "2001-02-03T04:05:06Z"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", seconde["t"])
+
+
+LIGNE_NON_CONSTRUITE = "ligne d'oubli non construite, rien n'est journalise ni retire"
+
+
+def _leve(erreur):
+    def horodater():
+        raise erreur
+
+    return horodater
+
+
+@pytest.mark.parametrize(
+    "horloge",
+    [
+        lambda: "hier",
+        lambda: "",
+        lambda: "2001-02-03T04:05:06",
+        lambda: "2001-02-03T04:05:06Z\n",
+        lambda: 20010203040506,
+        lambda: None,
+        _leve(OSError(5, "horloge du banc")),
+        _leve(ValueError("horloge")),
+    ],
+    ids=[
+        "hors",
+        "vide",
+        "sans_z",
+        "saut_de_ligne",
+        "int",
+        "none",
+        "oserror",
+        "valueerror",
+    ],
+)
+def test_horloge_en_panne_ou_hors_grammaire_ligne_non_construite_rien_journalise_ni_retire(
+    memoire, journal, append_only, capfd, horloge
+):
+    voisins(memoire)
+    copies = poser_souvenir(memoire)
+    avant = instantane(memoire)
+    code, out, err = lancer(capfd, argv(memoire, journal), horodater=horloge)
+    assert code == commande.Sortie.REFUS
+    assert out == ""
+    assert LIGNE_NON_CONSTRUITE in err
+    assert "a pu" not in err
+    assert instantane(memoire) == avant
+    assert copies in os.listdir(memoire)
+    assert (journal / FICHIER).read_bytes() == b""
+
+
+def test_horloge_une_interruption_n_est_pas_la_ligne_non_construite(
+    memoire, journal, append_only, capfd
+):
+    # Pas une `Exception` : elle traverse le message precis, le message generique
+    # (l'oubli « a pu » etre journalise) reste celui des interruptions.
+    voisins(memoire)
+    poser_souvenir(memoire)
+    code, out, err = lancer(
+        capfd, argv(memoire, journal), horodater=_leve(KeyboardInterrupt())
+    )
+    assert code == commande.Sortie.REFUS
+    assert out == ""
+    assert LIGNE_NON_CONSTRUITE not in err
+    assert "a pu" in err
 
 
 # V0-3d2a (decisions Q1 et Q3) : sans copie, un identifiant du moteur est journalise

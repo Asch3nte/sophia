@@ -157,9 +157,9 @@ def argv(ancien: Path, journal: Path, memoire: Path) -> list[str]:
     ]
 
 
-def lancer(capfd, arguments) -> tuple[int, str, str]:
+def lancer(capfd, arguments, **options) -> tuple[int, str, str]:
     capfd.readouterr()
-    code = rep.main(arguments)
+    code = rep.main(arguments, **options)
     sortie = capfd.readouterr()
     return code, sortie.out, sortie.err
 
@@ -195,6 +195,40 @@ def test_report_complet_uuid_et_prefixes_sortie_exacte_et_neuf_contient_l_ancien
     assert verifier_chaine(journal / FICHIER) == 4
     # L'ancien n'est jamais touche.
     assert (archive / FICHIER).read_bytes() == avant
+
+
+def test_horloge_chaque_ligne_reportee_porte_une_valeur_de_horodater_dans_l_ordre(
+    archive, journal, memoire, ajout_seul, capfd
+):
+    oublis_dans(archive, U2, P1, U1, P2)
+    valeurs = iter([f"2001-02-03T04:05:0{n}Z" for n in range(9)])
+    code, _, err = lancer(
+        capfd,
+        argv(archive / FICHIER, journal, memoire),
+        horodater=lambda: next(valeurs),
+    )
+    assert (code, err) == (0, "")
+    temps = [json.loads(x)["t"] for x in (journal / FICHIER).read_bytes().splitlines()]
+    assert temps == [f"2001-02-03T04:05:0{n}Z" for n in range(4)]
+
+
+@pytest.mark.parametrize(
+    "valeur", ["hier", "", "2001-02-03T04:05:06", "2001-02-03T04:05:06Z\n"]
+)
+def test_horloge_une_valeur_hors_grammaire_ne_reporte_rien_et_est_interrompue(
+    archive, journal, memoire, ajout_seul, capfd, valeur
+):
+    oublis_dans(archive, U1)
+    poser_souvenir(memoire, U1)
+    avant = os.listdir(memoire)
+    code, out, err = lancer(
+        capfd, argv(archive / FICHIER, journal, memoire), horodater=lambda: valeur
+    )
+    assert code == rep.Sortie.REFUS
+    assert out == ""
+    assert "interrompu" in err
+    assert os.listdir(memoire) == avant
+    assert (journal / FICHIER).read_bytes() == b""
 
 
 def test_ancien_sans_oubli_rend_zero_et_n_ecrit_rien(
