@@ -56,8 +56,10 @@ def banc(monde, monkeypatch):
 # --- 1. Ctrl-Z reel pendant `lire`, sous pty -----------------------------------------
 
 # Session sur l'esclave, commande dans son groupe au premier plan ; ecrit le pid de la
-# commande dans argv[2] et chaque arret dans argv[2].arrets ; ne reprend jamais un
-# fils arrete ; rend le code du fils.
+# commande dans argv[2], chaque arret dans argv[2].arrets et chaque reprise dans
+# argv[2].reprises (diagnostic) ; ne reprend jamais un fils arrete ; rend le code
+# du fils. Le setpgid est fait des deux cotes (fils et
+# parent), comme dans un shell : le groupe existe quel que soit l'ordonnancement.
 MONITEUR = r"""
 import os, signal, sys
 esclave, fichier_pid, *commande = sys.argv[1:]
@@ -69,17 +71,26 @@ if pid == 0:
     for i in (0, 1, 2):
         os.dup2(fd, i)
     os.execvpe(commande[0], commande, os.environ)
-os.setpgid(pid, pid)
+try:
+    os.setpgid(pid, pid)
+except PermissionError:
+    # EACCES : le fils a deja fait son execve, donc deja son setpgid(0, 0). Course
+    # d'un parent deschedule apres le fork (runner charge) ; les shells l'ignorent.
+    pass
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 os.tcsetpgrp(fd, pid)
 with open(fichier_pid + ".tmp", "w") as f:
     f.write(str(pid))
 os.rename(fichier_pid + ".tmp", fichier_pid)
 while True:
-    _, statut = os.waitpid(pid, os.WUNTRACED)
+    _, statut = os.waitpid(pid, os.WUNTRACED | os.WCONTINUED)
     if os.WIFSTOPPED(statut):
         with open(fichier_pid + ".arrets", "a") as f:
             f.write(f"{os.WSTOPSIG(statut)}\n")
+        continue
+    if os.WIFCONTINUED(statut):  # diagnostic seul : qui a repris, et quand
+        with open(fichier_pid + ".reprises", "a") as f:
+            f.write("SIGCONT\n")
         continue
     break
 c = os.waitstatus_to_exitcode(statut)
@@ -172,19 +183,34 @@ def test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl(
         attendu = f"{nom}\ntraite {a}\ntraite {nom}\ndeja_faits_avant 0\n"
     maitre, esclave = os.openpty()
     fichier_pid = tmp_path / "pid"
-    moniteur = subprocess.Popen(
-        [sys.executable, "-I", "-c", MONITEUR, os.ttyname(esclave), str(fichier_pid)]
-        + [sys.executable, "-I", "-c", PILOTES[commande], *argv],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        cwd=banc.m.racine,
-        env=env,
-    )
+    erreurs = tmp_path / "moniteur.stderr"
+    with erreurs.open("wb") as sortie_erreurs:
+        moniteur = subprocess.Popen(
+            [sys.executable, "-I", "-c", MONITEUR, os.ttyname(esclave)]
+            + [str(fichier_pid), sys.executable, "-I", "-c", PILOTES[commande], *argv],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=sortie_erreurs,
+            cwd=banc.m.racine,
+            env=env,
+        )
     os.close(esclave)
     pid = None
+
+    def diagnostic() -> str:
+        # Ce que le moniteur a dit en mourant, et ce que le terminal affiche.
+        rc = moniteur.poll()
+        arrets, reprises = tmp_path / "pid.arrets", tmp_path / "pid.reprises"
+        return (
+            f"moniteur {'vivant' if rc is None else f'mort rc={rc}'} ; "
+            f"stderr {erreurs.read_bytes()[-2000:]!r} ; "
+            f"arrets {arrets.read_text() if arrets.exists() else None!r} ; "
+            f"reprises {reprises.read_text() if reprises.exists() else None!r} ; "
+            f"terminal {_lire_maitre(maitre)[-2000:]!r}"
+        )
+
     try:
-        assert _sonder(fichier_pid.exists), "moniteur sans pid"
+        assert _sonder(fichier_pid.exists), f"moniteur sans pid : {diagnostic()}"
         pid = int(fichier_pid.read_text())
         assert _sonder(lambda: a in tr._lus(banc)), "vidage non commence"
         assert not tr.verrou_libre(banc), "rl doit etre tenu pendant lire"
@@ -203,7 +229,7 @@ def test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl(
 
         feu.touch()  # le vidage finit : rl tombe, l'arret prend effet
         assert _sonder(lambda: _etat(pid) == "T"), (
-            f"jamais arrete apres le vidage : etat {_etat(pid)}"
+            f"jamais arrete apres le vidage : etat {_etat(pid)} ; {diagnostic()}"
         )
         assert tr.verrou_libre(banc), "arrete verrou du Lecteur tenu"
         avant_fg = _texte_du_terminal(_lire_maitre(maitre))
@@ -213,6 +239,11 @@ def test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl(
         else:
             assert avant_fg == ""
 
+        # Le moniteur doit avoir recolte l'arret avant le `fg` : un SIGCONT envoye
+        # avant son waitpid(WUNTRACED) efface l'arret non rapporte (runner charge).
+        assert _sonder((tmp_path / "pid.arrets").exists), (
+            f"arret jamais vu du moniteur : {diagnostic()}"
+        )
         os.kill(pid, signal.SIGCONT)  # le deposant tape `fg`
         rc = moniteur.wait(DELAI)
         sortie = avant_fg + _texte_du_terminal(_lire_maitre(maitre))

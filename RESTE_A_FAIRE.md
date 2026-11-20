@@ -1,17 +1,16 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-20 (main@fd7043f). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
-> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; code ecrit, teste, relu, commite (24ca5d9), **NON fusionne** ;
-> branche `v0-3e2-rendu-lanceur` ; **mesure VM COMPLETE (2026-11-19 et 2026-11-20), PR #64 prete a fusionner (sortie du
-> brouillon le 2026-11-20), non fusionnee** : la fusion est a la personne ; CI VERTE sur 05d2e67, puis ec800fb pousse, pre-commit et pre-push verts 10536/0).
-> **La VM porte la branche V0-3e2 @05d2e67 (non fusionnee)**, `valeurs_et_style.md` pose (gabarit). Le quota hebdomadaire
-> est revenu le 2026-11-20 (il ne bloque plus que V0-3d2b (a)).
-> Separation des deux contextes (ligne vide, ordre variable) : ACCEPTEE, decision de la personne 2026-11-19. Chantier
-> « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
-> entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
+> deploye. **Lot en cours : V0-3e2** (rendu + lanceur ; branche `v0-3e2-rendu-lanceur`, **PR #64 prete a fusionner,
+> NON fusionnee** : la fusion est a la personne). Mesure VM COMPLETE (2026-11-19 et 2026-11-20), CI verte, pre-commit
+> et pre-push verts ; separation des deux contextes ACCEPTEE (decision 2026-11-19). **La VM porte la branche V0-3e2
+> @05d2e67 (non fusionnee)**, `valeurs_et_style.md` pose (gabarit). Quota hebdomadaire revenu (ne bloque plus que
+> V0-3d2b (a)). Chantier « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la.
+> V0-2 : code entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. Reste aussi `re._cache` (lot a part).
+> managed) : a la personne. Ouverts hors lot : residus a..d de l'horloge injectable, banc instable
+> `test_arrets_du_terminal` (residu non explique ; voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -741,9 +740,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
-- [ ] **Manifeste : unites de tests manquantes** : une trentaine de `tests/test_*.py` n'ont pas d'unite
-  propre dans `tests.unites` ; en toucher un fait du delta la suite entiere. A traiter par un lot
-  manifeste.
+- [ ] **Regle de travail durable (manifeste)** : tout nouveau `src/sophia/*`, `tests/*` ou `.md` a la
+  racine recoit son entree dans `tests.unites` / `tests.ignorer` de `.claude/project.json`, sinon le
+  delta bascule en suite complete (avec message `rattache(s) a aucune unite`). Regle permanente.
 - [ ] **Garde d'import : `--python 3.14` flotte sur 3.14.x** alors que la VM est en 3.14.10 ; a epingler
   ou non, a trancher.
 - [ ] **A examiner (mesure VM V0-3d2b, point « Observations annexes ») : modules integres du moteur dans
@@ -948,17 +947,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] Inodes de /tmp epuises par la suite complete — a faire. Constat 2026-11-16 : chaque
-  passage complet laisse ~220k a 440k inodes dans /tmp/pytest-of-aschnt (pytest garde les 3
-  derniers passages ; bancs a 10 000+ entrees, TROP_ENTREES de souvenirs.py) ; /tmp tmpfs a
-  1 048 576 inodes : au 3e passage ENOSPC, porte rouge massive et harnais bloque. Remede
-  durable : `tmp_path_retention_policy = "failed"` dans la config pytest (pyproject.toml,
-  [tool.pytest.ini_options]) ; a faire par implementeur, porte complete ensuite. En
-  attendant : `rm -rf /tmp/pytest-of-aschnt` avant un push si `df -i /tmp` depasse ~50 %.
-- **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
-  lot) : apres une acceptation, le cache de `re` garde 2 motifs compiles portant l'IBAN du
-  document (`src/sophia/sortie_lecteur.py`, `_iban_present`) ; contenu du document retenu au
-  niveau du module. A traiter dans un lot a part.
+- [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
@@ -966,15 +955,15 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   portees par V0-2a (neuf modules, validees par la personne le 2026-11-08),
   fusionnees dans `main` (PR #1).
 
-- **Config pytest `tmp_path_retention_policy = "failed"`** (a proposer comme petit lot) : chaque passage
-  de suite laisse ~169k fichiers dans `/tmp` (tmpfs) ; `/tmp` plein le 2026-11-15 (registre
-  `/home/aschnt/projets/registres/sophia-v0-3.md`, « Incident /tmp »). Non commence.
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
 - **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Non commence.
+- **Horloge (residu a)** : `crochet_claude_code.main`/`_calculer` n'exposent pas `horodater` (bancs `tests/test_crochet_session.py:1753,1768` a 2 arguments) ; les bancs en sous-processus, dont celui du lecteur (`tests/test_lecteur_claude_code.py` ~l.3017, deja immunise), restent sur l'horloge reelle.
+- **Horloge (residu b)** : `tests/test_crochet_memoire.py:1198` normalise `t` par regex ; desserrable par `horodater=` (si `tcs.session` transmet `**kw`).
+- **Horloge (residu c)** : message vague « interrompu, des oublis ont pu etre reportes » de `reporter_oublis.main` quand l'horloge echoue ; aucun banc S3 cote report.
+- **Horloge (residu d)** : chemin `close` en echec avec horloge a etat (la ligne primaire reussit puis `_journaliser_erreur` rappelle l'horloge) non couvert.
 
 - **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
@@ -996,9 +985,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
 - [ ] **Delta de test escalade en suite complete sur la branche V0-3e2** (cible `tests/`, 22 fichiers depuis main) :
   verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
-- **Dette : `tests.unites` du manifeste trop large** (V0-3e1 : delta = quasi toute la suite, 10 084 bancs ; a completer pour crochet/journal ; `atelier-tests.py delta -- <fichier>` relance tout `tests/` ; `claude-security` non lance sur V0-3e1) : `{"src/sophia/": "tests/"}` rattache
-  tout `src/sophia/` a tout `tests/` ; le delta vaut donc toujours la suite complete
-  (147 s mesures a SL4b2a ; ~150 s encore a SL4b2c). Outillage : carte `tests.unites` a affiner (~180 s a SL5a ; le delta de c3 a couru ~7990 bancs, 232 s, soit quasi toute la suite). Hors lot ; a la decision de la personne (manifeste) ; reste ouverte.
+- [ ] **Banc instable en CI : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
+  **Etat : correctifs des deux courses FUSIONNES dans main (PR #71, fea30b1) ; reste OUVERT pour le residu ci-dessous (« jamais arrete apres le vidage »), a surveiller en CI.**
+  - Cause du rouge CI : identifiee et corrigee dans le banc (aucun defaut de production). Dans le script `MONITEUR`, le `os.setpgid(pid, pid)` du parent rendait EACCES quand le fils avait deja fait son exec (parent retarde sur runner lent) : moniteur mort avant d'ecrire son pid, trace cachee par `stderr=DEVNULL`. Correctif : `PermissionError` toleree (le fils fait deja `setpgid(0, 0)`). Prouve rouge sans correctif en forcant la course.
+  - Seconde course, corrigee : SIGCONT envoye avant que le moniteur ait appele `waitpid(WUNTRACED)`, donc arret jamais consigne (`pid.arrets` absent). Ajouts : garde d'apparition `_sonder(pid.arrets.exists)` avant `fg` ; moniteur en `WUNTRACED | WCONTINUED`, reprises consignees dans `pid.reprises` (diagnostic) ; stderr du moniteur capture et `diagnostic()` joint aux echecs. Mesures : 0/20 au repos (x2), 0/20 sous charge (48 boucles CPU sur 16 coeurs) ; 3/8 rouges sous charge avant ce second correctif.
+  - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le nouveau diagnostic (`pid.reprises`) le dira au prochain rouge. A surveiller sur la CI de la PR ; ne pas archiver l'entree tant qu'il n'est pas tranche.
+
 
 ## Bloque
 

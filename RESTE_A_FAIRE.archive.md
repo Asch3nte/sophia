@@ -382,3 +382,23 @@
 ### En cours / V0-3 Memoire par resumes, restes ouverts de V0-3 — archive le 2026-11-18
 
 - ~~**V0-3e1** (crochet + journal + borne, **inerte**) : `crochet_claude_code.py` (`--memoire` en 8e element d'argv, `_rendre_memoire`, `_debut_memoire`, `SOUVENIRS_SESSION` = 5), `journal.py` (`debut_memoire`, motifs `memoire_*`, `Comptes`), `souvenirs.py` (`RENDU_MAX` = 3851, `TROP_LONG` : decision K1), DOMAINE/EXPLOITATION. Decisions : Q-A N = 5, Q-B s'arreter au premier souvenir qui ne tient pas, Q-D `--sans-memoire` = aucun hook, K1 par la borne.~~ ✅ **fait** (2026-11-18) — PR #62, c8483e0, merge 30c4901 ; non deploye ; residus N1, N3, K4, C3 et Q-C restent ouverts dans le fichier actif.
+
+### A faire > Autres — archive le 2026-11-19
+
+- ~~**Inodes de /tmp epuises par la suite complete** — remede `tmp_path_retention_policy = "failed"` dans `[tool.pytest.ini_options]` de `pyproject.toml` ; bancs `tests/test_config_pytest.py`. Mesure : +15 inodes par suite complete au lieu de ~220k-440k (constat d'origine 2026-11-16 ; ENOSPC au 3e passage, incident 2026-11-15).~~ ✅ **fait** (2026-11-19) — PR #65, merge `3453d0b` (commit `1b356e1`).
+
+### v0 — lots — archive le 2026-11-20
+
+- ~~**Manifeste : `tests.unites` trop large / unites manquantes** (branche `manifeste-unites-tests`, registre `registres/sophia-manifeste-unites.md` ; `.claude/project.json` affine : `tests.unites` par unite, `tests.ignorer` sans `*.md`)~~ ✅ **fait** (2026-11-19) — PR #67 fusionnee.
+
+### Autres — archive le 2026-11-20
+
+- ~~**`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12) : `_iban_present` n'utilise plus `re` (recherche litterale bornee, `_occurrence_bornee` dans `src/sophia/sortie_lecteur.py`) ; bancs `tests/test_sortie_lecteur_cache.py`~~ ✅ **fait** (2026-11-19) — PR #68 fusionnee (branche `sortie-lecteur-re-cache`). Le volet interning reste ouvert, remonte en entree autonome.
+
+### Autres — archive le 2026-11-20
+
+- ~~**Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : parametre `horodater` sur `crochet_claude_code.traiter`, `oubli.main`, `reporter_oublis.main` ; `journal.horodatage_courant` (ex-`_maintenant`) et `horodatage_de_secours` ; bancs `test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire` et `test_commande_oublie_toutes_les_copies_code_zero` comparent la ligne entiere.~~ ✅ **fait** (2026-11-19) — PR #69 fusionnee dans main (branche `horloge-injectable-journal`) ; residus a..d restes ouverts dans RESTE_A_FAIRE.md
+
+### Autres — archive le 2026-11-20
+
+- ~~**Volet interning du banc de retention (`re._cache`)** : le volet interning (`interne_delta == 0` dans `_mesurer`) n'avait pas de garde positive ; temoin `sys.intern` ajoute (tests/test_sortie_lecteur_cache.py), banc rattache au manifeste. Le defaut `re._cache` lui-meme : PR #68.~~ ✅ **fait** (2026-11-20) — PR #70 fusionnee (merge abc99c5)

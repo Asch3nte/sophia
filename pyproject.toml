@@ -29,3 +29,7 @@ dev = [
 [tool.ruff]
 # Scripts fournis par l'atelier : ils se mettent a jour depuis ses gabarits.
 extend-exclude = [".githooks"]
+
+[tool.pytest.ini_options]
+# Ne garder que les tmp_path des bancs en echec : sinon les passages precedents epuisent les inodes du tmpfs /tmp.
+tmp_path_retention_policy = "failed"

@@ -12,6 +12,7 @@ contrat, pas du code : l'oracle de la sortie (`_contexte`), les constantes
 aucun port, rien sous le repertoire personnel (HOME pointe dans `tmp_path`).
 """
 
+import datetime
 import errno
 import io
 import json
@@ -1305,6 +1306,216 @@ SOURCES = [
     7,
     ["startup"],
 ]
+
+
+def test_horloge_session_start_porte_la_valeur_de_horodater(lieux):
+    poser_valides(lieux["sorties"], 2)
+    session(lieux, horodater=lambda: "2001-02-03T04:05:06Z")
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["evenement"] == "debut_session"
+    assert ligne["t"] == "2001-02-03T04:05:06Z"
+
+
+def test_horloge_session_start_une_valeur_par_ligne_dans_l_ordre(lieux):
+    poser_valides(lieux["sorties"], 2)
+    valeurs = iter([f"2001-02-03T04:05:0{n}Z" for n in range(5)])
+    for _ in range(3):
+        session(lieux, horodater=lambda: next(valeurs))
+    assert [x["t"] for x in lignes_journal(lieux)] == [
+        "2001-02-03T04:05:00Z",
+        "2001-02-03T04:05:01Z",
+        "2001-02-03T04:05:02Z",
+    ]
+
+
+T_FIXE = "2001-02-03T04:05:06Z"
+HORS_GRAMMAIRE = [
+    "hier",
+    "",
+    "2001-02-03 04:05:06Z",
+    "2001-02-03T04:05:06",
+    "2001-02-03T04:05:06Z\n",
+]
+
+
+def _heure_reelle():
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _panne_oserror():
+    raise OSError(5, "horloge du banc")
+
+
+PANNES = {
+    "leve_oserror": _panne_oserror,
+    "rend_non_str": lambda: 20010203040506,
+    "rend_none": lambda: None,
+    "hors_grammaire": lambda: "hier",
+}
+
+
+def debut_mode(lieux, mode, entree=None, *, casse=False, **kw):
+    """SessionStart sous `--sorties` (une sortie valide) ou `--memoire` (vide).
+
+    `casse` : le repertoire des sorties / de la memoire est absent, le rendu echoue
+    sur un motif non interne (`sorties_refusees` / `memoire_absente`)."""
+    if entree is None:
+        entree = donnees()
+    if not isinstance(entree, bytes):
+        entree = brut(entree)
+    if mode == "sorties":
+        if casse:
+            lieux["sorties"].rmdir()
+        else:
+            poser_valides(lieux["sorties"], 1)
+        kw.setdefault("sorties", lieux["sorties"])
+    else:
+        memoire = lieux["execution"].parent / "memoire"
+        if not casse:
+            memoire.mkdir()
+            memoire.chmod(0o700)
+        kw.setdefault("memoire", memoire)
+    return cc.traiter(
+        DEBUT,
+        entree,
+        execution=lieux["execution"],
+        journal=lieux["journal"],
+        lire_attributs=avec_append,
+        principal="sophia",
+        **kw,
+    )
+
+
+def constante_erreur_interne(mode):
+    """La constante `erreur_interne` du mode, ecrite ici (contrat), pas lue du code."""
+    objet = "sorties" if mode == "sorties" else "souvenirs"
+    return (
+        json.dumps(
+            {"code": "erreur_interne", objet: "indisponibles"},
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+
+
+MOTIF_CASSE = {"sorties": "sorties_refusees", "memoire": "memoire_absente"}
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+def test_horloge_session_start_succes_porte_la_valeur_de_horodater(lieux, mode):
+    debut_mode(lieux, mode, horodater=lambda: T_FIXE)
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["evenement"] == (
+        "debut_session" if mode == "sorties" else "debut_memoire"
+    )
+    assert ligne["motif"] == "-"
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+@pytest.mark.parametrize(
+    "entree",
+    [b"[", {"hook_event_name": DEBUT, "agent_type": "autre", "session_id": SESSION_ID}],
+    ids=["entree_invalide", "appelant_inconnu"],
+)
+def test_horloge_session_start_entree_invalide_et_appelant_inconnu_portent_la_valeur_de_horodater(
+    lieux, mode, entree
+):
+    debut_mode(lieux, mode, entree, horodater=lambda: T_FIXE)
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["motif"] in ("entree_invalide", "appelant_inconnu")
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+def test_horloge_session_start_echec_non_interne_porte_la_valeur_de_horodater(
+    lieux, mode
+):
+    motif = MOTIF_CASSE[mode]
+    issue = debut_mode(lieux, mode, casse=True, horodater=lambda: T_FIXE)
+    assert contexte(issue) is not None
+    assert contexte(issue) != constante_erreur_interne(mode)
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["motif"] == motif
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+@pytest.mark.parametrize("panne", PANNES)
+def test_horloge_session_start_echec_non_interne_et_horloge_en_panne_ligne_a_l_heure_reelle(
+    lieux, mode, panne
+):
+    # B : la ligne du motif non interne n'est pas perdue pour l'horloge.
+    motif = MOTIF_CASSE[mode]
+    avant = _heure_reelle()
+    issue = debut_mode(lieux, mode, casse=True, horodater=PANNES[panne])
+    apres = _heure_reelle()
+    assert contexte(issue) is not None
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["motif"] == motif
+    assert avant <= ligne["t"] <= apres
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+@pytest.mark.parametrize("panne", PANNES)
+def test_horloge_session_start_rendu_et_horloge_en_panne_erreur_interne_sans_injection(
+    lieux, mode, panne
+):
+    # A + S1 : la ligne primaire n'est pas ecrite, l'issue est la constante
+    # ERREUR_INTERNE (jamais memoire_panne / sorties_refusees), la ligne de
+    # recuperation `erreur_interne` est a l'heure reelle.
+    avant = _heure_reelle()
+    issue = debut_mode(lieux, mode, horodater=PANNES[panne])
+    apres = _heure_reelle()
+    assert contexte(issue) == constante_erreur_interne(mode)
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["evenement"] == (
+        "debut_session" if mode == "sorties" else "debut_memoire"
+    )
+    assert ligne["motif"] == "erreur_interne"
+    assert avant <= ligne["t"] <= apres
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+def test_horloge_session_start_premier_appel_en_panne_puis_bonne_valeur_la_ligne_d_erreur_la_porte(
+    lieux, mode
+):
+    # S1, horloge a etat : echec au premier appel (ligne primaire), valeur valide au
+    # second (ligne de recuperation) -> `erreur_interne` a cette valeur, jamais le
+    # motif du rendu ni une perte de ligne.
+    appels = []
+
+    def horodater():
+        appels.append(1)
+        if len(appels) == 1:
+            raise OSError(5, "horloge du banc")
+        return T_FIXE
+
+    issue = debut_mode(lieux, mode, horodater=horodater)
+    assert contexte(issue) == constante_erreur_interne(mode)
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("panne", PANNES)
+@pytest.mark.parametrize(
+    "entree",
+    [b"[", {"hook_event_name": DEBUT, "agent_type": "autre", "session_id": SESSION_ID}],
+    ids=["entree_invalide", "appelant_inconnu"],
+)
+def test_horloge_session_start_entree_invalide_et_horloge_en_panne_erreur_interne_a_l_heure_reelle(
+    lieux, entree, panne
+):
+    avant = _heure_reelle()
+    issue = debut_mode(lieux, "sorties", entree, horodater=PANNES[panne])
+    apres = _heure_reelle()
+    assert (issue.code, issue.stderr) == (0, "")
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert avant <= ligne["t"] <= apres
 
 
 def test_sl5b1_indifference_a_source(lieux):
