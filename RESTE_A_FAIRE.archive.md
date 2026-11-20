@@ -386,3 +386,11 @@
 ### A faire > Autres — archive le 2026-11-19
 
 - ~~**Inodes de /tmp epuises par la suite complete** — remede `tmp_path_retention_policy = "failed"` dans `[tool.pytest.ini_options]` de `pyproject.toml` ; bancs `tests/test_config_pytest.py`. Mesure : +15 inodes par suite complete au lieu de ~220k-440k (constat d'origine 2026-11-16 ; ENOSPC au 3e passage, incident 2026-11-15).~~ ✅ **fait** (2026-11-19) — PR #65, merge `3453d0b` (commit `1b356e1`).
+
+### v0 — lots — archive le 2026-11-20
+
+- ~~**Manifeste : `tests.unites` trop large / unites manquantes** (branche `manifeste-unites-tests`, registre `registres/sophia-manifeste-unites.md` ; `.claude/project.json` affine : `tests.unites` par unite, `tests.ignorer` sans `*.md`)~~ ✅ **fait** (2026-11-19) — PR #67 fusionnee.
+
+### Autres — archive le 2026-11-20
+
+- ~~**`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12) : `_iban_present` n'utilise plus `re` (recherche litterale bornee, `_occurrence_bornee` dans `src/sophia/sortie_lecteur.py`) ; bancs `tests/test_sortie_lecteur_cache.py`~~ ✅ **fait** (2026-11-19) — PR #68 fusionnee (branche `sortie-lecteur-re-cache`). Le volet interning reste ouvert, remonte en entree autonome.

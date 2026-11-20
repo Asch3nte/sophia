@@ -235,7 +235,15 @@ def _iban_be(rng: random.Random) -> str:
     return f"BE{98 - reste:02d}{bban}"
 
 
-def _appel(graine: int, accepte: bool, temoin_re: bool) -> tuple[str, str]:
+# Chaines internees par le temoin `temoin_intern`, gardees vivantes le temps de la mesure :
+# depuis Python 3.12 l'internement est « mortel » (une chaine internee que plus rien ne
+# tient sort de la table), donc sans cette garde le temoin ne laisserait aucune trace.
+_TENUES: list[str] = []
+
+
+def _appel(
+    graine: int, accepte: bool, temoin_re: bool, temoin_intern: bool = False
+) -> tuple[str, str]:
     """Un `valider_sortie` dont le document porte l'IBAN (ou non) et un jeton propre.
     Ne rend que les aiguilles a l'envers : apres retour, seul le code teste peut tenir
     l'IBAN ou le jeton a l'endroit."""
@@ -249,6 +257,9 @@ def _appel(graine: int, accepte: bool, temoin_re: bool) -> tuple[str, str]:
     assert _essayer(iban, texte.encode()) is accepte
     if temoin_re:
         re.search(re.escape(jeton), "")
+    if temoin_intern:
+        # Chaine neuve a chaque appel (derivee de l'IBAN genere), donc jamais deja internee.
+        _TENUES.append(sys.intern("temoin-intern-" + iban))
     return iban[::-1], jeton[::-1]
 
 
@@ -272,20 +283,24 @@ def _retenues(aiguilles: list[str]) -> list[str]:
     return trouvees
 
 
-def _mesurer(accepte: bool, temoin_re: bool, n: int = 10) -> tuple[list[str], int]:
+def _mesurer(
+    accepte: bool, temoin_re: bool, n: int = 10, temoin_intern: bool = False
+) -> tuple[list[str], int]:
     re.purge()
+    _TENUES.clear()
     _appel(
-        10_000, accepte, temoin_re
+        10_000, accepte, temoin_re, temoin_intern
     )  # chauffe : ce qui s'interne une fois pour toutes
     re.purge()
     gc.collect()
     interne_avant = sys.getunicodeinternedsize()
-    envers = [_appel(g, accepte, temoin_re) for g in range(n)]
+    envers = [_appel(g, accepte, temoin_re, temoin_intern) for g in range(n)]
     gc.collect()
     interne_delta = sys.getunicodeinternedsize() - interne_avant
     aiguilles = [a[::-1] for paire in envers for a in paire]
     trouvees = _retenues(aiguilles)
     re.purge()
+    _TENUES.clear()
     return trouvees, interne_delta
 
 
@@ -307,3 +322,11 @@ def test_le_detecteur_de_retention_voit_un_cache_functools(monkeypatch):
     monkeypatch.setattr(sl, "_graphies_iban", functools.cache(sl._graphies_iban))
     trouvees, _ = _mesurer(False, temoin_re=False)
     assert len(trouvees) >= 10
+
+
+def test_le_detecteur_d_internement_voit_une_chaine_derivee_de_l_iban_internee():
+    # Garde : sans elle, `interne_delta == 0` pourrait etre vacant (compteur aveugle,
+    # chauffe qui absorbe tout). Une chaine neuve par appel -> une entree par appel.
+    n = 10
+    _, interne_delta = _mesurer(True, temoin_re=False, n=n, temoin_intern=True)
+    assert interne_delta >= n
