@@ -398,3 +398,7 @@
 ### Autres — archive le 2026-11-20
 
 - ~~**Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : parametre `horodater` sur `crochet_claude_code.traiter`, `oubli.main`, `reporter_oublis.main` ; `journal.horodatage_courant` (ex-`_maintenant`) et `horodatage_de_secours` ; bancs `test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire` et `test_commande_oublie_toutes_les_copies_code_zero` comparent la ligne entiere.~~ ✅ **fait** (2026-11-19) — PR #69 fusionnee dans main (branche `horloge-injectable-journal`) ; residus a..d restes ouverts dans RESTE_A_FAIRE.md
+
+### Autres — archive le 2026-11-20
+
+- ~~**Volet interning du banc de retention (`re._cache`)** : le volet interning (`interne_delta == 0` dans `_mesurer`) n'avait pas de garde positive ; temoin `sys.intern` ajoute (tests/test_sortie_lecteur_cache.py), banc rattache au manifeste. Le defaut `re._cache` lui-meme : PR #68.~~ ✅ **fait** (2026-11-20) — PR #70 fusionnee (merge abc99c5)
