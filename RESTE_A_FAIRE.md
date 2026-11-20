@@ -1,13 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-19 (main@2cd3aac). **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
+> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, f1, f2
 > fusionnes, **aucun deploye** ; V0-3a clos. V0-3d deployable (correctif F_SEAL fusionne, PR #60), rien n'est
 > deploye. **Prochain lot : V0-3e2** (rendu + lanceur ; a faire ; **PR brouillon jusqu'a la mesure VM des deux
 > hooks SessionStart**). Prealable de la personne : creer `/srv/sophia/memoire` (absent sur la VM). Chantier
 > « Outil de rotation root du journal » ouvert : rotation du journal INTERDITE d'ici la. V0-2 : code
 > entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
 > main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. `re._cache` : corrige sur la branche `sortie-lecteur-re-cache`, non fusionne (PR a ouvrir).
+> managed) : a la personne. `re._cache` : corrige et fusionne (PR #68) ; reste le temoin `sys.intern` (branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee). PR #64 (V0-3e2) en brouillon, attend la mesure VM ; PR #69 (horloge injectable) fusionnee (residus a..d ouverts) ; PR #67 (manifeste) fusionnee.
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -701,17 +701,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
-- [ ] **Manifeste : `tests.unites` trop large / unites manquantes** — EN COURS, EN PR, NON FUSIONNE
-  (branche `manifeste-unites-tests`, commitee et poussee, PR #67 ouverte, non fusionnee ; registre
-  `registres/sophia-manifeste-unites.md`). Etat : `.claude/project.json` affine (`tests.unites` par
-  unite, `tests.ignorer` sans `*.md`) ; verifie par `delta --liste`. Reste : fusion de la PR #67 ;
-  archiver alors (et seulement alors) cette entree. Contexte : `{"src/sophia/": "tests/"}` faisait du
-  delta la suite entiere (~150 s, ~10 000 bancs), et une trentaine de `tests/test_*.py` n'avaient pas
-  d'unite propre.
 - [ ] **Regle de travail durable (manifeste)** : tout nouveau `src/sophia/*`, `tests/*` ou `.md` a la
   racine recoit son entree dans `tests.unites` / `tests.ignorer` de `.claude/project.json`, sinon le
-  delta bascule en suite complete (avec message `rattache(s) a aucune unite`). Reste ouverte apres
-  fusion du lot manifeste, comme regle.
+  delta bascule en suite complete (avec message `rattache(s) a aucune unite`). Regle permanente.
 - [ ] **Garde d'import : `--python 3.14` flotte sur 3.14.x** alors que la VM est en 3.14.10 ; a epingler
   ou non, a trancher.
 - [ ] **A examiner (mesure VM V0-3d2b, point « Observations annexes ») : modules integres du moteur dans
@@ -903,13 +895,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 ### Autres
 
 - [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
-- **`re._cache` retient le contenu du document** (decision de la personne, 2026-11-12, hors
-  lot) : **corrige sur la branche `sortie-lecteur-re-cache`, NON FUSIONNE, PR a ouvrir** :
-  `_iban_present` n'utilise plus `re` (recherche litterale bornee, `_occurrence_bornee`
-  dans `src/sophia/sortie_lecteur.py`) ; bancs `tests/test_sortie_lecteur_cache.py`. Sur
-  `main`, le defaut subsiste jusqu'a la fusion.
-  - [ ] Le volet interning du banc de retention (`interne_delta == 0` dans `_mesurer`) n'a pas
-    de garde positive : ajouter un temoin `sys.intern` que le detecteur doit voir.
+- [ ] **Volet interning du banc de retention (`re._cache`)** — EN COURS sur branche `temoin-intern-re-cache`, PR #70 ouverte, non fusionnee :
+  le volet interning (`interne_delta == 0` dans `_mesurer`) n'a pas de garde positive ; ajouter un temoin
+  `sys.intern` que le detecteur doit voir. (Le defaut `re._cache` lui-meme est corrige : PR #68 fusionnee.)
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
@@ -922,11 +910,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Horloge injectable pour `journal.Entree.t` / `ecrire` : FAIT SUR BRANCHE `horloge-injectable-journal`, PR A OUVRIR, NON FUSIONNE** (code de production, implementeur)
-  — ecrit, porte pre-commit verte, relectures closes, pas encore commite. Livre : parametre `horodater` sur
-  `crochet_claude_code.traiter`, `oubli.main`, `reporter_oublis.main` ; `journal.horodatage_courant` (ex-`_maintenant`)
-  et `horodatage_de_secours` (lignes de recuperation) ; bancs `test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`
-  et `test_commande_oublie_toutes_les_copies_code_zero` comparent la ligne entiere. A archiver une fois fusionne.
 - **Horloge (residu a)** : `crochet_claude_code.main`/`_calculer` n'exposent pas `horodater` (bancs `tests/test_crochet_session.py:1753,1768` a 2 arguments) ; les bancs en sous-processus, dont celui du lecteur (`tests/test_lecteur_claude_code.py` ~l.3017, deja immunise), restent sur l'horloge reelle.
 - **Horloge (residu b)** : `tests/test_crochet_memoire.py:1198` normalise `t` par regex ; desserrable par `horodater=` (si `tcs.session` transmet `**kw`).
 - **Horloge (residu c)** : message vague « interrompu, des oublis ont pu etre reportes » de `reporter_oublis.main` quand l'horloge echoue ; aucun banc S3 cote report.
@@ -936,6 +919,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
+- [ ] **Banc instable en CI : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70. Non traite : delai de `_sonder` a examiner (testeur).
+
 
 ## Bloque
 
