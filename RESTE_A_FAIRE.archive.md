@@ -402,3 +402,52 @@
 ### Autres — archive le 2026-11-20
 
 - ~~**Volet interning du banc de retention (`re._cache`)** : le volet interning (`interne_delta == 0` dans `_mesurer`) n'avait pas de garde positive ; temoin `sys.intern` ajoute (tests/test_sortie_lecteur_cache.py), banc rattache au manifeste. Le defaut `re._cache` lui-meme : PR #68.~~ ✅ **fait** (2026-11-20) — PR #70 fusionnee (merge abc99c5)
+
+### En cours / V0-3 Memoire par resumes — archive le 2026-11-20
+
+- ~~  - **Prealable de la mesure VM de V0-3e2** : FAIT le 2026-11-19. `/srv/sophia/memoire` et `/srv/sophia/resumeur`
+      (2026-11-18), `/srv/sophia/valeurs_et_style.md` (gabarit, aschnt:sophia 0640) et roue de la branche (git archive
+      05d2e67, `uv build --wheel`, dans `/opt/sophia/venv`) sont en place ; la VM porte donc V0-3e2 @05d2e67, NON fusionne.~~ ✅ **fait** (2026-11-20) — prealable de la mesure VM de V0-3e2, fait le 2026-11-19 ; PR #64 fusionnee (3742a22).
+- ~~  - **V0-3e2, CI rouge puis verte (2026-11-19)** : les 2 premiers runs de la PR #64 ont echoue sur
+      `tests/test_resumer.py::test_un_oubli_au_bout_d_une_fenetre_pleine_est_vu` (« descripteur laisse ouvert »).
+      Cause : `tests/test_quarantaine.py::test_b13_verrou_tenu_par_un_autre_processus_refuse` ne fermait pas
+      `detenteur.stdout` (Popen PIPE) ; le tube, retenu par un cycle `pytest.raises`/cadre, etait ferme par le GC
+      au milieu d'un banc ulterieur ; les bancs ajoutes par V0-3e2 ont deplace le moment du GC. Correctif tests
+      seuls, commite (05d2e67) : fermeture du tube, `gc.collect()` avant chaque instantane « avant » de
+      `/proc/self/fd` (14 fichiers de tests), fixture `append_sur` a fermeture deterministe. Pas de `gc.collect()`
+      avant « apres », volontairement (ne pas masquer une fuite de production). **CI relancee : VERTE sur 05d2e67 (SUCCESS, CLEAN, 2026-11-19)**, puis ec800fb pousse (pre-commit et pre-push verts, 10536/0).~~ ✅ **fait** (2026-11-20) — CI de la PR #64 verte, fusionnee (3742a22).
+- ~~  - **V0-3e2** (rendu + lanceur) : **EN COURS, code ecrit, teste, relu et commite (24ca5d9, correctif de tests 05d2e67), NON fusionne** (branche
+      `v0-3e2-rendu-lanceur`, base main@30c4901) ; **PR #64 prete a fusionner (sortie du brouillon le 2026-11-20), non fusionnee ; mesure VM COMPLETE**. **Mesure VM des deux hooks faite le 2026-11-19**
+      (3 lancements `--memoire`, moteur 2.1.322, managed inchange) : deux hooks distincts (pas de fusion d'argv), deux contextes
+      presents ; ordre NON stable (1 run memoire puis sorties, 2 runs l'inverse) ; separation par une ligne vide, chaque bloc garde
+      son en-tete et sa ligne de comptes (la crainte de concatenation sans delimiteur ne se realise pas) ; memoire vide : en-tete
+      et comptes injectes quand meme. **Mesure du 2026-11-20** (moteur 2.1.322, roue @05d2e67, lanceur reel `--memoire /srv/sophia/memoire`, memoire vide ; comptes seuls) :
+      **`/compact`** (session 3984a642) : le `SessionStart` source `compact` relance les DEUX hooks (seconde paire `debut_session` +
+      `debut_memoire` au journal, comptes `injectes 0`) ; le resume de compaction ne contient AUCUN des deux en-tetes et la premiere requete
+      apres compaction porte chaque en-tete UNE fois : pas de reinjection verbatim en double. **Remote Control** (session 5d6ca613) : les deux
+      hooks `SessionStart:startup` et les deux en-tetes atteignent le modele sous RC (requete du tour envoye du telephone). **`/clear` depuis
+      le telephone** (session 6309798b) : declenche `SessionStart:clear`, deux hooks, deux en-tetes (Q-D de SL5b2 : mesuree). Residu
+      (EXPLOITATION, residu « compact ») : le resume peut PARAPHRASER l'injection precedente (observe) ; poids reel avec de vrais souvenirs non mesure
+      (memoire vide). **Separation par
+      ligne vide + ordre variable : ACCEPTEE telle quelle, decision de la personne 2026-11-19** (chaque bloc est autoporte ; aucun separateur a ajouter ; l'ordre des souvenirs dans le bloc memoire reste celui du code, plus recents d'abord). Quatre passes hostiles (budget 3 annonce, depassement accepte par la
+      personne ; echelle C3, C3, C2, C5 : declin, clos). Porte pre-commit : 10536 verts, 0 rouge.
+      **Livre sur la branche** : `rendre_hooks(memoire=...)` (second hook `SessionStart`, apres celui des
+      sorties, argv `--memoire`), propage par `rendre_settings_projet` et `rendre_profil` ; lanceur :
+      `--memoire PATH` | `--sans-memoire`, exactement un requis (`--sans-memoire` = aucun hook) ; `sonder_memoire`
+      avec gardes B9 (disjonction de huit interdits, par le texte puis par l'identite) et `_exiger_parent_sur`
+      (parent non remplacable) ; refus `$` ; avertissement stderr sur `DOUBLON` seul (Q-E) ; frontiere UTF-8
+      unique de ce qui atteint le moteur (argv, environnement, fichiers rendus) ; refus d'encodage des
+      fichiers non UTF-8 (`_exiger_encodage_utf8`) et d'une locale transmise non UTF-8 ; controle du cwd
+      apres `fchdir` (`_exiger_courant_designe`) ; descripteurs 0/1/2 rouverts sur `/dev/null` s'ils sont
+      fermes ; refus habituel (echec ferme) de PermissionRequest/PreToolUse/ConfigChange sous `--memoire`.
+      Decisions de la personne : **Q-E oui** (DOUBLON seul, code de sortie inchange, aucun nom/date/session
+      dans le message) ; **Q-F non** (la relecture ne filtre pas par `sessions_oubliees`, a rouvrir avec l'outil
+      de rotation).
+      **Ce qui bloque la fusion** : plus rien cote mesure (mesure VM des deux hooks, `/compact`, RC : faites) ni cote prealable (valeurs_et_style pose, roue deployee, 2026-11-19) ; reste la fusion, a la personne. Residus documentes : EXPLOITATION §2.5 (frontiere UTF-8, fenetre
+      `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus
+      strictes que necessaire : `LC_ALL=UTF-8`, noms sans `.jeu`) et §1.
+      **Incident passe 2** : session du moteur ouverte par erreur, reste efface sur accord de la personne.~~ ✅ **fait** (2026-11-20) — V0-3e2 (rendu + lanceur) FUSIONNE, PR #64, commit de fusion 3742a22 (2026-11-20) ; non deploye (la VM porte la branche @05d2e67, code identique). Restes ouverts reportes dans « Restes ouverts de V0-3e » du fichier actif.
+
+### Autres — archive le 2026-11-20
+
+- ~~Banc instable en CI `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]` : cause du rouge CI (EACCES de `os.setpgid` du parent apres exec du fils, tolere) et seconde course (SIGCONT avant `waitpid(WUNTRACED)`, garde `pid.arrets`, moniteur `WUNTRACED | WCONTINUED`, `pid.reprises`, diagnostic joint aux echecs)~~ ✅ **fait** (2026-11-20) — PR #71 fusionnee (fea30b1) ; residu « jamais arrete apres le vidage » reste ouvert dans le fichier actif.
