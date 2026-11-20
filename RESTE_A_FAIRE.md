@@ -922,7 +922,15 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Horloge injectable pour `journal.Entree.t` / `ecrire`** (code de production, implementeur) : `t` vient de `_maintenant` (`default_factory`) sans horloge injectable ; en injecter une supprimerait la famille des bancs dependants du changement de seconde (test_f1 et le banc du lecteur). Non commence.
+- **Horloge injectable pour `journal.Entree.t` / `ecrire` : FAIT SUR BRANCHE `horloge-injectable-journal`, PR A OUVRIR, NON FUSIONNE** (code de production, implementeur)
+  — ecrit, porte pre-commit verte, relectures closes, pas encore commite. Livre : parametre `horodater` sur
+  `crochet_claude_code.traiter`, `oubli.main`, `reporter_oublis.main` ; `journal.horodatage_courant` (ex-`_maintenant`)
+  et `horodatage_de_secours` (lignes de recuperation) ; bancs `test_f1_la_ligne_est_celle_d_une_entree_invalide_ordinaire`
+  et `test_commande_oublie_toutes_les_copies_code_zero` comparent la ligne entiere. A archiver une fois fusionne.
+- **Horloge (residu a)** : `crochet_claude_code.main`/`_calculer` n'exposent pas `horodater` (bancs `tests/test_crochet_session.py:1753,1768` a 2 arguments) ; les bancs en sous-processus, dont celui du lecteur (`tests/test_lecteur_claude_code.py` ~l.3017, deja immunise), restent sur l'horloge reelle.
+- **Horloge (residu b)** : `tests/test_crochet_memoire.py:1198` normalise `t` par regex ; desserrable par `horodater=` (si `tcs.session` transmet `**kw`).
+- **Horloge (residu c)** : message vague « interrompu, des oublis ont pu etre reportes » de `reporter_oublis.main` quand l'horloge echoue ; aucun banc S3 cote report.
+- **Horloge (residu d)** : chemin `close` en echec avec horloge a etat (la ligne primaire reussit puis `_journaliser_erreur` rappelle l'horloge) non couvert.
 
 - **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.

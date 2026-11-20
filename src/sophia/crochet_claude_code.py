@@ -100,6 +100,7 @@ from sophia.journal import (
     Constat,
     Entree,
     Evenement,
+    Horodateur,
     JournalIndisponible,
     LireAttributs,
     MotifInterne,
@@ -107,6 +108,8 @@ from sophia.journal import (
     borner,
     ecrire,
     empreinte,
+    horodatage_courant,
+    horodatage_de_secours,
     lire_attributs_fd,
 )
 from sophia.magasin import AUCUN_COMPTE
@@ -431,6 +434,7 @@ def _entree_journal(
     principal: str,
     appelant: Appelant,
     consigne: Consigne,
+    t: str,
 ) -> Entree:
     outil_brut = donnees.get("tool_input", ABSENT)
     verdict, classe, motif = consigne
@@ -446,6 +450,7 @@ def _entree_journal(
         mode=_mode(donnees),
         empreinte_entree=ABSENT if outil_brut is ABSENT else empreinte(outil_brut),
         tool_use_id=_champ(donnees, "tool_use_id", IDENTIFIANT),
+        t=t,
     )
 
 
@@ -462,6 +467,7 @@ def _journaliser_erreur(
     evenement: str,
     principal: object,
     lire_attributs: LireAttributs,
+    horodater: Horodateur,
     *,
     memoire: bool = False,
 ) -> None:
@@ -470,7 +476,10 @@ def _journaliser_erreur(
     Aucun champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
     peut pas faire echouer celle-ci. `principal` n'y entre que s'il est dans
     `PRINCIPAUX`, `ABSENT` sinon. `memoire` : un `SessionStart` sous `--memoire`,
-    dont la ligne est `DEBUT_MEMOIRE` ; sans effet sur tout autre evenement.
+    dont la ligne est `DEBUT_MEMOIRE` ; sans effet sur tout autre evenement. `t` :
+    `horodatage_de_secours(horodater)`, un appel a `horodater` : l'erreur interne
+    est souvent celle de cet `horodater` (`traiter`), et sa ligne ne doit pas
+    manquer pour lui.
     """
     if evenement not in EVENEMENTS:
         return
@@ -501,6 +510,7 @@ def _journaliser_erreur(
                 mode=ABSENT,
                 empreinte_entree=ABSENT,
                 tool_use_id=ABSENT,
+                t=horodatage_de_secours(horodater),
             ),
             lire_attributs=lire_attributs,
         )
@@ -561,6 +571,7 @@ def traiter(
     memoire: Path | None = None,
     agents: Iterable[DefinitionAgent] | None = None,
     lire_attributs: LireAttributs = lire_attributs_fd,
+    horodater: Horodateur = horodatage_courant,
 ) -> Issue:
     """L'issue de l'evenement `evenement` recu sur `entree`. Ne leve jamais.
 
@@ -600,6 +611,19 @@ def traiter(
     d'un `SessionStart` qui le porte s'ecrit `DEBUT_MEMOIRE`.
     StopFailure : voir `_arret_en_erreur` ; `PERMIS` en toute issue, `document`
     admis comme ailleurs et sans effet.
+    `horodater` donne le `t` de chaque ligne, appele une fois par ligne construite
+    (`horodatage_courant` ; un autre ne sert qu'aux bancs). La ligne de la decision,
+    du constat ou du SessionStart rendu prend sa valeur telle quelle : s'il leve
+    (`Exception`), ou rend une valeur hors grammaire (`Entree` leve `ValueError`),
+    l'issue est celle de `_issue_en_echec` (refus pour `PreToolUse`,
+    `REFUS_PERMISSION` pour `PermissionRequest`, `PERMIS` pour les evenements sans
+    effet : constats, `StopFailure`, `SessionStart` non rendu), et la constante
+    `ERREUR_INTERNE` injectee pour un `SessionStart` rendu. Les lignes qui disent qu'une autre
+    manque ou la corrigent prennent `horodatage_de_secours(horodater)`, l'heure
+    reelle si `horodater` echoue, et ne manquent pas pour lui : la ligne
+    `ERREUR_INTERNE` ; le refus `JOURNAL_INDISPONIBLE` qui suit un permis que le
+    journal n'a pas pris ; la ligne du motif d'un SessionStart dont le rendu a
+    echoue, dont l'issue reste la constante de ce motif (`_debut`).
     """
     try:
         if type(principal) is not str or principal not in PRINCIPAUX:
@@ -619,7 +643,9 @@ def traiter(
                 or document is not None
             ):
                 raise ValueError("memoire hors forme, avec sorties, ou hors de Sophia")
-            return _debut_memoire(entree, journal, principal, memoire, lire_attributs)
+            return _debut_memoire(
+                entree, journal, principal, memoire, lire_attributs, horodater
+            )
         if memoire is not None:
             raise ValueError("memoire hors de SessionStart")
         if evenement == DEBUT_SESSION:
@@ -630,11 +656,15 @@ def traiter(
                 or document is not None
             ):
                 raise ValueError("sorties absentes ou hors forme, ou hors de Sophia")
-            return _debut_session(entree, journal, principal, sorties, lire_attributs)
+            return _debut_session(
+                entree, journal, principal, sorties, lire_attributs, horodater
+            )
         if sorties is not None:
             raise ValueError("sorties hors de SessionStart")
         if evenement == ARRET_EN_ERREUR:
-            return _arret_en_erreur(entree, journal, principal, lire_attributs)
+            return _arret_en_erreur(
+                entree, journal, principal, lire_attributs, horodater
+            )
         return _traiter(
             evenement,
             entree,
@@ -644,10 +674,16 @@ def traiter(
             document,
             agents,
             lire_attributs,
+            horodater,
         )
     except Exception:  # noqa: BLE001 - echec ferme : toute erreur est un refus.
         _journaliser_erreur(
-            journal, evenement, principal, lire_attributs, memoire=memoire is not None
+            journal,
+            evenement,
+            principal,
+            lire_attributs,
+            horodater,
+            memoire=memoire is not None,
         )
         return _issue_en_echec(evenement)
 
@@ -683,6 +719,7 @@ def _traiter(
     document: str | None,
     agents: Iterable[DefinitionAgent] | None,
     lire_attributs: LireAttributs,
+    horodater: Horodateur,
 ) -> Issue:
     if evenement not in EVENEMENTS:
         return _refus(Motif.ENTREE_INVALIDE)
@@ -725,7 +762,9 @@ def _traiter(
         consigne = CONSTAT if apres_coup else REFUS_FIXE
     consigne_prise = _journaliser(
         journal,
-        _entree_journal(EVENEMENTS[evenement], donnees, principal, appelant, consigne),
+        _entree_journal(
+            EVENEMENTS[evenement], donnees, principal, appelant, consigne, horodater()
+        ),
         lire_attributs,
     )
     if evenement == DEMANDE_PERMISSION:
@@ -738,11 +777,17 @@ def _traiter(
     if not consigne_prise:
         # `ecrire` a pu laisser la ligne `permis` entiere (`fsync` en echec, voir sa
         # docstring) : le refus qui suit la corrige, au mieux, sous la meme echeance.
+        # Son `t` ne lui fait pas manquer : `horodatage_de_secours`.
         refus_journal = (Verdict.REFUSE, classe, Motif.JOURNAL_INDISPONIBLE)
         _journaliser(
             journal,
             _entree_journal(
-                EVENEMENTS[evenement], donnees, principal, appelant, refus_journal
+                EVENEMENTS[evenement],
+                donnees,
+                principal,
+                appelant,
+                refus_journal,
+                horodatage_de_secours(horodater),
             ),
             lire_attributs,
         )
@@ -751,7 +796,11 @@ def _traiter(
 
 
 def _arret_en_erreur(
-    entree: bytes, journal: Path, principal: str, lire_attributs: LireAttributs
+    entree: bytes,
+    journal: Path,
+    principal: str,
+    lire_attributs: LireAttributs,
+    horodater: Horodateur,
 ) -> Issue:
     """Journalise au mieux un `StopFailure` et rend `PERMIS` : rien a bloquer.
 
@@ -804,6 +853,7 @@ def _arret_en_erreur(
             empreinte_entree=ABSENT,
             tool_use_id=ABSENT,
             erreur=erreur,
+            t=horodater(),
         ),
         lire_attributs,
     )
@@ -818,11 +868,13 @@ def _entree_session(
     empreinte_entree: str,
     evenement: Evenement = Evenement.DEBUT_SESSION,
     comptes: Comptes | None = None,
+    *,
+    t: str,
 ) -> Entree:
     """La ligne `DEBUT_SESSION` (ou `DEBUT_MEMOIRE`) : ni outil ni identifiant
     d'appel, et `source` n'y entre pas. `empreinte_entree` : celle du texte injecte,
     `ABSENT` sur un echec. `comptes` : ceux d'un debut de memoire reussi, `None`
-    ailleurs."""
+    ailleurs. `t` : l'horodatage de la ligne."""
     return Entree(
         evenement=evenement,
         session=_champ(donnees, "session_id", SESSION),
@@ -836,6 +888,7 @@ def _entree_session(
         empreinte_entree=empreinte_entree,
         tool_use_id=ABSENT,
         comptes=comptes,
+        t=t,
     )
 
 
@@ -940,8 +993,8 @@ def _motif_echec(erreur: Exception) -> MotifInterne:
 
     Ne leve pas : un module `sorties` qui ne s'importe pas donne `ERREUR_INTERNE`.
     Toute `OSError` est `SORTIES_REFUSEES` : hors `_rendre`, le `try` de
-    `_debut_session` ne couvre que du calcul pur (`injection`, `_entree_session`,
-    `empreinte`), qui n'ouvre rien ; la seule `OSError` atteignable est donc celle
+    `_debut` qui le consulte ne couvre que du calcul pur (`injection`, `empreinte`),
+    qui n'ouvre rien, la ligne et son `horodater` etant hors de lui ; la seule `OSError` atteignable est donc celle
     que `rendre_sorties` laisse traverser (registre sophia-sl5, decision D-c).
     """
     try:
@@ -1094,6 +1147,7 @@ def _debut(
     principal: str,
     lire_attributs: LireAttributs,
     *,
+    horodater: Horodateur,
     evenement: Evenement,
     rendre: Callable[[], tuple[str, Comptes | None]],
     motif_echec: Callable[[Exception], MotifInterne],
@@ -1118,8 +1172,10 @@ def _debut(
     porte rien de recu. Ce qui n'est pas une
     `Exception` (l'alarme de `ECHEANCE_S`, `SystemExit`, `KeyboardInterrupt`)
     traverse : rien n'est injecte (`main`). Une exception autre que
-    `JournalIndisponible` en ecrivant la ligne suit les echecs de rendu :
-    `ERREUR_INTERNE` et sa constante.
+    `JournalIndisponible` en construisant ou en ecrivant la ligne (`horodater` qui
+    leve ou sort de la grammaire compris, hors du `try` de `motif_echec`) suit les
+    echecs de rendu : `ERREUR_INTERNE` et sa constante. La ligne du motif d'un rendu
+    en echec prend `horodatage_de_secours(horodater)` (`traiter`).
 
     Une ligne sans motif prouve que le texte s'est rendu et que la ligne s'est
     ecrite, pas que le modele l'a recu. Residus acceptes (registre sophia-sl5, C5 et
@@ -1151,6 +1207,7 @@ def _debut(
                 Motif.ENTREE_INVALIDE,
                 ABSENT,
                 evenement,
+                t=horodater(),
             ),
             lire_attributs,
         )
@@ -1160,7 +1217,13 @@ def _debut(
         _journaliser(
             journal,
             _entree_session(
-                donnees, principal, appelant, Motif.APPELANT_INCONNU, ABSENT, evenement
+                donnees,
+                principal,
+                appelant,
+                Motif.APPELANT_INCONNU,
+                ABSENT,
+                evenement,
+                t=horodater(),
             ),
             lire_attributs,
         )
@@ -1168,17 +1231,28 @@ def _debut(
     try:
         texte, comptes = rendre()
         sortie = injection(texte)
-        ligne = _entree_session(
-            donnees, principal, appelant, None, empreinte(texte), evenement, comptes
-        )
+        empreinte_texte = empreinte(texte)
     except Exception as erreur:  # noqa: BLE001 - echec ferme : la constante du motif.
         motif = motif_echec(erreur)
     else:
         try:
+            # Hors du `try` de `motif_echec` : une `OSError` de `horodater` n'est pas
+            # celle du rendu.
+            ligne = _entree_session(
+                donnees,
+                principal,
+                appelant,
+                None,
+                empreinte_texte,
+                evenement,
+                comptes,
+                t=horodater(),
+            )
             prise = _journaliser(journal, ligne, lire_attributs)
         except Exception:  # noqa: BLE001 - echec ferme : la constante erreur_interne.
             # `_journaliser` ne rattrape que `JournalIndisponible` ; le reste
-            # (`TypeError` de `ecrire`, ou imprevu) suit les echecs de rendu.
+            # (`TypeError` de `ecrire`, `horodater` qui leve ou sort de la
+            # grammaire, ou imprevu) suit les echecs de rendu.
             motif = MotifInterne.ERREUR_INTERNE
         else:
             if prise:
@@ -1190,13 +1264,22 @@ def _debut(
             DEBUT_SESSION,
             principal,
             lire_attributs,
+            horodater,
             memoire=evenement is Evenement.DEBUT_MEMOIRE,
         )
     else:
         try:
             _journaliser(
                 journal,
-                _entree_session(donnees, principal, appelant, motif, ABSENT, evenement),
+                _entree_session(
+                    donnees,
+                    principal,
+                    appelant,
+                    motif,
+                    ABSENT,
+                    evenement,
+                    t=horodatage_de_secours(horodater),
+                ),
                 lire_attributs,
             )
         except Exception:  # noqa: BLE001, S110 - au mieux : l'issue est deja fixee.
@@ -1210,6 +1293,7 @@ def _debut_session(
     principal: str,
     sorties: Path,
     lire_attributs: LireAttributs,
+    horodater: Horodateur,
 ) -> Issue:
     """Un SessionStart sous `--sorties` (`_debut`) : lignes `DEBUT_SESSION`, texte de
     `_rendre`, constantes de `ECHECS_SESSION`."""
@@ -1218,6 +1302,7 @@ def _debut_session(
         journal,
         principal,
         lire_attributs,
+        horodater=horodater,
         evenement=Evenement.DEBUT_SESSION,
         rendre=lambda: (_rendre(sorties), None),
         motif_echec=_motif_echec,
@@ -1231,6 +1316,7 @@ def _debut_memoire(
     principal: str,
     memoire: Path,
     lire_attributs: LireAttributs,
+    horodater: Horodateur,
 ) -> Issue:
     """Un SessionStart sous `--memoire` (`_debut`) : lignes `DEBUT_MEMOIRE`, texte de
     `_rendre_memoire`, constantes de `ECHECS_MEMOIRE`."""
@@ -1239,6 +1325,7 @@ def _debut_memoire(
         journal,
         principal,
         lire_attributs,
+        horodater=horodater,
         evenement=Evenement.DEBUT_MEMOIRE,
         rendre=lambda: _rendre_memoire(memoire),
         motif_echec=_motif_echec_memoire,
@@ -1395,7 +1482,9 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             # lecture de stdin, au principal `ABSENT` ; l'issue reste le refus.
             journal_seul = _journal_sans_principal(argv)
             if journal_seul is not None:
-                _journaliser_erreur(journal_seul, argv[0], None, lire_attributs)
+                _journaliser_erreur(
+                    journal_seul, argv[0], None, lire_attributs, horodatage_courant
+                )
             return _issue_en_echec(argv[0] if argv else "")
         evenement, execution, journal, principal, document, sorties, memoire = arguments
         entree = sys.stdin.buffer.read(borne_entree(evenement) + 1)
@@ -1444,7 +1533,9 @@ def main(
     signal et mise a mort compris (sonde ka1_atomique) ; ecriture partielle ou
     exception : le code 0, rien de plus. `lire_attributs` (lecture reelle de l'attribut append-only du
     journal) n'a ni option ni variable d'environnement : seul un
-    appel en Python le remplace, pour les bancs.
+    appel en Python le remplace, pour les bancs. L'horodatage des lignes est
+    `horodatage_courant`, sans remplacement ici : seul `traiter` prend un autre
+    `horodater`.
     SIGXFSZ est ignore par CPython au demarrage (mesure le 2026-11-08, Python
     3.14) : un fichier trop grand fait echouer `write`, il ne tue pas.
     """
