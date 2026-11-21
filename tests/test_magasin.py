@@ -2104,3 +2104,36 @@ def test_cr6_lire_refuse_un_fifo_sans_bloquer_avec_ou_sans_ecrivain(mag, avec_ec
     assert info.value.__cause__ is None
     assert sorted(os.listdir("/proc/self/fd")) == avant
     assert stat.S_ISFIFO(os.lstat(mag / ref).st_mode)  # rien retire ni remplace
+
+
+# --- Lot « Dettes souvenirs.py » D1 : `_lier_sortie` garde l'errno, pas `publier_sortie`
+# Contrat 6 (registre sophia-v0-3, lot « Dettes souvenirs.py », cadrage expert-domaine) :
+# `PublicationRefusee` inchangee, `args == (code,)`, aucun errno expose, quelle que
+# soit l'etape en panne (fermeture du temporaire apres lien comprise).
+
+
+@pytest.mark.parametrize(
+    "nom,quand,code_errno",
+    [*PANNES, ("close", _est_fichier, _errno.EIO)],
+    ids=lambda x: getattr(x, "__name__", str(x)),
+)
+def test_dettes_publier_sortie_refuse_ecriture_sans_errno_expose(
+    sorties, monkeypatch, nom, quand, code_errno
+):
+    gc.collect()  # voir le commentaire de tete
+    avant = fds_ouverts()
+    erreur = OSError(code_errno, os.strerror(code_errno))
+    if nom == "close":
+        appels = _close_echoue(monkeypatch, quand, erreur)
+    else:
+        _injecter(monkeypatch, nom, quand, erreur)
+    exc = refus_de(publier_sortie, sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    if nom == "close":
+        assert appels  # la fermeture du temporaire a bien leve
+    assert type(exc) is PublicationRefusee
+    assert exc.args == (CodePublication.ECRITURE,)
+    assert vars(exc) == {"code": CodePublication.ECRITURE}  # ni errno, ni cause
+    assert exc.__cause__ is None and exc.__context__ is None
+    assert noms_pub(sorties) == []
+    assert fds_ouverts() == avant

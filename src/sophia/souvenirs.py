@@ -53,8 +53,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from sophia.journal import SESSION
-from sophia.magasin import MODE_SORTIE, _fermer
-from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
+from sophia.magasin import MODE_SORTIE, CodePublication, _fermer, _lier_sortie
+from sophia.repertoires import exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict, texte_admis
 
 # Bornes de VALIDATION, en caracteres (decision de l'implementeur V0-3b, registre
@@ -158,11 +158,18 @@ class SouvenirInvalide(Exception):
 class CodeEcriture(enum.Enum):
     """Pourquoi l'ecriture d'un souvenir est refusee : ensemble ferme.
 
-    Les trois codes du repertoire ont les memes valeurs que dans `CodeIllisible`."""
+    Les quatre codes du repertoire ont les memes valeurs que dans `CodeIllisible`.
+    `MEMOIRE_PANNE` ne designe que la panne a l'ouverture (rien n'est ecrit) ;
+    `CONTROLE_PANNE`, celle du controle final apres une publication reussie.
+    Apres une publication (`MEMOIRE_RETIREE`, `CONTROLE_PANNE`), le souvenir a ete
+    publie dans le repertoire ouvert, mais rien n'affirme s'il est dans `memoire`
+    ni s'il a survecu : root peut avoir renomme, deplace ou detruit `memoire`."""
 
     MEMOIRE_ABSENTE = "memoire_absente"
     MEMOIRE = "memoire"
     MEMOIRE_PANNE = "memoire_panne"
+    MEMOIRE_RETIREE = "memoire_retiree"
+    CONTROLE_PANNE = "controle_panne"
     FUTUR = "futur"
     TROP_ENTREES = "trop_entrees"
     PRESENT = "present"
@@ -171,7 +178,7 @@ class CodeEcriture(enum.Enum):
 
 class EcritureRefusee(Exception):
     """L'ecriture d'un souvenir est refusee. `args == (code,)` ; `errno` est le
-    numero de l'`OSError` en cause pour `MEMOIRE_PANNE` et `ECRITURE` (`None` si
+    numero de l'`OSError` en cause pour `MEMOIRE_PANNE`, `CONTROLE_PANNE` et `ECRITURE` (`None` si
     elle n'en porte pas), `None` pour les autres codes. Le numero ne porte pas de
     chemin ; l'`OSError` elle-meme n'est pas enchainee."""
 
@@ -741,72 +748,22 @@ def _noms(repertoire: int) -> list[str] | None:
     return noms
 
 
-def _publier(
-    repertoire: int, nom: str, octets: bytes
+def _refus_de_publication(
+    publication: tuple[CodePublication, int | None] | None,
 ) -> tuple[CodeEcriture, int | None] | None:
-    """Lie dans `repertoire`, sous `nom`, un fichier `MODE_SOUVENIR` qui porte
-    `octets` ; rend `None` si publie, sinon `(code, errno)`.
+    """Le refus d'ecriture que vaut le retour de `magasin._lier_sortie`.
 
-    Meme sequence que `magasin._lier_sortie` (forme de `depot._publier`, dont le
-    commentaire porte la mesure du lien par `/proc/self/fd`), qui rend son refus
-    sans errno : reprise ici pour conserver la cause d'un `ECRITURE` sans toucher au
-    magasin (relecture normale V0-3b, S3). `PRESENT` si `nom` existe deja (rien
-    n'est touche). Apres un lien reussi, une `OSError` de la fermeture du
-    temporaire ou de la synchronisation du repertoire, comme toute autre exception
-    levee a partir de ce point, retire le nom au mieux : si ce retrait echoue aussi,
-    le nom reste publie alors que l'appelant recoit `ECRITURE` (heritage de
-    `magasin._lier_sortie`, non corrige ici). Toute exception autre qu'`OSError` est
-    relancee. Fenetre non couverte : entre le retour d'`os.link` et la fin du `try`
-    interne, une exception (`KeyboardInterrupt`) traverse le `finally` sans
-    atteindre le retrait et laisse le nom publie (mesure 2026-11-15, passe hostile 1
-    V0-3b, repro a3 : SIGINT juste apres le lien, la reprise rend `PRESENT`) ; le
-    fichier publie est alors complet et synchronise.
-    """
-    try:
-        temporaire = os.open(
-            ".",
-            os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC,
-            MODE_SOUVENIR,
-            dir_fd=repertoire,
-        )
-    except OSError as erreur:
-        return CodeEcriture.ECRITURE, erreur.errno
-    refus: tuple[CodeEcriture, int | None] | None = None
-    fermeture: int | None = None
-    try:
-        ecrire_tout(temporaire, octets)
-        os.fchmod(temporaire, MODE_SOUVENIR)
-        os.fsync(temporaire)
-        os.link(
-            f"/proc/self/fd/{temporaire}",
-            nom,
-            dst_dir_fd=repertoire,
-            follow_symlinks=True,
-        )
-    except FileExistsError:
-        refus = CodeEcriture.PRESENT, None
-    except OSError as erreur:
-        refus = CodeEcriture.ECRITURE, erreur.errno
-    finally:
-        try:
-            os.close(temporaire)
-        except OSError as erreur:
-            fermeture = erreur.errno
-    if refus is not None:
-        return refus
-    try:
-        if fermeture is not None:
-            raise OSError(fermeture, os.strerror(fermeture))
-        os.fsync(repertoire)
-    except BaseException as erreur:
-        try:
-            os.unlink(nom, dir_fd=repertoire)
-        except OSError:
-            pass
-        if not isinstance(erreur, OSError):
-            raise
-        refus = CodeEcriture.ECRITURE, erreur.errno
-    return refus
+    `PRESENTE` devient `PRESENT` sans errno, `ECRITURE` garde le sien. `SORTIES`
+    n'est pas rendu par `_lier_sortie` (magasin.py, `_ouvrir_sorties` seul le
+    leve) : le recevoir est un defaut de programmation, leve en `AssertionError`."""
+    if publication is None:
+        return None
+    code, cause = publication
+    if code is CodePublication.PRESENTE:
+        return CodeEcriture.PRESENT, None
+    if code is CodePublication.ECRITURE:
+        return CodeEcriture.ECRITURE, cause
+    raise AssertionError("_lier_sortie : code de publication inattendu")
 
 
 def ecrire_souvenir(
@@ -815,7 +772,9 @@ def ecrire_souvenir(
     """Publie `souvenir` dans `memoire` sous `nom_souvenir(souvenir)` ; rend ce nom.
 
     Contenu : `canonique_souvenir`, fichier 0400, publie par lien d'un temporaire
-    (`_publier`) : jamais d'ecrasement, jamais de fichier partiel sous le nom.
+    (`magasin._lier_sortie`, sa reserve comprise : une interruption juste apres le
+    lien laisse le nom publie) : jamais d'ecrasement, jamais de fichier partiel sous
+    le nom.
     `memoire` doit exister, au compte, ferme aux tiers : jamais cree.
     `souvenir` d'un autre type que `Souvenir` : `SouvenirInvalide` `ENTREE` ;
     `aujourd_hui` (date locale du jour si `None`) d'un autre type que
@@ -825,8 +784,17 @@ def ecrire_souvenir(
     `_ouvrir_memoire` ; errno conserve pour la panne), `TROP_ENTREES` (deja
     `MAX_ENTREES` entrees ou plus : l'ecriture passerait au-dela), `PRESENT` (une entree du repertoire porte deja un nom
     de souvenir de la meme `session`, a toute date, lien compris : rien n'est
-    touche), `ECRITURE` (`OSError` du temporaire, du lien, de la synchronisation ;
-    errno conserve). Rien n'est cree hors du succes, sauf le residu de `_publier`.
+    touche), `ECRITURE` (`OSError` du temporaire, du lien, de la fermeture du
+    temporaire apres lien, de la synchronisation ; errno conserve), puis, une fois
+    le souvenir publie, `MEMOIRE_RETIREE` (le repertoire ouvert n'est plus `memoire` :
+    retire, renomme ou remplace ; voir `_memoire_retiree`) ou `CONTROLE_PANNE` (son
+    controle leve une `OSError`, errno conserve ; `MEMOIRE_PANNE` reste celui de
+    l'ouverture, ou rien n'est ecrit) : le souvenir publie n'est jamais retire.
+    Apres l'un ou l'autre, le souvenir a ete publie dans le repertoire ouvert, mais ni son
+    emplacement ni sa survie ne sont affirmes : `memoire` a pu etre renomme,
+    deplace, reconstruit ou detruit (le code ne distingue pas ces cas ; decision de
+    la personne, 2026-11-21). Rien n'est cree hors du succes, sauf le residu de
+    `magasin._lier_sortie` et ce souvenir publie.
     Le controle de `PRESENT` sur une autre date precede le lien, sans verrou pris
     ici : deux ecritures simultanees de la meme session a deux dates peuvent passer
     toutes deux, sauf si chacune tient `verrouiller_memoire` autour de l'appel ; la
@@ -858,7 +826,18 @@ def ecrire_souvenir(
         ):
             refus = CodeEcriture.PRESENT, None
         else:
-            refus = _publier(repertoire, nom, octets)
+            refus = _refus_de_publication(_lier_sortie(repertoire, nom, octets))
+            if refus is None:
+                retrait = _memoire_retiree(memoire, repertoire)
+                if retrait is not None:
+                    # Le souvenir est publie : la panne du controle n'est pas
+                    # celle de l'ouverture (`MEMOIRE_PANNE`, rien d'ecrit).
+                    code = (
+                        CodeEcriture.CONTROLE_PANNE
+                        if retrait.code == CodeIllisible.MEMOIRE_PANNE.value
+                        else CodeEcriture(retrait.code)
+                    )
+                    refus = code, retrait.cause
     finally:
         _fermer(repertoire)
     if refus is not None:

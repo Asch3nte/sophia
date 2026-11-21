@@ -34,18 +34,29 @@ relecture attend que l'ecriture soit faite, puis trouve le souvenir et le retire
 Aucune ligne n'est ecrite au journal (decision Q-E). Tout refus apres l'appel au
 modele perd le resume deja paye, et stderr le dit (`resume perdu`) : sous verrou,
 `session oubliee` (4) et `session deja resumee` (3) comme les autres, pour ne pas
-se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel. Sous
+se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel. Sauf
+les issues listees plus bas, ou le souvenir a ete publie avant le refus. Sous
 verrou, l'ordre est : journal, oubli, memoire retiree, jour, ecriture ; un oubli lu
 dans la relecture du journal rend donc 4 meme si la memoire a ete retiree ensuite ;
 une memoire retiree sans oubli lu rend 1 (`memoire memoire_retiree`). Aucun souvenir
 n'est ecrit dans les deux cas.
 
 Codes de sortie (`Sortie`) : 0, souvenir ecrit, `ecrit <nom>` sur stdout ; 1, refus
-ou panne, rien n'est ecrit, sauf trois issues apres le lien : `souvenir ecrit, nom
-non liste`, `ecriture ecriture <ERRNO>, resume perdu` (fermeture du temporaire ou
-`fsync` du repertoire en echec, puis retrait en echec) et `interrompu, relancer`,
-souvenir publie malgre le 1 seulement si l'interruption tombe entre le lien et le
-retrait, sinon la relance resume de nouveau ; quand il est publie, la relance rend 3
+ou panne. Rien n'est ecrit, sauf dans les issues suivantes, ou le souvenir a ete
+publie par le lien avant le refus (un code 1 sans message, stderr indisponible ou
+SIGINT pris apres le retour de `main`, ne dit rien de la publication) : `souvenir ecrit, nom non liste` ;
+`ecriture ecriture <ERRNO>, resume perdu` (fermeture du temporaire ou `fsync` du
+repertoire en echec, puis retrait en echec : le message dit « perdu » alors que le
+souvenir est publie) ; `ecriture memoire_retiree, memoire changee pendant l'ecriture, resume
+a verifier` et `ecriture controle_panne <ERRNO>, memoire incertaine apres
+publication, resume a verifier` (le souvenir est publie, mais ni l'un ni l'autre
+message n'affirme ou il se trouve ni s'il a survecu : pendant l'ecriture ou apres
+le lien, root peut renommer, deplacer, reconstruire ou detruire `memoire` ;
+decision de la personne, 2026-11-21) ; `interrompu, relancer`, souvenir publie si
+l'interruption tombe apres le lien (controle final compris), sauf pendant la
+synchronisation du repertoire, ou il est retire au mieux (publie si ce retrait
+echoue) ; sinon la relance resume de nouveau. Quand le souvenir est dans
+`memoire`, la relance rend 3
 (1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ; 2,
 arguments invalides, rien lu ; 3, session deja resumee ; 4, session oubliee.
 stderr : un message fixe `sophia-resumer : ...`, un code ferme et le nom d'un errno
@@ -275,11 +286,26 @@ def _ecrire_sous_verrou(
             raise _Refus(
                 "session deja resumee, resume perdu", Sortie.DEJA_RESUMEE
             ) from None
+        # Pendant l'ecriture (avant le lien compris) ou apres la publication, root
+        # peut renommer, deplacer, reconstruire ou detruire `memoire` avant le
+        # controle final : aucun message ne peut dire ou est le souvenir ni
+        # s'il a survecu. Les deux codes disent donc seulement « a verifier »
+        # (relectures F1, H1, P2-1, P2-2 ; decision de la personne 2026-11-21).
+        if refus.code is CodeEcriture.MEMOIRE_RETIREE:
+            raise _Refus(
+                "ecriture memoire_retiree, memoire changee pendant l'ecriture, "
+                "resume a verifier"
+            ) from None
+        if refus.code is CodeEcriture.CONTROLE_PANNE:
+            raise _Refus(
+                f"ecriture {_avec_errno(refus.code.value, refus.errno)}, "
+                "memoire incertaine apres publication, resume a verifier"
+            ) from None
         raise _Refus(
             f"ecriture {_avec_errno(refus.code.value, refus.errno)}, resume perdu"
         ) from None
     except OSError as erreur:
-        # `OSError` du listage, qui traverse `ecrire_souvenir` (souvenirs.py:782,
+        # `OSError` du listage, qui traverse `ecrire_souvenir` (souvenirs.py:802-804,
         # docstring, lu) ; elle precede le lien, rien n'est ecrit.
         raise _Refus(
             f"ecriture panne {_nom_errno(erreur.errno)}, resume perdu"

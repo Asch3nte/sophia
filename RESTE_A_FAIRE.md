@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : **la VM porte main@a06734f (code de `src/` identique a 3729e3f, deploye le 2026-11-21 02:45 CET ; lot « Resume trop long » fusionne, PR #74)** (roue sha256
+> Mis a jour le 2026-11-21. **Etat present** : **lot « Dettes souvenirs.py » en cours sur la branche `dettes-souvenirs` (non commite, non fusionne ; voir « En cours »)** ;  **la VM porte main@a06734f (code de `src/` identique a 3729e3f, deploye le 2026-11-21 02:45 CET ; lot « Resume trop long » fusionne, PR #74)** (roue sha256
 > ac764709..., controles tous verts, registre `sophia-v0-3.md` « Deploiement resume-trop-long@3729e3f sur la VM » ; `git diff --stat 3729e3f origin/main -- src/` vide, rien a redeployer). Roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`. Avant : main@6f1b210 (2026-11-20 23:51). **Sont deployes** :
 > tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
 > f1, f2) ; les hooks portent `--memoire`. **Retour a a0b042d
@@ -18,6 +18,10 @@
 > avant d'ecrire ici — ce fichier peut etre perime.
 
 ## En cours
+
+- **Lot « Dettes souvenirs.py »** — EN COURS, branche `dettes-souvenirs` (depuis main@344535f), NON COMMITE, NON FUSIONNE,
+  pas de PR. Code et tests faits sur la branche (694 verts sur test_resumer + test_souvenirs, regression [f] ajoutee) ;
+  passes adverses 3/3 closes (plus grave C3, derniere C5). Reste : porte pre-commit, commit, PR.
 
 - **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;
   registre `/home/aschnt/projets/registres/sophia-v0-3.md`). Resumes de conversations avec
@@ -150,12 +154,15 @@
     - **Q-C `RESUME_MAX`** : la question des bornes est TRANCHEE (decision de la personne, 2026-11-21 ; lot « Resume trop
       long », FUSIONNE, PR #74, a06734f : resumeur 800 / 5x150, validation inchangee 2000 / 12x300). Reste ouvert : le nombre
       de souvenirs injectes par session, et la mesure de 3 a 5 vrais souvenirs (1 fait, 2026-11-21 : recit 782/800, pres de la borne du resumeur). **Geste de la personne** : garder ou oublier ce premier souvenir reel (`2026-11-20_3984a642-...json`, `sophia-oublier`, EXPLOITATION §3.13).
-    - **Dette** : `_publier` (souvenirs.py) duplique `magasin._lier_sortie` (~45 lignes) pour
-      garder l'errno ; a factoriser (faire rendre l'errno par `magasin`).
-    - **Non mesure** : `st_nlink` apres `rmdir` sur le systeme de fichiers de la VM
-      (mesure sur tmpfs seulement ; le `lstat` du chemin couvre le cas absent).
-    - Zone de risque `souvenirs.py` a declarer au manifeste ; grammaire du `session_id` source
-      a confirmer sur la VM ; `ecrire_souvenir` sans controle `MEMOIRE_RETIREE`.
+    - **Dettes `_publier` / `MEMOIRE_RETIREE`** : FAITES SUR LA BRANCHE `dettes-souvenirs`, PAS ENCORE FUSIONNEES
+      (lot « Dettes souvenirs.py », voir « En cours »). `_publier` ne duplique plus `magasin._lier_sortie` ;
+      `ecrire_souvenir` controle `MEMOIRE_RETIREE`. Archivage a la fusion.
+    - **Non mesure sur le FS de la VM** : `st_nlink` d'un fd de repertoire apres `rmdir` (mesure sur tmpfs et btrfs,
+      registre `sophia-v0-3`, H2 ; le `lstat` du chemin couvre le cas absent). **Mesures VM proposees par l'expert
+      (lot « Dettes souvenirs.py »)** : `st_nlink` sur le FS de `/srv/sophia` ; errno de `O_TMPFILE` et de `link` vers un
+      repertoire retire (decide si F2 « memoire retiree avant le lien -> `ECRITURE` errno `ENOENT` » est juste, errno
+      suppose et non mesure).
+    - Grammaire du `session_id` source a confirmer sur la VM.
 
 - **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@a06734f, code = 3729e3f). Rien
   mesure encore sauf mention. Composantes :
@@ -931,6 +938,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
+- [ ] **Hors lot « Dettes souvenirs.py » (passe hostile 3)** : [j] SIGINT apres l'`os.write(1)` complet dans `_annoncer`
+  (resumer) : le message « nom non liste » est alors faux ; [k] SIGINT a la fermeture du temporaire apres le lien laisse
+  le nom publie, contraire au commentaire de `magasin._lier_sortie` (« interruption comprise »). Non corriges.
+- [ ] **Residu F3 / heritage S3 (hors lot)** : apres un lien reussi, si la fermeture du temporaire ou le `fsync` du
+  repertoire echoue et que le retrait (`unlink`) echoue aussi, le nom reste publie alors que l'appelant recoit `ECRITURE`
+  (documente dans `magasin._lier_sortie`, « heritage, non corrige ici »). R7 (fermeture `os.close` en `finally`) aussi.
 - [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;

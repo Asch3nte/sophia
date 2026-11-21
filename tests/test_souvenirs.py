@@ -20,6 +20,7 @@ regarde que des dates hors de toute portee (an 2000, an 9999).
 # tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
 # que le code sous test laisserait dans un cycle.
 
+import ast
 import contextlib
 import errno
 import gc
@@ -2373,7 +2374,7 @@ def test_une_fermeture_du_temporaire_qui_leve_est_ecriture_et_retire_le_nom(
     assert os.listdir(memoire) == []
 
 
-# --- copie locale `_publier` : sequence de publication ---------------------------------------
+# --- sequence de publication (`magasin._lier_sortie`) ------------------------------------------
 
 
 def test_un_nom_apparu_avant_le_lien_n_est_pas_ecrase(memoire, monkeypatch):
@@ -2428,8 +2429,9 @@ def test_une_interruption_au_fsync_du_repertoire_traverse_et_retire_le_nom(
 def test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet(
     memoire, monkeypatch
 ):
-    """Temoin du residu documente de `_publier` (H3, passe hostile 1 V0-3b, repro
-    a3 ; K1, passe hostile 2) : un VRAI SIGINT livre juste apres le retour du vrai
+    """Temoin du residu documente de la publication par lien (`magasin._lier_sortie`
+    depuis le lot « Dettes souvenirs.py » ; H3, passe hostile 1 V0-3b, repro a3 ;
+    K1, passe hostile 2) : un VRAI SIGINT livre juste apres le retour du vrai
     `os.link` traverse et laisse le nom publie ; le fichier est alors complet, 0400,
     canonique, et la reprise rend PRESENT. Ce banc rougit si la fenetre est fermee,
     par un masque de signaux (`pthread_sigmask`) comme par un rattrapage de
@@ -3166,3 +3168,383 @@ def test_lot_resume_un_souvenir_de_l_ancien_code_reste_valide_ecrit_et_relu(memo
         assert s in lu.souvenirs
         assert lu.ecartes == ()  # pas d'ecart `schema`
     assert len(relire(memoire).souvenirs) == 2
+
+
+# --- Lot « Dettes souvenirs.py » : publication partagee (D1) et controle final (D2) ----
+# Contrat : registre sophia-v0-3, lot « Dettes souvenirs.py », « Cadrage expert-domaine »
+# (contrats testeur 1 a 14) et « Decisions de la personne (2026-11-21) » : Q-D2a, le
+# souvenir publie est LAISSE dans le repertoire retire, rapporte MEMOIRE_RETIREE ;
+# Q-D2b (F1), une panne du controle final apres publication est CONTROLE_PANNE avec errno.
+# Contrats 1 a 5 : deja gardes par les bancs S3 et « sequence de publication » ci-dessus.
+
+
+def test_d1_souvenirs_n_a_plus_sa_propre_copie_de_la_publication():
+    """Contrat 7 : plus d'`O_TMPFILE` ni d'`os.link` dans souvenirs.py ; la
+    publication est celle de `magasin._lier_sortie`."""
+    arbre = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+    attributs_os = {
+        n.attr
+        for n in ast.walk(arbre)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "os"
+    }
+    assert "O_TMPFILE" not in attributs_os
+    assert "link" not in attributs_os
+    assert not hasattr(mod, "_publier")
+
+
+def test_d2_le_code_memoire_retiree_vaut_son_texte():
+    assert CodeEcriture.MEMOIRE_RETIREE.value == "memoire_retiree"
+
+
+def test_f1_le_code_controle_panne_vaut_son_texte_et_differe_de_memoire_panne():
+    assert CodeEcriture.CONTROLE_PANNE.value == "controle_panne"
+    assert CodeEcriture.CONTROLE_PANNE is not CodeEcriture.MEMOIRE_PANNE
+
+
+@contextlib.contextmanager
+def apres_publication(monkeypatch, action, moment):
+    """`action()` une fois, apres le vrai `os.link` : juste apres lui (`"link"`), au
+    fsync du repertoire avant le vrai fsync (`"fsync"`) ou apres lui (`"apres"`).
+    Rend la liste des actions faites (le scenario a-t-il eu lieu)."""
+    vrai_link, vrai_fsync = os.link, os.fsync
+    lie, faits = [], []
+
+    def link(*a, **k):
+        vrai_link(*a, **k)
+        lie.append(True)
+        if moment == "link" and not faits:
+            faits.append(True)
+            action()
+
+    def fsync(fd):
+        if not (lie and not faits and moment != "link" and est_repertoire(fd)):
+            return vrai_fsync(fd)
+        if moment == "fsync":
+            faits.append(True)
+            action()
+            return vrai_fsync(fd)
+        vrai_fsync(fd)
+        faits.append(True)
+        action()
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "link", link)
+        m.setattr(os, "fsync", fsync)
+        yield faits
+
+
+def _refus_apres(memoire, s, monkeypatch, action, moment) -> EcritureRefusee:
+    with (
+        apres_publication(monkeypatch, action, moment) as faits,
+        pytest.raises(EcritureRefusee) as info,
+    ):
+        ecrire(memoire, s)
+    assert faits  # l'action a eu lieu apres le lien
+    return info.value
+
+
+def _publie_complet(rep: Path, s: Souvenir) -> None:
+    """Q-D2a : le souvenir est laisse, entier, 0400, seul lien, relisible."""
+    nom = nom_souvenir(s)
+    assert os.listdir(rep) == [nom]
+    etat = os.lstat(rep / nom)
+    assert stat.S_IMODE(etat.st_mode) == 0o400 and etat.st_nlink == 1
+    assert (rep / nom).read_bytes() == canonique_souvenir(s)
+    assert relire(rep).souvenirs == (s,)
+
+
+@pytest.mark.parametrize("moment", ["link", "fsync", "apres"])
+def test_d2_memoire_renommee_apres_publication_est_memoire_retiree_souvenir_laisse(
+    memoire, tmp_path, monkeypatch, moment
+):
+    """Contrat 8."""
+    s = souvenir(1)
+    ailleurs = tmp_path / "ailleurs"
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    refus = _refus_apres(
+        memoire, s, monkeypatch, lambda: os.rename(memoire, ailleurs), moment
+    )
+    assert refus.args == (CodeEcriture.MEMOIRE_RETIREE,)
+    assert refus.errno is None
+    assert str(tmp_path) not in texte_exc(refus)
+    assert descripteurs() == fds
+    _publie_complet(ailleurs, s)
+    assert not os.path.lexists(memoire)  # rien n'est recree sous l'ancien nom
+
+
+@pytest.mark.parametrize("par", ["repertoire", "lien"])
+@pytest.mark.parametrize("moment", ["link", "apres"])
+def test_d2_memoire_remplacee_apres_publication_est_memoire_retiree(
+    memoire, tmp_path, monkeypatch, moment, par
+):
+    """Contrat 9 : remplacee par un autre repertoire prive, ou par un lien vers le
+    repertoire d'origine (le meme inode, mais `memoire` n'est plus lui)."""
+    s = souvenir(1)
+    ailleurs = tmp_path / "ailleurs"
+
+    def remplacer():
+        os.rename(memoire, ailleurs)
+        if par == "lien":
+            os.symlink(ailleurs, memoire)
+        else:
+            memoire.mkdir(mode=0o700)
+
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    refus = _refus_apres(memoire, s, monkeypatch, remplacer, moment)
+    assert refus.args == (CodeEcriture.MEMOIRE_RETIREE,)
+    assert refus.errno is None
+    assert str(tmp_path) not in texte_exc(refus)
+    assert descripteurs() == fds
+    _publie_complet(ailleurs, s)
+    if par == "repertoire":
+        assert os.listdir(memoire) == []
+    else:
+        assert os.readlink(memoire) == str(ailleurs)
+
+
+@pytest.mark.parametrize(
+    "fermeture,attendu",
+    [(None, errno.ENOENT), ("droits_000", errno.EACCES), ("boucle", errno.ELOOP)],
+)
+def test_d2_memoire_supprimee_apres_publication_est_memoire_retiree_pas_panne(
+    tmp_path, monkeypatch, fermeture, attendu
+):
+    """Contrat 10 : `rm -r` apres publication ; variante H2, le parent devient
+    infranchissable : le chemin ne se relit plus par ENOENT, et c'est le repertoire
+    ouvert (retire) qui dit MEMOIRE_RETIREE, pas une MEMOIRE_PANNE."""
+    if fermeture == "droits_000" and os.geteuid() == 0:
+        pytest.skip("root franchit un repertoire 000")
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    memoire = parent / "memoire"
+    memoire.mkdir(mode=0o700)
+
+    def supprimer():
+        for nom in os.listdir(memoire):
+            os.unlink(memoire / nom)
+        os.rmdir(memoire)
+        if fermeture == "droits_000":
+            os.chmod(parent, 0)
+        elif fermeture == "boucle":
+            os.rename(parent, tmp_path / "ailleurs")
+            os.symlink("parent", parent)  # parent -> parent : boucle
+
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    try:
+        refus = _refus_apres(memoire, souvenir(1), monkeypatch, supprimer, "apres")
+        assert refus.args == (CodeEcriture.MEMOIRE_RETIREE,)
+        assert refus.errno is None
+        assert str(tmp_path) not in texte_exc(refus)
+        assert descripteurs() == fds
+        # Le scenario est bien celui annonce : comment le chemin se relit.
+        with pytest.raises(OSError) as info:
+            os.stat(memoire, follow_symlinks=False)
+        assert info.value.errno == attendu
+    finally:
+        if not parent.is_symlink():
+            os.chmod(parent, 0o700)
+
+
+@pytest.mark.parametrize("panne", ["eio_injecte", "parent_ferme"])
+def test_d2_une_panne_du_controle_final_est_controle_panne_errno_souvenir_laisse(
+    tmp_path, monkeypatch, panne
+):
+    """Contrat 11 (Q-D2b) : apres publication, la relecture du chemin de `memoire`
+    leve une OSError autre qu'absent : CONTROLE_PANNE (F1, pas MEMOIRE_PANNE, reserve
+    a l'ouverture, rien ecrit) et son errno, jamais l'OSError ;
+    le souvenir reste en place (Q-D2a). `parent_ferme` est une vraie panne : le
+    parent passe en 000 sans que `memoire` soit retire (EACCES)."""
+    if panne == "parent_ferme" and os.geteuid() == 0:
+        pytest.skip("root franchit un repertoire 000")
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    memoire = parent / "memoire"
+    memoire.mkdir(mode=0o700)
+    s = souvenir(1)
+    publie = []
+    vraie_stat = os.stat
+
+    def stat_(chemin, *a, **k):
+        if (
+            panne == "eio_injecte"
+            and publie
+            and isinstance(chemin, (str, Path))
+            and Path(chemin) == memoire
+        ):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(chemin))
+        return vraie_stat(chemin, *a, **k)
+
+    def apres():
+        publie.append(True)
+        if panne == "parent_ferme":
+            os.chmod(parent, 0)
+
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(os, "stat", stat_)
+            refus = _refus_apres(memoire, s, monkeypatch, apres, "apres")
+    finally:
+        os.chmod(parent, 0o700)
+    attendu = errno.EIO if panne == "eio_injecte" else errno.EACCES
+    assert refus.args == (CodeEcriture.CONTROLE_PANNE,)
+    assert refus.errno == attendu
+    assert str(tmp_path) not in texte_exc(refus)
+    assert refus.__cause__ is None and refus.__context__ is None
+    assert descripteurs() == fds
+    _publie_complet(memoire, s)
+
+
+def _renommer_au_listage(monkeypatch, memoire: Path, ailleurs: Path):
+    vrai_scandir = os.scandir
+    faits = []
+
+    def scandir(*a, **k):
+        if not faits:
+            faits.append(True)
+            os.rename(memoire, ailleurs)
+        return vrai_scandir(*a, **k)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return faits
+
+
+def test_d2_trop_entrees_precede_le_controle_final(memoire, tmp_path, monkeypatch):
+    """Contrat 12."""
+    peupler(memoire, MAX_ENTREES)
+    ailleurs = tmp_path / "ailleurs"
+    with monkeypatch.context() as m:
+        faits = _renommer_au_listage(m, memoire, ailleurs)
+        with pytest.raises(EcritureRefusee) as info:
+            ecrire(memoire, souvenir(1))
+    assert faits
+    assert info.value.args == (CodeEcriture.TROP_ENTREES,)
+    assert len(os.listdir(ailleurs)) == MAX_ENTREES
+
+
+def test_d2_present_du_listage_precede_le_controle_final(
+    memoire, tmp_path, monkeypatch
+):
+    """Contrat 12 : la session est deja la a une autre date."""
+    existant = ecrire(memoire, souvenir(1, "2026-11-14"))
+    ailleurs = tmp_path / "ailleurs"
+    avant = instantane(memoire)
+    with monkeypatch.context() as m:
+        faits = _renommer_au_listage(m, memoire, ailleurs)
+        with pytest.raises(EcritureRefusee) as info:
+            ecrire(memoire, souvenir(1, "2026-11-15"))
+    assert faits
+    assert info.value.args == (CodeEcriture.PRESENT,)
+    assert info.value.errno is None
+    assert instantane(ailleurs) == avant and os.listdir(ailleurs) == [existant]
+
+
+def test_d2_present_de_la_publication_precede_le_controle_final(
+    memoire, tmp_path, monkeypatch
+):
+    """Contrat 12 : un nom apparu avant le lien, puis `memoire` renomme."""
+    s = souvenir(1)
+    nom = nom_souvenir(s)
+    ailleurs = tmp_path / "ailleurs"
+    vrai_link = os.link
+
+    def link(*a, **k):
+        deposer(memoire, nom, b"intrus", 0o400)
+        os.rename(memoire, ailleurs)
+        return vrai_link(*a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "link", link)
+        with pytest.raises(EcritureRefusee) as info:
+            ecrire(memoire, s)
+    assert info.value.args == (CodeEcriture.PRESENT,)
+    assert info.value.errno is None
+    assert os.listdir(ailleurs) == [nom]
+    assert (ailleurs / nom).read_bytes() == b"intrus"
+
+
+@pytest.mark.parametrize(
+    ("fonction", "numero"),
+    [("link", errno.EROFS), ("fsync", errno.EIO)],
+    ids=["link", "fsync-repertoire"],
+)
+def test_d2_ecriture_de_la_publication_precede_le_controle_final(
+    memoire, tmp_path, monkeypatch, fonction, numero
+):
+    """Contrat 12 : la publication echoue, `memoire` renomme au meme moment :
+    ECRITURE et son errno, pas MEMOIRE_RETIREE ; rien laisse sous le nom."""
+    ailleurs = tmp_path / "ailleurs"
+    vraie = getattr(os, fonction)
+
+    def fausse(*a, **k):
+        if fonction == "fsync" and not est_repertoire(a[0]):
+            return vraie(*a, **k)
+        os.rename(memoire, ailleurs)
+        raise OSError(numero, os.strerror(numero))
+
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    with monkeypatch.context() as m:
+        m.setattr(os, fonction, fausse)
+        with pytest.raises(EcritureRefusee) as info:
+            ecrire(memoire, souvenir(1))
+    assert info.value.args == (CodeEcriture.ECRITURE,)
+    assert info.value.errno == numero
+    assert descripteurs() == fds
+    assert os.listdir(ailleurs) == []
+
+
+def test_d2_une_interruption_au_fsync_traverse_telle_quelle_et_le_nom_est_retire(
+    memoire, tmp_path, monkeypatch
+):
+    """Contrats 5 et 12 : KeyboardInterrupt traverse telle quelle, jamais changee
+    en MEMOIRE_RETIREE, et le nom lie est retire."""
+    ailleurs = tmp_path / "ailleurs"
+    vrai_fsync = os.fsync
+
+    def fsync(fd):
+        if est_repertoire(fd):
+            os.rename(memoire, ailleurs)
+            raise KeyboardInterrupt
+        return vrai_fsync(fd)
+
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        with pytest.raises(KeyboardInterrupt):
+            ecrire(memoire, souvenir(1))
+    assert descripteurs() == fds
+    assert os.listdir(ailleurs) == []
+
+
+@pytest.mark.parametrize("forme", ["absolu", "relatif"])
+def test_d2_le_succes_est_inchange_par_le_controle_final(
+    memoire, tmp_path, monkeypatch, forme
+):
+    """Contrat 13 : succes, nom rendu, rien d'autre, `memoire` intact."""
+    s = souvenir(1)
+    voisin = ecrire(memoire, souvenir(2))
+    repere = os.stat(memoire)
+    if forme == "relatif":
+        monkeypatch.chdir(tmp_path)
+    cible = memoire if forme == "absolu" else Path(memoire.name)
+    gc.collect()  # voir le commentaire de tete
+    fds = descripteurs()
+    nom = ecrire(cible, s)
+    assert descripteurs() == fds
+    assert nom == nom_souvenir(s)
+    assert sorted(os.listdir(memoire)) == sorted([nom, voisin])
+    etat = os.lstat(memoire / nom)
+    assert stat.S_IMODE(etat.st_mode) == 0o400 and etat.st_nlink == 1
+    assert (memoire / nom).read_bytes() == canonique_souvenir(s)
+    apres = os.stat(memoire)
+    assert (apres.st_dev, apres.st_ino) == (repere.st_dev, repere.st_ino)
+    assert stat.S_IMODE(apres.st_mode) == 0o700

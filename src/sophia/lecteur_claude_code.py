@@ -1344,7 +1344,7 @@ def _retrait_sur_refus(
     lieu : `SORTIES` (leve par `_ouvrir_sorties`, avant tout lien) et `PRESENTE`
     (EEXIST de `os.link` : pas de lien). `ECRITURE` est le seul code qui peut suivre
     un `os.link` reussi (`magasin._lier_sortie` : fermeture ou `fsync(sorties)` en
-    echec, puis `unlink` au mieux, lu magasin.py:430-441) : on ne sait alors pas si
+    echec, puis `unlink` au mieux, lu magasin.py:448-459) : on ne sait alors pas si
     la sortie visible designe ces textes, ni si elle est la notre ; aucun retrait,
     aucune relecture de `sortie_presente` (decision de la personne, passe adverse
     2/3 SL4b2d : une sortie presente peut etre celle d'un autre), toutes les
