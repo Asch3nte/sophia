@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : **la VM porte main@6f1b210** (installe le 2026-11-20 23:51 CET, roue sha256
+> Mis a jour le 2026-11-21. **Lot en cours de code : « Resume trop long »** (branche `resume-trop-long`, code fait, portes vertes, PR a ouvrir, NON fusionne, NON deploye ; voir « A faire »). **Etat present** : **la VM porte main@6f1b210** (installe le 2026-11-20 23:51 CET, roue sha256
 > 23c2f0d7..., controles tous verts, registre `sophia-v0-3.md` « Deploiement main@6f1b210 sur la VM »). **Sont deployes** :
 > tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
 > f1, f2) ; les hooks portent `--memoire`. Roue de retour 05d2e67 gardee sous `/opt/sophia-roues/` ; **retour a a0b042d
@@ -55,8 +55,8 @@
           la variable reste posee par precaution.
         - **A1** (bout en bout `sophia-resumer`, session 3984a642) : **ECHEC** le 2026-11-21. rc 1, `resume souvenir
           trop_long`, 1 appel haiku paye, rien d'ecrit, journal inchange. Relance rc 3 NON verifiee. **Decision de la
-          personne (2026-11-21)** : ouvrir d'abord le lot de code « Resume trop long » (section A faire, « v0 — lots »),
-          puis refaire A1.
+          personne (2026-11-21)** : lot de code « Resume trop long » (section A faire, « v0 — lots ») FAIT sur la branche
+          `resume-trop-long`, NON fusionne ; refaire A1 apres fusion et deploiement.
       - **(b) Nettoyage par la personne** des deux repertoires vides (0775) de d1 sous
         `/srv/sophia/config/projects/` (origine etablie : mesures VM de d1 sans
         `CLAUDE_CODE_DISABLE_AUTO_MEMORY` ; `sophia-resumer` n'en cree pas) :
@@ -149,12 +149,9 @@
       - Residus documentes en EXPLOITATION §2.5 et §1 : frontiere UTF-8, fenetre `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus stricts que necessaire (`LC_ALL=UTF-8`, noms sans `.jeu`).
       - Constat `queued_command` sous Remote Control : a verifier, voir « Restes de V0-3c ».
       - Hors lot, inscrits dans « Autres » : frontiere UTF-8/locale pour Lecteur et resumeur, messages citant un chemin, mode 0500 non documente, fixture de locale.
-    - **Q-C `RESUME_MAX`** (2000 aujourd'hui) : **en attente** d'une mesure de 3 a 5 vrais souvenirs sur la
-      VM (apres 2026-11-20 19:00 ; deploiement F_SEAL fait) ; inscrite au lot « mesures VM post-deploiement » ; decision avant le premier souvenir reel.
-      Elle ne regle plus K1 (ferme par `RENDU_MAX`) mais le nombre de souvenirs injectes (rec. 800 ; garder
-      2000 defendable si mediane <= 1300 o). Effet connu a traiter avec elle : un resume trop long (~620
-      car. accentues + positions) est refuse `TROP_LONG` **apres** l'appel paye au modele, le schema du
-      resumeur ignorant la borne totale.
+    - **Q-C `RESUME_MAX`** : la question des bornes est TRANCHEE (decision de la personne, 2026-11-21 ; lot « Resume trop
+      long », code fait, NON fusionne : resumeur 800 / 5x150, validation inchangee 2000 / 12x300). Reste ouvert : le nombre
+      de souvenirs injectes par session, et la mesure de 3 a 5 vrais souvenirs sur la VM apres deploiement du lot.
     - **Dette** : `_publier` (souvenirs.py) duplique `magasin._lier_sortie` (~45 lignes) pour
       garder l'errno ; a factoriser (faire rendre l'errno par `magasin`).
     - **Non mesure** : `st_nlink` apres `rmdir` sur le systeme de fichiers de la VM
@@ -165,9 +162,9 @@
 - **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6f1b210). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
-    de la personne) ; **A1 en ECHEC** (`trop_long`), a refaire apres le lot de code « Resume trop long » ; A4b geste de la
+    de la personne) ; **A1 en ECHEC** (`trop_long`), a refaire apres fusion et deploiement du lot « Resume trop long » (code fait, non fusionne) ; A4b geste de la
     personne pendant P-1 ; detail sous V0-3d2b.
-  - Q-C `RESUME_MAX` : mesure de 3 a 5 vrais souvenirs.
+  - Q-C `RESUME_MAX` : bornes tranchees (lot « Resume trop long », non fusionne) ; reste la mesure de 3 a 5 vrais souvenirs apres son deploiement.
   - Constat `queued_command` sous Remote Control (voir « Restes de V0-3c »).
   - Mesures « Avant deploiement SL5b2 » de EXPLOITATION §5 : P3 (10 000 sorties), fd 1 du crochet sous Bun, crochet tue ou
     expire, mode « auto » contre `MODES_REFUSES` ; `PushNotification` : dans le deny gere, reste a savoir s'il passe hors
@@ -715,12 +712,27 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
-- [ ] **Resume trop long** (lot de code, a ouvrir ; NON COMMENCE, decision de la personne du 2026-11-21) : corriger le defaut
-  « un resume trop long est refuse `TROP_LONG` apres l'appel paye, le schema du resumeur ignorant la borne totale »
-  (mesure A1 du 2026-11-21 : rc 1, 1 appel haiku perdu sur la session 3984a642). Lie a Q-C `RESUME_MAX` (effet connu
-  deja decrit sous Q-C dans V0-3, non duplique ici). Ensuite : refaire A1 (V0-3d2b (a)) et verifier la relance rc 3.
-  **Constat annexe a joindre** : quand le modele repond en texte au lieu d'appeler `StructuredOutput`, le moteur sort
-  quand meme rc 0 `success` ; c'est `_sortie` (resumer) qui doit refuser. A verifier dans le code au moment du lot.
+- [ ] **Resume trop long** (lot de code) — **ETAT : code fait sur la branche `resume-trop-long` (diff non commite au
+  2026-11-21), portes vertes, trois passes adverses closes (classe finale C4, corrigee) ; PR a ouvrir ; NON FUSIONNE, NON
+  DEPLOYE.** Source : registre `sophia-v0-3.md`, « Lot « Resume trop long » ». Defaut corrige : un resume trop long etait
+  refuse `TROP_LONG` apres l'appel paye (mesure A1 du 2026-11-21 : rc 1, 1 appel haiku perdu, session 3984a642).
+  Decisions (personne, 2026-11-21) : bornes du resumeur **800 / 5x150** (schema, prompt, `_longueur` ; constantes
+  `RESUMEUR_*` de `souvenirs.py`) ; bornes de validation **inchangees 2000 / 12x300** (tout souvenir ecrit par l'ancien code
+  reste valide) ; `RENDU_MAX` 3851 reste la garde reelle ; `trop_long` devient un refus residuel, sans relance ni troncature.
+  Constat annexe (reponse texte au lieu de `StructuredOutput`) : verifie, deja refuse (`ENVELOPPE`
+  `sortie_absente` / `sous_type`) ; l'appel paye est inevitable. Reste : fusion, puis deploiement, puis refaire A1
+  (V0-3d2b (a)) et verifier la relance rc 3. Mesure de vrais souvenirs : voir Q-C (V0-3).
+- [ ] **Souvenir invalide au nom valide : la session reste bloquee** (mecanisme anterieur au lot « Resume trop long » ; C3,
+  passes adverses 1 et 2 ; a traiter par un lot, NON COMMENCE) : `souvenir_present` ne lit que les noms ; un fichier au nom
+  valide mais invalide (JSON, CANONIQUE, ou futur abaissement d'une borne de validation) bloque sa session (code 3 ;
+  apres oubli, code 4 et rien ne la libere ; avant oubli, `rm` sous `sophia`). Documente EXPLOITATION §3.13. Source :
+  registre `sophia-v0-3.md`, lot « Resume trop long », F1/F3.
+- [ ] **Miroir C4 sur `_verifier`** (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
+  `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
+  l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.
+- [ ] **Residu accepte (F10, C6)** : a deux fautes, le premier refus de `_longueur` (resumeur) peut differer de celui de
+  `valider_souvenir` (ex. recit `5` + position 151 -> `valeur $.positions_sophia[0]` et non `type $.resume`) ; refus de
+  toute facon, chemin jamais affiche. Commentaire pose pres de `_longueur`, aucun correctif exige. Source : registre, F10.
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
@@ -941,6 +953,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
 - **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
+- **Outillage atelier (a remonter a l'atelier, hors depot ; constats du lot « Resume trop long », 2026-11-21)** :
+  (a) un `arch.tmp` cree a la racine par la porte elle-meme fait basculer le delta en COMPLET a chaque passage ;
+  (b) un passage a rendu `TESTS delta : PASS — 10671 reussis, 10 echec(s)` puis `PORTE pre-commit : PASS` malgre des echecs
+  (passage concurrent d'une edition des bancs, 2026-11-21 02:06 ; meme famille que le partage de `tests-delta.log` ci-dessus).
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).

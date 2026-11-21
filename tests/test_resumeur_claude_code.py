@@ -64,6 +64,11 @@ from sophia.souvenirs import (
     POSITION_MAX,
     POSITIONS_MAX,
     RESUME_MAX,
+    RESUMEUR_AFFIRMATION_MAX,
+    RESUMEUR_AFFIRMATIONS_MAX,
+    RESUMEUR_POSITION_MAX,
+    RESUMEUR_POSITIONS_MAX,
+    RESUMEUR_RESUME_MAX,
     Affirmation,
     Souvenir,
     SouvenirInvalide,
@@ -379,10 +384,18 @@ def test_le_schema_est_compact_trie_et_borne_par_les_constantes_de_souvenirs(n):
     }
     assert sorted(schema["required"]) == sorted(schema["properties"])
     resume = schema["properties"]["resume"]
-    assert resume == {"type": "string", "minLength": 1, "maxLength": RESUME_MAX}
+    assert resume == {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": RESUMEUR_RESUME_MAX,
+    }
     for cle, nombre, longueur in (
-        ("positions_sophia", POSITIONS_MAX, POSITION_MAX),
-        ("affirmations_utilisateur", AFFIRMATIONS_MAX, AFFIRMATION_MAX),
+        ("positions_sophia", RESUMEUR_POSITIONS_MAX, RESUMEUR_POSITION_MAX),
+        (
+            "affirmations_utilisateur",
+            RESUMEUR_AFFIRMATIONS_MAX,
+            RESUMEUR_AFFIRMATION_MAX,
+        ),
     ):
         liste = schema["properties"][cle]
         assert liste["type"] == "array"
@@ -1527,16 +1540,16 @@ def test_les_bornes_de_nombre_exactes_passent(monde):
     monde.repondre(
         so=sortie(
             positions_sophia=[
-                _elt(f"p{i}", 1 + 2 * (i % 2)) for i in range(POSITIONS_MAX)
+                _elt(f"p{i}", 1 + 2 * (i % 2)) for i in range(RESUMEUR_POSITIONS_MAX)
             ],
             affirmations_utilisateur=[
-                _elt(f"a{i}", 2 * (i % 2)) for i in range(AFFIRMATIONS_MAX)
+                _elt(f"a{i}", 2 * (i % 2)) for i in range(RESUMEUR_AFFIRMATIONS_MAX)
             ],
         )
     )
     s = monde.resumer(t)
-    assert len(s.positions_sophia) == POSITIONS_MAX
-    assert len(s.affirmations_utilisateur) == AFFIRMATIONS_MAX
+    assert len(s.positions_sophia) == RESUMEUR_POSITIONS_MAX
+    assert len(s.affirmations_utilisateur) == RESUMEUR_AFFIRMATIONS_MAX
 
 
 TOURS_REFUSES = {
@@ -1630,13 +1643,13 @@ def test_un_souvenir_invalide_est_souvenir_avec_le_code_et_le_chemin_de_valider(
 
 def test_les_bornes_de_longueur_exactes_passent(monde):
     so = sortie(
-        resume="r" * RESUME_MAX,
-        positions_sophia=[_elt("p" * POSITION_MAX, 1)],
-        affirmations_utilisateur=[_elt("a" * AFFIRMATION_MAX, 0)],
+        resume="r" * RESUMEUR_RESUME_MAX,
+        positions_sophia=[_elt("p" * RESUMEUR_POSITION_MAX, 1)],
+        affirmations_utilisateur=[_elt("a" * RESUMEUR_AFFIRMATION_MAX, 0)],
     )
     monde.repondre(so=so)
     s = monde.resumer(conversation())
-    assert s.resume == "r" * RESUME_MAX
+    assert s.resume == "r" * RESUMEUR_RESUME_MAX
 
 
 # --- 10. hygiene des refus ----------------------------------------------------------
@@ -2242,17 +2255,19 @@ def test_un_scellement_refuse_par_le_noyau_est_entree_moteur_et_ferme_le_fd(
 # --- V0-3e1 correctifs, decision K1 : borne du rendu (contrat B7) ---------------------
 
 SORTIES_TROP_LONGUES = {
-    "positions_12x300": sortie(
+    "positions_5x150": sortie(
         positions_sophia=[
-            _elt(MARQUE_SORTIE + "p" * (POSITION_MAX - len(MARQUE_SORTIE)), 1)
+            _elt(MARQUE_SORTIE + "é" * (RESUMEUR_POSITION_MAX - len(MARQUE_SORTIE)), 1)
         ]
-        * POSITIONS_MAX
+        * RESUMEUR_POSITIONS_MAX
     ),
-    "affirmations_12x300": sortie(
+    "affirmations_5x150": sortie(
         affirmations_utilisateur=[
-            _elt(MARQUE_SORTIE + "a" * (AFFIRMATION_MAX - len(MARQUE_SORTIE)), 2)
+            _elt(
+                MARQUE_SORTIE + "é" * (RESUMEUR_AFFIRMATION_MAX - len(MARQUE_SORTIE)), 2
+            )
         ]
-        * AFFIRMATIONS_MAX
+        * RESUMEUR_AFFIRMATIONS_MAX
     ),
     "recit_accents": sortie(resume=MARQUE_SORTIE + "é" * 700),
 }
@@ -2266,3 +2281,111 @@ def test_v0_3e1k_b7_chaque_champ_tient_le_rendu_depasse_souvenir_trop_long(monde
     exiger_refus_propre(e, C.SOUVENIR)
     assert e.detail is souvenirs.CodeSouvenir.TROP_LONG
     assert e.chemin == "$"
+
+
+# --- Lot « Resume trop long » : bornes du resumeur 800, 5x150, distinctes de la validation
+
+
+def test_lot_resume_le_schema_porte_les_bornes_du_resumeur_et_non_celles_de_validation():
+    schema = json.loads(schema_json_resumeur(1))["properties"]
+    lu = (
+        schema["resume"]["maxLength"],
+        schema["positions_sophia"]["maxItems"],
+        schema["positions_sophia"]["items"]["properties"]["texte"]["maxLength"],
+        schema["affirmations_utilisateur"]["maxItems"],
+        schema["affirmations_utilisateur"]["items"]["properties"]["texte"]["maxLength"],
+    )
+    assert lu == (800, 5, 150, 5, 150)  # la decision de la personne, fixee
+    assert lu == (
+        souvenirs.RESUMEUR_RESUME_MAX,
+        souvenirs.RESUMEUR_POSITIONS_MAX,
+        souvenirs.RESUMEUR_POSITION_MAX,
+        souvenirs.RESUMEUR_AFFIRMATIONS_MAX,
+        souvenirs.RESUMEUR_AFFIRMATION_MAX,
+    )
+    assert lu != (
+        RESUME_MAX,
+        POSITIONS_MAX,
+        POSITION_MAX,
+        AFFIRMATIONS_MAX,
+        AFFIRMATION_MAX,
+    )
+
+
+def test_lot_resume_le_prompt_cite_les_chiffres_des_bornes_du_resumeur():
+    # Le prompt n'est pas un gabarit : ses chiffres sont ecrits, ce banc les garde.
+    texte = (Path(rc.__file__).parent / "prompts" / "resumeur.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"`resume` : {souvenirs.RESUMEUR_RESUME_MAX} caractères au plus" in texte
+    assert (
+        f"`positions_sophia` : {souvenirs.RESUMEUR_POSITIONS_MAX} éléments au plus, "
+        f"{souvenirs.RESUMEUR_POSITION_MAX} caractères au plus chacun" in texte
+    )
+    assert (
+        f"`affirmations_utilisateur` : {souvenirs.RESUMEUR_AFFIRMATIONS_MAX} éléments "
+        f"au plus, {souvenirs.RESUMEUR_AFFIRMATION_MAX} caractères au plus chacune"
+        in texte
+    )
+
+
+# Au-dela des bornes du resumeur mais en deca de celles de validation : refuse AVANT
+# tout souvenir (un souvenir de cette taille serait valide, c'est le modele qui n'y a
+# pas droit). Longueur : SOUVENIR/VALEUR et chemin ; nombre : FORME.
+HORS_RESUMEUR = {
+    "recit_801": (
+        sortie(resume="r" * 801),
+        C.SOUVENIR,
+        souvenirs.CodeSouvenir.VALEUR,
+        "$.resume",
+    ),
+    "position_151": (
+        sortie(positions_sophia=[_elt("p", 1), _elt("p" * 151, 1)]),
+        C.SOUVENIR,
+        souvenirs.CodeSouvenir.VALEUR,
+        "$.positions_sophia[1]",
+    ),
+    "affirmation_151": (
+        sortie(affirmations_utilisateur=[_elt("a" * 151, 0)]),
+        C.SOUVENIR,
+        souvenirs.CodeSouvenir.VALEUR,
+        "$.affirmations_utilisateur[0].texte",
+    ),
+    "position_151_dernier_rang": (
+        sortie(positions_sophia=[_elt("p", 1)] * 4 + [_elt("p" * 151, 1)]),
+        C.SOUVENIR,
+        souvenirs.CodeSouvenir.VALEUR,
+        "$.positions_sophia[4]",
+    ),
+    "affirmation_151_dernier_rang": (
+        sortie(affirmations_utilisateur=[_elt("a", 0)] * 4 + [_elt("a" * 151, 0)]),
+        C.SOUVENIR,
+        souvenirs.CodeSouvenir.VALEUR,
+        "$.affirmations_utilisateur[4].texte",
+    ),
+    "6_positions": (
+        sortie(positions_sophia=[_elt("p", 1)] * 6),
+        C.FORME,
+        None,
+        "$.positions_sophia",
+    ),
+    "6_affirmations": (
+        sortie(affirmations_utilisateur=[_elt("a", 0)] * 6),
+        C.FORME,
+        None,
+        "$.affirmations_utilisateur",
+    ),
+}
+
+
+@pytest.mark.parametrize("cas", sorted(HORS_RESUMEUR))
+def test_lot_resume_une_sortie_hors_des_bornes_du_resumeur_est_refusee_sans_souvenir(
+    monde, cas
+):
+    so, code, detail, chemin = HORS_RESUMEUR[cas]
+    monde.repondre(so=so)
+    e = monde.refus(conversation())
+    exiger_refus_propre(e, code)
+    assert e.chemin == chemin
+    if detail is not None:
+        assert e.detail is detail

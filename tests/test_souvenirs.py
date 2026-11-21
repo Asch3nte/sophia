@@ -3029,3 +3029,140 @@ def test_v0_3e1k_b8_le_rendu_d_un_souvenir_admis_est_inchange():
         'Position de Sophia : "p\\"2"\n'
         'le 2026-11-16, l\'utilisateur a affirme que "t\\\\u" (non verifie)\n'
     )
+
+
+# --- Lot « Resume trop long » : bornes du resumeur et garantie de place ---------------
+# Contrat (decision de la personne 2, 2026-11-21) : le modele est borne par RESUMEUR_*
+# (800, 5 x 150, 5 x 150) ; la validation garde les anciennes bornes (2000, 12 x 300)
+# et RENDU_MAX reste la garde reelle. Un souvenir aux bornes du resumeur dont chaque
+# texte coute au plus ~1,40 octet du rendu echappe par caractere (`"` et `\` valent 4)
+# est admis ; un souvenir de l'ancien code reste valide, ecrit et relu.
+
+# Cadre fixe 610 o (session de 64 car.), seuil moyen 3241/2300 = 1,40913 (3241 = 3851 - 610,
+# 2300 = 800 + 2 x 5 x 150) : l'etalonnage du banc, pas une lecture du code.
+RATIO_GARANTI = 3241 / 2300
+SESSIONS_PIRE = {"session_64": "f" * 64, "uuid": "3984a642-aaaa-4bbb-8ccc-0123456789ab"}
+R_RESUME, R_POS, R_AFF = 800, 150, 150  # litteraux de la decision, pas les constantes
+
+
+def _aux_bornes_resumeur(texte, session):
+    """Un souvenir aux bornes du resumeur (recit 800, 5 positions et 5 affirmations de
+    150) ; `texte(n, k)` rend le texte de `n` caracteres du champ de rang `k` (0 =
+    recit)."""
+    return brut(
+        session=session,
+        resume=texte(R_RESUME, 0),
+        positions_sophia=[texte(R_POS, 1 + k) for k in range(5)],
+        affirmations_utilisateur=[
+            {"texte": texte(R_AFF, 6 + k), "date": "2026-11-15"} for k in range(5)
+        ],
+    )
+
+
+def _textes(donnees):
+    return [
+        donnees["resume"],
+        *donnees["positions_sophia"],
+        *(a["texte"] for a in donnees["affirmations_utilisateur"]),
+    ]
+
+
+def _melange(recit, element):
+    """Recit et elements faits de `recit` / `element` = (accents, guillemets), le reste
+    en `x`."""
+
+    def texte(n, k):
+        accents, guillemets = recit if k == 0 else element
+        return "é" * accents + '"' * guillemets + "x" * (n - accents - guillemets)
+
+    return texte
+
+
+def test_lot_resume_les_bornes_du_resumeur_valent_la_decision_et_tiennent_la_validation():
+    assert (
+        mod.RESUMEUR_RESUME_MAX,
+        mod.RESUMEUR_POSITIONS_MAX,
+        mod.RESUMEUR_POSITION_MAX,
+        mod.RESUMEUR_AFFIRMATIONS_MAX,
+        mod.RESUMEUR_AFFIRMATION_MAX,
+    ) == (800, 5, 150, 5, 150)
+    assert mod.RESUMEUR_RESUME_MAX <= RESUME_MAX
+    assert mod.RESUMEUR_POSITIONS_MAX <= POSITIONS_MAX
+    assert mod.RESUMEUR_POSITION_MAX <= POSITION_MAX
+    assert mod.RESUMEUR_AFFIRMATIONS_MAX <= AFFIRMATIONS_MAX
+    assert mod.RESUMEUR_AFFIRMATION_MAX <= AFFIRMATION_MAX
+    # La validation, elle, n'a pas bouge (F1/F3) : ni RENDU_MAX, ni la taille de fichier.
+    assert (RESUME_MAX, POSITIONS_MAX, POSITION_MAX) == (2000, 12, 300)
+    assert (AFFIRMATIONS_MAX, AFFIRMATION_MAX) == (12, 300)
+
+
+@pytest.mark.parametrize("session", SESSIONS_PIRE)
+def test_lot_resume_tout_ascii_aux_bornes_du_resumeur_est_admis(session):
+    donnees = _aux_bornes_resumeur(lambda n, k: "x" * n, SESSIONS_PIRE[session])
+    assert all(longueur_echappee(t) == len(t) for t in _textes(donnees))
+    assert len(_textes(donnees)) == 11
+    s = valider_souvenir(donnees)
+    assert longueur_echappee(rendre_souvenir(s)) <= RENDU_MAX_CONTRAT
+
+
+@pytest.mark.parametrize("session", SESSIONS_PIRE)
+def test_lot_resume_le_melange_ascii_accent_au_ratio_haut_est_admis(session):
+    # Le plus d'accents (6 o. echappes) par texte qui tient encore le ratio garanti :
+    # 65 sur 800, 12 sur 150. Le ratio du banc est calcule, pas suppose.
+    donnees = _aux_bornes_resumeur(_melange((65, 0), (12, 0)), SESSIONS_PIRE[session])
+    ratios = [longueur_echappee(t) / len(t) for t in _textes(donnees)]
+    assert max(ratios) <= RATIO_GARANTI
+    assert max(ratios) > 1.40  # le banc est bien au plus haut de la marge
+    assert {len(t) for t in _textes(donnees)} == {R_RESUME, R_POS}
+    s = valider_souvenir(donnees)
+    assert construit(donnees) == s
+    assert longueur_echappee(rendre_souvenir(s)) <= RENDU_MAX_CONTRAT
+
+
+def test_lot_resume_le_pire_cas_sous_le_seuil_est_admis_au_plus_pres_de_la_borne():
+    # F6 : le banc mord pres du seuil. Pire cas par texte <= 3241/2300 en melant
+    # accents et guillemets (4 o. chacun) : recit 63 accents + 4 `"`, elements 11
+    # accents + 2 `"`. Mesure : 3847 o. pour une borne de 3851.
+    donnees = _aux_bornes_resumeur(
+        _melange((63, 4), (11, 2)), SESSIONS_PIRE["session_64"]
+    )
+    textes = _textes(donnees)
+    assert longueur_echappee(textes[0]) / R_RESUME <= RATIO_GARANTI
+    assert all(longueur_echappee(t) / R_POS <= RATIO_GARANTI for t in textes[1:])
+    s = valider_souvenir(donnees)
+    cout = longueur_echappee(rendre_souvenir(s))
+    assert RENDU_MAX_CONTRAT - 8 <= cout <= RENDU_MAX_CONTRAT  # pres de la borne
+    assert construit(donnees) == s
+
+
+def test_lot_resume_tout_accent_aux_bornes_du_resumeur_est_trop_long():
+    # Le refus residuel existe : 6 o./car. aux bornes depasse RENDU_MAX.
+    for session in SESSIONS_PIRE.values():
+        donnees = _aux_bornes_resumeur(lambda n, k: "é" * n, session)
+        with pytest.raises(SouvenirInvalide) as info:
+            valider_souvenir(donnees)
+        assert info.value.args == (CodeSouvenir.TROP_LONG, "$")
+
+
+def test_lot_resume_un_souvenir_de_l_ancien_code_reste_valide_ecrit_et_relu(memoire):
+    # F1/F3 : hors des bornes du resumeur (900, 6 x 160) mais dans l'ancienne validation.
+    ancien = brut(
+        session=sess(1),
+        resume="r" * 900,
+        positions_sophia=["p" * 160] * 6,
+        affirmations_utilisateur=[{"texte": "a" * 160, "date": "2026-11-15"}] * 6,
+    )
+    # Au maximum ancien qui tient en RENDU_MAX : 12 positions, 12 affirmations.
+    maxi = a_cout(RENDU_MAX_CONTRAT, "x", POSITIONS_MAX, AFFIRMATIONS_MAX, i=2)
+    assert len(maxi["resume"]) > R_RESUME or any(
+        len(t) > R_POS for t in _textes(maxi)[1:]
+    )
+    for i, donnees in enumerate((ancien, maxi)):
+        s = valider_souvenir(donnees)
+        assert construit(donnees) == s
+        assert longueur_echappee(rendre_souvenir(s)) <= RENDU_MAX_CONTRAT
+        ecrire(memoire, s)
+        lu = relire(memoire)
+        assert s in lu.souvenirs
+        assert lu.ecartes == ()  # pas d'ecart `schema`
+    assert len(relire(memoire).souvenirs) == 2
