@@ -451,3 +451,7 @@
 ### Autres — archive le 2026-11-20
 
 - ~~Banc instable en CI `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]` : cause du rouge CI (EACCES de `os.setpgid` du parent apres exec du fils, tolere) et seconde course (SIGCONT avant `waitpid(WUNTRACED)`, garde `pid.arrets`, moniteur `WUNTRACED | WCONTINUED`, `pid.reprises`, diagnostic joint aux echecs)~~ ✅ **fait** (2026-11-20) — PR #71 fusionnee (fea30b1) ; residu « jamais arrete apres le vidage » reste ouvert dans le fichier actif.
+
+### v0 — lots — archive le 2026-11-21
+
+- ~~**Resume trop long** (lot de code)~~ ✅ **fait** (2026-11-21) — PR #74 fusionnee, commit de fusion a06734f (code 3729e3f, deploye sur la VM le 2026-11-21 02:45 ; A1 refait conforme : rc 0, relance rc 3). Defaut corrige : resume trop long refuse `TROP_LONG` apres l'appel paye ; bornes du resumeur 800 / 5x150, validation inchangee 2000 / 12x300, `RENDU_MAX` 3851. Source : registre `sophia-v0-3.md`.
