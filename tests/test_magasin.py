@@ -1559,6 +1559,42 @@ def test_pub_keyboardinterrupt_au_fsync_du_repertoire_traverse_sans_nom_publie_n
     assert noms_pub(sorties) == []
 
 
+def test_pub_keyboardinterrupt_a_la_fermeture_du_temporaire_apres_le_lien_laisse_le_nom_publie(
+    sorties, monkeypatch
+):
+    """[k] Temoin (code inchange, docstring seule) : apres le lien, la fermeture du
+    temporaire n'est pas couverte par le retrait au mieux : l'interruption traverse
+    et le nom reste publie, complet, 0400, nlink 1, sans descripteur laisse."""
+    gc.collect()  # voir le commentaire de tete
+    avant = fds_ouverts()
+    vrai_link, vrai_close = os.link, os.close
+    etat = {"lie": False, "leve": False}
+
+    def link(*a, **k):
+        r = vrai_link(*a, **k)
+        etat["lie"] = True
+        return r
+
+    def close(fd):
+        vrai_close(fd)  # ferme pour de bon : pas de fuite
+        if etat["lie"] and not etat["leve"]:
+            etat["leve"] = True
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(mg.os, "link", link)
+    monkeypatch.setattr(mg.os, "close", close)
+    with pytest.raises(KeyboardInterrupt):
+        publier_sortie(sorties, NOM_PUB, SORTIE_PUB)
+    monkeypatch.undo()
+    assert etat["leve"], "la fermeture du temporaire n'a pas ete atteinte"
+    assert noms_pub(sorties) == [NOM_PUBLIE]
+    publie = sorties / NOM_PUBLIE
+    stat_ = os.lstat(publie)
+    assert stat.S_IMODE(stat_.st_mode) == 0o400 and stat_.st_nlink == 1
+    assert publie.read_bytes() == OCTETS_PUB
+    assert fds_ouverts() == avant
+
+
 def test_pub_memoryerror_traverse_et_ne_laisse_pas_de_fd(sorties, monkeypatch):
     gc.collect()  # voir le commentaire de tete
     avant = fds_ouverts()

@@ -44,7 +44,11 @@ n'est ecrit dans les deux cas.
 Codes de sortie (`Sortie`) : 0, souvenir ecrit, `ecrit <nom>` sur stdout ; 1, refus
 ou panne. Rien n'est ecrit, sauf dans les issues suivantes, ou le souvenir a ete
 publie par le lien avant le refus (un code 1 sans message, stderr indisponible ou
-SIGINT pris apres le retour de `main`, ne dit rien de la publication) : `souvenir ecrit, nom non liste` ;
+SIGINT pris apres le retour de `main`, ne dit rien de la publication) : `souvenir
+ecrit, nom non liste : sortie standard indisponible` (nom non liste, ou tronque) et
+`souvenir ecrit, nom peut-etre liste : sortie standard interrompue` (une
+interruption pendant ou juste apres l'ecriture : nom peut-etre liste, entier ou
+tronque ; l'exactitude demanderait de masquer SIGINT, ce qui n'est pas fait) ;
 `ecriture ecriture <ERRNO>, resume perdu` (fermeture du temporaire ou `fsync` du
 repertoire en echec, puis retrait en echec : le message dit « perdu » alors que le
 souvenir est publie) ; `ecriture memoire_retiree, memoire changee pendant l'ecriture, resume
@@ -391,9 +395,9 @@ def _executer(arguments: Sequence[str] | None) -> int:
             f"{_PROG} : souvenir ecrit, nom non liste : sortie standard indisponible",
             Sortie.REFUS,
         )
-    except BaseException:  # noqa: BLE001 - interruption : meme issue, cause dite.
+    except BaseException:  # noqa: BLE001 - interruption : write peut-etre complet.
         return _sortir(
-            f"{_PROG} : souvenir ecrit, nom non liste : sortie standard interrompue",
+            f"{_PROG} : souvenir ecrit, nom peut-etre liste : sortie standard interrompue",
             Sortie.REFUS,
         )
     return Sortie.ECRIT

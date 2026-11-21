@@ -1435,6 +1435,37 @@ def test_sortie_standard_indisponible_apres_ecriture_code_un(monde, capfd, monke
     assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
 
 
+PEUT_ETRE_LISTE = "souvenir ecrit, nom peut-etre liste : sortie standard interrompue"
+
+
+def _ecrire_puis_interrompre(monkeypatch, erreur):
+    """Le nom est ecrit en entier sur le descripteur 1, puis l'interruption tombe."""
+    reel = os.write
+
+    def ecrire(fd, donnees):
+        n = reel(fd, donnees)
+        if fd == 1:
+            assert n == len(donnees)
+            raise erreur
+        return n
+
+    monkeypatch.setattr(os, "write", ecrire)
+
+
+@pytest.mark.parametrize(
+    "erreur", [KeyboardInterrupt(), SystemExit(0)], ids=["sigint", "systemexit"]
+)
+def test_j_interruption_apres_ecriture_complete_du_nom_dit_peut_etre_liste(
+    monde, capfd, monkeypatch, erreur
+):
+    _ecrire_puis_interrompre(monkeypatch, erreur)
+    code, out, err = monde.lancer(capfd)
+    monkeypatch.undo()
+    assert (code, err) == (1, PREFIXE + PEUT_ETRE_LISTE + "\n")
+    assert out == f"ecrit {nom_souvenir(souvenir())}\n"
+    assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
+
+
 def test_sortie_standard_interrompue_apres_ecriture_code_un(monde, capfd, monkeypatch):
     def annoncer(texte):
         raise KeyboardInterrupt
@@ -1443,7 +1474,7 @@ def test_sortie_standard_interrompue_apres_ecriture_code_un(monde, capfd, monkey
     refus(
         monde.lancer(capfd),
         1,
-        "souvenir ecrit, nom non liste : sortie standard interrompue",
+        PEUT_ETRE_LISTE,
     )
     assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
 

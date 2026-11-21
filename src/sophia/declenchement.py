@@ -71,12 +71,19 @@ def _executer(arguments: Sequence[str] | None) -> int:
     else:
         # Le nom sort avant la prise du verrou du Lecteur : une annonce qui bloque ne
         # le tient pas. Elle echoue (stdout ferme, rompu, plein, SIGINT) : depot fait,
-        # boite non videe, code 1.
+        # boite non videe, code 1. SIGINT peut tomber apres un `os.write` complet
+        # (`depot._annoncer`) : le nom est alors peut-etre rendu.
         try:
             _annoncer(nom)
-        except BaseException:  # noqa: BLE001 - nom non rendu : code 1, depot fait.
+        except Exception:  # noqa: BLE001 - nom non rendu : code 1, depot fait.
             return _sortir(
                 f"{_PROG} : {_DEPOSE}sortie standard indisponible, nom non rendu, "
+                "boite non videe",
+                Sortie.REFUS,
+            )
+        except BaseException:  # noqa: BLE001 - interruption : write peut-etre complet.
+            return _sortir(
+                f"{_PROG} : {_DEPOSE}sortie standard interrompue, nom peut-etre rendu, "
                 "boite non videe",
                 Sortie.REFUS,
             )

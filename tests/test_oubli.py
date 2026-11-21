@@ -1326,7 +1326,7 @@ def test_s3_signal_pendant_stdout_apres_succes_dit_interrompue(
     assert err == (
         PREFIXE
         + "oubli journalise, 1 copie(s) retiree(s), "
-        + "noms non listes : sortie standard interrompue\n"
+        + "noms peut-etre listes : sortie standard interrompue\n"
     )
     assert "indisponible" not in err
     assert copie not in os.listdir(memoire)
@@ -1344,7 +1344,54 @@ def test_s3_signal_pendant_stdout_apres_refus_dit_interrompue_et_relancer(
     assert err == (
         PREFIXE
         + "non_retire EPERM, oubli journalise, 1 copie(s) retiree(s), "
-        + "noms non listes : sortie standard interrompue, relancer\n"
+        + "noms peut-etre listes : sortie standard interrompue, relancer\n"
+    )
+
+
+def _ecrire_puis_interrompre(monkeypatch):
+    reel = os.write
+
+    def ecrire(fd, donnees):
+        n = reel(fd, donnees)
+        if fd == 1:
+            assert n == len(donnees)
+            raise KeyboardInterrupt
+        return n
+
+    monkeypatch.setattr(os, "write", ecrire)
+
+
+def test_j_interruption_apres_ecriture_complete_apres_succes_dit_peut_etre_listes(
+    memoire, journal, append_only, capfd, monkeypatch
+):
+    copie = poser_souvenir(memoire)
+    _ecrire_puis_interrompre(monkeypatch)
+    code, out, err = lancer(capfd, argv(memoire, journal))
+    monkeypatch.undo()
+    assert code == 1
+    assert out == f"oublie {copie}\n"  # le nom est bien sorti en entier
+    assert err == (
+        PREFIXE
+        + "oubli journalise, 1 copie(s) retiree(s), "
+        + "noms peut-etre listes : sortie standard interrompue\n"
+    )
+
+
+def test_j_interruption_apres_ecriture_complete_apres_refus_dit_peut_etre_listes(
+    memoire, journal, append_only, capfd, espion_os, monkeypatch
+):
+    a = poser_souvenir(memoire, date=DATE_1)
+    b = poser_souvenir(memoire, date=DATE_2)
+    _unlink_refuse(espion_os, b)
+    _ecrire_puis_interrompre(monkeypatch)
+    code, out, err = lancer(capfd, argv(memoire, journal))
+    monkeypatch.undo()
+    assert code == 1
+    assert out == f"oublie {a}\n"
+    assert err == (
+        PREFIXE
+        + "non_retire EPERM, oubli journalise, 1 copie(s) retiree(s), "
+        + "noms peut-etre listes : sortie standard interrompue, relancer\n"
     )
 
 

@@ -1027,6 +1027,7 @@ def test_g2_repertoire_vide_ou_relatif_sort_a_deux_sans_rien_deposer(
 # --- H1-H3 : un seul cadre, annonce sur le fd brut, detournement au seul point d'entree --
 
 MESSAGE_INTERROMPU = "sophia-deposer : interrompu\n"
+MESSAGE_ANNONCE_INTERROMPUE = "sophia-deposer : document depose, sortie standard interrompue, nom peut-etre rendu, boite non videe\n"
 DELAI_SIGNAL = 10  # au-dela, le processus est tue et le banc echoue (PA3-2 : pendu)
 
 
@@ -1161,7 +1162,9 @@ def test_h1_sigint_pendant_l_annonce_bloquee_sort_a_un_sans_pendre(
         os.close(lecture)
     err = journal.read_text()
     assert code == 1, (code, err)
-    assert err in (MESSAGE_FLUX, MESSAGE_INTERROMPU), err
+    # Le SIGINT leve KeyboardInterrupt dans le `os.write` bloque : jamais l'OSError
+    # de MESSAGE_FLUX. Le second SIGINT peut tomber hors de `_sortir` : MESSAGE_INTERROMPU.
+    assert err in (MESSAGE_ANNONCE_INTERROMPUE, MESSAGE_INTERROMPU), err
     for fragment in ("Traceback", "Exception ignored", "KeyboardInterrupt", ORIGINE):
         assert fragment not in err, fragment
     assert _contenu_de(boite) == [_attendu(PDF, "pdf")]

@@ -21,7 +21,7 @@ Codes de sortie (`Sortie`) : 0, vidage au bout, rapport sur stdout, stderr vide 
 1, refus ou panne (preparation refusee, exception hors refus, interruption, stdout
 indisponible), sans rapport, mais le vidage peut etre fait malgre ce code (stdout
 indisponible ou interrompu pendant l'ecriture : stdout peut porter un rapport
-tronque, ne pas s'y fier) ; 2, arguments
+tronque, voire entier apres une interruption, ne pas s'y fier) ; 2, arguments
 invalides, rien touche ; 3, verrou du Lecteur encore tenu a l'echeance, rien fait ;
 4, vidage arrete, rapport sur stdout. stderr : un message fixe
 `sophia-reprendre : ...`, jamais un chemin, ni le texte d'une exception ; un refus
@@ -322,8 +322,8 @@ def _rendre(rapport: Rapport, prog: str = _PROG) -> int:
         return _sortir(
             f"{prog} : sortie standard indisponible, rapport non rendu", Sortie.REFUS
         )
-    except BaseException:  # noqa: BLE001 - interruption : rapport non rendu, code 1.
-        return _sortir(f"{prog} : interrompu, rapport non rendu", Sortie.REFUS)
+    except BaseException:  # noqa: BLE001 - interruption : write peut-etre complet.
+        return _sortir(f"{prog} : interrompu, rapport peut-etre rendu", Sortie.REFUS)
     if rapport.arret is not None:
         return _sortir(f"{prog} : vidage arrete", Sortie.ARRETE)
     return Sortie.FAIT

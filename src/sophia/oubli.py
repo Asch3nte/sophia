@@ -145,14 +145,15 @@ def _prevenir(noms: tuple[str, ...]) -> None:
 def _annoncer_retires(oubli: Oubli) -> str | None:
     """Ecrit `oublie <nom>` par nom retire sur le descripteur 1 ; `None` si fait,
     sinon la cause : `indisponible` (ecriture refusee) ou `interrompue` (signal,
-    `KeyboardInterrupt`). Les noms sont ceux de `NOM_SOUVENIR` : ASCII, sans blanc."""
+    `KeyboardInterrupt`, pendant ou juste apres l'ecriture : noms peut-etre listes).
+    Les noms sont ceux de `NOM_SOUVENIR` : ASCII, sans blanc."""
     if not oubli.retires:
         return None
     try:
         _annoncer("\n".join(f"oublie {nom}" for nom in oubli.retires))
     except Exception:  # noqa: BLE001 - noms non rendus : le code 1 le dit.
         return "indisponible"
-    except BaseException:  # noqa: BLE001 - interruption : meme issue, cause dite.
+    except BaseException:  # noqa: BLE001 - interruption : write peut-etre complet.
         return "interrompue"
     return None
 
@@ -160,7 +161,7 @@ def _annoncer_retires(oubli: Oubli) -> str | None:
 def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
     """stdout puis stderr d'un oubli journalise, et son code.
 
-    Les trois alertes se cumulent : refus (`relancer`), noms non listes sur stdout,
+    Les trois alertes se cumulent : refus (`relancer`), noms non (ou peut-etre) listes,
     contenu survivant sous un autre lien dur. Un refus ne masque pas les deux autres :
     la relance ne retrouve plus les copies deja retirees (code 3).
 
@@ -182,7 +183,7 @@ def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
     if echec == "indisponible":
         message += ", noms non listes : sortie standard indisponible"
     elif echec == "interrompue":
-        message += ", noms non listes : sortie standard interrompue"
+        message += ", noms peut-etre listes : sortie standard interrompue"
     if oubli.autres_liens:
         message += (
             f", mais {len(oubli.autres_liens)} avai(en)t un autre lien dur : "
