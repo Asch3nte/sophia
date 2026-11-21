@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : **lot « Dettes souvenirs.py » en cours sur la branche `dettes-souvenirs` (non commite, non fusionne ; voir « En cours »)** ;  **la VM porte main@a06734f (code de `src/` identique a 3729e3f, deploye le 2026-11-21 02:45 CET ; lot « Resume trop long » fusionne, PR #74)** (roue sha256
+> Mis a jour le 2026-11-21. **Etat present** : **lot « Dettes souvenirs.py » commite (7409116) sur la branche `dettes-souvenirs`, PR #76 ouverte, NON fusionnee, non deployee ; voir « En cours »** ;  **la VM porte main@a06734f (code de `src/` identique a 3729e3f, deploye le 2026-11-21 02:45 CET ; lot « Resume trop long » fusionne, PR #74)** (roue sha256
 > ac764709..., controles tous verts, registre `sophia-v0-3.md` « Deploiement resume-trop-long@3729e3f sur la VM » ; `git diff --stat 3729e3f origin/main -- src/` vide, rien a redeployer). Roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`. Avant : main@6f1b210 (2026-11-20 23:51). **Sont deployes** :
 > tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
 > f1, f2) ; les hooks portent `--memoire`. **Retour a a0b042d
@@ -19,9 +19,10 @@
 
 ## En cours
 
-- **Lot « Dettes souvenirs.py »** — EN COURS, branche `dettes-souvenirs` (depuis main@344535f), NON COMMITE, NON FUSIONNE,
-  pas de PR. Code et tests faits sur la branche (694 verts sur test_resumer + test_souvenirs, regression [f] ajoutee) ;
-  passes adverses 3/3 closes (plus grave C3, derniere C5). Reste : porte pre-commit, commit, PR.
+- **Lot « Dettes souvenirs.py »** — EN COURS : commite (7409116), branche `dettes-souvenirs` (depuis main@344535f),
+  PR #76 ouverte, NON FUSIONNEE, non deployee. Code et tests faits (694 verts sur test_resumer + test_souvenirs,
+  regression [f] ajoutee) ; passes adverses 3/3 closes (plus grave C3, derniere C5). Reste : fusion de la PR #76,
+  puis archivage et deploiement.
 
 - **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;
   registre `/home/aschnt/projets/registres/sophia-v0-3.md`). Resumes de conversations avec
@@ -155,7 +156,7 @@
       long », FUSIONNE, PR #74, a06734f : resumeur 800 / 5x150, validation inchangee 2000 / 12x300). Reste ouvert : le nombre
       de souvenirs injectes par session, et la mesure de 3 a 5 vrais souvenirs (1 fait, 2026-11-21 : recit 782/800, pres de la borne du resumeur). **Geste de la personne** : garder ou oublier ce premier souvenir reel (`2026-11-20_3984a642-...json`, `sophia-oublier`, EXPLOITATION §3.13).
     - **Dettes `_publier` / `MEMOIRE_RETIREE`** : FAITES SUR LA BRANCHE `dettes-souvenirs`, PAS ENCORE FUSIONNEES
-      (lot « Dettes souvenirs.py », voir « En cours »). `_publier` ne duplique plus `magasin._lier_sortie` ;
+      (lot « Dettes souvenirs.py », commit 7409116, PR #76 ouverte, non fusionnee, non deployee ; voir « En cours »). `_publier` ne duplique plus `magasin._lier_sortie` ;
       `ecrire_souvenir` controle `MEMOIRE_RETIREE`. Archivage a la fusion.
     - **Non mesure sur le FS de la VM** : `st_nlink` d'un fd de repertoire apres `rmdir` (mesure sur tmpfs et btrfs,
       registre `sophia-v0-3`, H2 ; le `lstat` du chemin couvre le cas absent). **Mesures VM proposees par l'expert
