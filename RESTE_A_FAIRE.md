@@ -2,8 +2,8 @@
 
 > Mis a jour le 2026-11-21. **Etat present** : main@f993507 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
 > deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
-> Lot « SIGINT annonce et fermeture » [j] [k] EN COURS sur la branche `sigint-annonce-fermeture` (NON COMMITE, pas de PR,
-> non fusionne) ; voir « Autres ».
+> Lot « SIGINT annonce et fermeture » [j] [k] sur la branche `sigint-annonce-fermeture` : commite f69a6b2, en PR #78
+> (https://github.com/Asch3nte/sophia/pull/78), non fusionne ; voir « Autres ».
 > Lot « Dettes souvenirs.py » FUSIONNE (PR #76, ebe014c) mais **NON DEPLOYE** : le code de main@ebe014c n'est pas sur la VM.
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
@@ -934,7 +934,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 ### Autres
 
 - [ ] **[j] [k] (ex-passe hostile 3 du lot « Dettes souvenirs.py »)** — CORRIGES sur la branche `sigint-annonce-fermeture`,
-  NON COMMITE, pas de PR, non fusionne (a archiver une fois fusionne). [j] messages prudents « peut-etre liste(s) / rendu »
+  commite f69a6b2, en PR #78, non fusionne (a archiver une fois fusionne). [j] messages prudents « peut-etre liste(s) / rendu »
   dans resumer, oubli, declenchement (`sophia-deposer`) et reprise ; `reporter_oublis` sans defaut, non touche. [k] prose
   seule de `magasin._lier_sortie` (fenetre post-lien, fermeture comprise : le nom est publie), code inchange.
   Source : registre `sophia-v0-3.md`, « Lot « SIGINT annonce et fermeture » [j] [k] ».
