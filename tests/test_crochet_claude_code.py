@@ -4269,3 +4269,103 @@ def test_sl5b1_k1_un_mode_liste_ou_objet_reste_un_refus_sur_configchange(lieux, 
     }
     _refuse(_appel(lieux, donnees, "ConfigChange"))
     assert _journal(lieux)[-1]["verdict"] == "refuse"
+
+
+# --- Sortie du crochet en forme de production (`python -I -m`, D2) --------------------
+#
+# Lot « Fin de processus sous SIGINT », D2 : le bloc `__main__` sort par
+# `os._exit(main())`, sans vidage de fin. Les bancs de `main` passent par une amorce
+# `sys.exit(cc.main(...))` qui ne l'execute pas : ceux-ci passent par le bloc
+# `__main__` lui-meme. Contrat : code 0 ou 2 selon l'evenement, jamais 120, sortie
+# bornee ; la reponse que `main` a ecrite est livree avant la sortie.
+
+
+def test_crochet_m_temoin_nominal_livre_le_json_avant_la_sortie(lieux, tmp_path):
+    fini = _main(lieux, tmp_path, b"\xff", _commande_reelle(lieux, "PermissionRequest"))
+    assert (fini.returncode, fini.stdout.decode(), fini.stderr) == (
+        0,
+        REFUS_PERMISSION,
+        b"",
+    )
+
+
+def test_crochet_m_temoin_refus_livre_sur_stderr_avant_la_sortie(lieux, tmp_path):
+    # Lecture reelle de l'attribut : le journal du banc n'est pas en ajout seul, le
+    # PreToolUse est refuse ; le message part entier sur stderr avant `os._exit`.
+    fini = _main(lieux, tmp_path, _entree_pour(lieux, PRE), _commande_reelle(lieux))
+    _refuse_processus(fini)
+
+
+# Pilote de la forme `-m` : `runpy.run_module(..., run_name="__main__",
+# alter_sys=True)` execute le module comme `python -m` (bloc `__main__` compris).
+# Avant, stdout et stderr deviennent des flux dont le premier vidage qui echoue
+# (tube sans lecteur) remplit la table des descripteurs (EMFILE reel) avant de
+# relever : `_flux_perdu` ne peut plus ouvrir /dev/null, et le tampon reste non vide.
+# Un vidage de fin d'interpreteur le reessaierait (« Exception ignored », 120).
+_PILOTE_M_EMFILE = """
+import errno, io, os, resource, runpy, sys
+JR = int(sys.argv[1])
+argv = sys.argv[2:]
+gardes = []
+def remplir():
+    if gardes:
+        return
+    dur = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, dur))
+    try:
+        while True:
+            gardes.append(os.open("/", os.O_RDONLY))
+    except OSError as erreur:
+        if erreur.errno == errno.EMFILE:
+            os.write(JR, b"EMFILE ")
+class Remplissant(io.TextIOWrapper):
+    def flush(self):
+        try:
+            super().flush()
+        except BaseException:
+            remplir()
+            raise
+for fd, nom in ((1, "stdout"), (2, "stderr")):
+    brut = io.BufferedWriter(io.FileIO(fd, "w", closefd=False))
+    setattr(sys, nom, Remplissant(brut, encoding="utf-8"))
+sys.argv = ["sophia.crochet_claude_code", *argv]
+runpy.run_module("sophia.crochet_claude_code", run_name="__main__", alter_sys=True)
+"""
+
+
+# Les deux evenements dont la reponse passe par le tampon de sys.stdout
+# (PermissionRequest, refus JSON) ou de sys.stderr (PreToolUse, refus) : sortie
+# perdue, `main` rend 2 pour l'un et l'autre (seuls SessionStart et StopFailure
+# rendent 0 en toute issue, et n'ecrivent rien par ces tampons).
+@pytest.mark.parametrize(
+    ("evenement", "attendu"), [("PermissionRequest", 2), ("PreToolUse", 2)]
+)
+def test_crochet_m_emfile_tampon_non_vide_rend_2_jamais_120(
+    lieux, tmp_path, evenement, attendu
+):
+    temoin = tmp_path / "temoin"
+    jr = os.open(temoin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    sortie_l, sortie_e = os.pipe()
+    erreur_l, erreur_e = os.pipe()
+    os.close(sortie_l)
+    os.close(erreur_l)
+    argv = _commande_reelle(lieux, evenement)[4:]
+    try:
+        fini = subprocess.run(
+            [sys.executable, "-I", "-c", _PILOTE_M_EMFILE, str(jr), *argv],
+            input=b"\xff"
+            if evenement == "PermissionRequest"
+            else _entree_pour(lieux, PRE),
+            stdout=sortie_e,
+            stderr=erreur_e,
+            pass_fds=(jr,),
+            timeout=DELAI_PROCESSUS,
+            cwd=lieux["execution"],
+            env=_environnement(tmp_path),
+            check=False,
+        )
+    finally:
+        for fd in (jr, sortie_e, erreur_e):
+            os.close(fd)
+    assert temoin.read_bytes() == b"EMFILE ", "EMFILE jamais atteint (banc vide)"
+    assert fini.returncode == attendu

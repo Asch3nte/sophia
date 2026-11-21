@@ -1450,6 +1450,11 @@ def _sortir(issue: Issue, *, bloquant: bool = False) -> int:
 def _flux_perdu(flux: TextIO | None) -> None:
     """Detourne le descripteur de `flux` vers `os.devnull` : le flush final ne leve pas.
 
+    Ce flush a lieu sous un appel Python (`sys.exit(main())`, bancs) et, sous `-m`,
+    quand une exception echappe a `main` : l'interpreteur sort alors normalement, avec
+    trace et flush (registre sigint-terminer, H2-3). Sous `-m`, au retour de `main`,
+    `os._exit(main())` du bloc `if __name__ == "__main__"` le saute (lu).
+
     Sans cela, un tampon non vide sur un tube ferme fait dire a l'interpreteur
     « Exception ignored » et sortir en 120 (mesure du banc K5 pour stdout, repro
     /tmp/hostile1/stderr_ferme.py de la passe hostile 1 pour stderr, registre V0-2a).
@@ -1469,7 +1474,11 @@ def _flux_perdu(flux: TextIO | None) -> None:
 
 
 def _stdout_perdu() -> None:
-    """Detourne stdout et stderr : l'un ou l'autre peut avoir perdu son lecteur."""
+    """Detourne stdout et stderr : l'un ou l'autre peut avoir perdu son lecteur.
+
+    Le flush final que cela protege a lieu sous un appel Python (bancs), ou sous `-m`
+    quand une exception echappe a `main` ; au retour de `main` sous `-m`, `os._exit`
+    du bloc `if __name__ == "__main__"` le saute (voir `_flux_perdu`)."""
     _flux_perdu(sys.stdout)
     _flux_perdu(sys.stderr)
 
@@ -1523,7 +1532,9 @@ def main(
     `StopFailure`, 2 pour tout autre evenement (`PostToolUse` compris), et rien
     d'autre ne s'ecrit :
     sur un tube sans lecteur (stdout ou stderr), les deux descripteurs sont detournes
-    vers `os.devnull`, pour que le flush final ne leve pas ; sur un descripteur 1 ou 2
+    vers `os.devnull`, pour que le flush final ne leve pas (ce flush a lieu sous un
+    appel Python, `sys.exit(main())` des bancs, ou sous `-m` quand une exception echappe a
+    `main` ; au retour de `main` sous `-m`, `os._exit` le saute) ; sur un descripteur 1 ou 2
     ferme au lancement, le flux Python vaut `None` (mesure : `python3 -c 'import sys; print(repr(sys.stdout), file=sys.stderr)' >&-` donne
     `None`, Python 3.14.7) et il n'y a rien
     a detourner. Le code rendu est donc celui de l'issue (0 : permis, constat ou refus
@@ -1558,4 +1569,4 @@ def main(
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    os._exit(main())

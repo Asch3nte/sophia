@@ -1,10 +1,11 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : main@f993507 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
+> Mis a jour le 2026-11-21. **Etat present** : main@8beb335 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
 > deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
-> Lot « SIGINT annonce et fermeture » [j] [k] sur la branche `sigint-annonce-fermeture` : commite f69a6b2, en PR #78
-> (https://github.com/Asch3nte/sophia/pull/78), non fusionne ; voir « Autres ».
-> Lot « Dettes souvenirs.py » FUSIONNE (PR #76, ebe014c) mais **NON DEPLOYE** : le code de main@ebe014c n'est pas sur la VM.
+> Lots « Dettes souvenirs.py » (PR #76, ebe014c) et « SIGINT annonce et fermeture » [j] [k] (PR #78, 8beb335) FUSIONNES
+> mais **NON DEPLOYES** : leur code n'est pas sur la VM.
+> Lot en cours : « Fin de processus sous SIGINT (`depot._terminer`) » sur la branche `fin-processus-sigint`, EN CADRAGE
+> (voir « Autres »).
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
@@ -933,12 +934,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] **[j] [k] (ex-passe hostile 3 du lot « Dettes souvenirs.py »)** — CORRIGES sur la branche `sigint-annonce-fermeture`,
-  commite f69a6b2, en PR #78, non fusionne (a archiver une fois fusionne). [j] messages prudents « peut-etre liste(s) / rendu »
-  dans resumer, oubli, declenchement (`sophia-deposer`) et reprise ; `reporter_oublis` sans defaut, non touche. [k] prose
-  seule de `magasin._lier_sortie` (fenetre post-lien, fermeture comprise : le nom est publie), code inchange.
-  Source : registre `sophia-v0-3.md`, « Lot « SIGINT annonce et fermeture » [j] [k] ».
-- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — A CADRER PAR expert-domaine (niveau a choisir,
+- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — EN CADRAGE sur la branche `fin-processus-sigint`
+  (registre `/home/aschnt/projets/registres/sophia-sigint-terminer.md`) ; cadrage par expert-domaine (niveau a choisir,
   ex. `os._exit` sans flush de l'interpreteur). Couvre : H1-1 (pendaison au masque, tube stderr plein, 1-2/20 en rafale) ;
   H2-1 (le wrapper Python `signal.pthread_sigmask` leve un SIGINT en attente avant de poser le masque : 11/20 sans masque,
   rc 130, pendus) ; H2-2 (`_flux_perdu` hors EMFILE, ex. EROFS : pendaison) ; miroir `crochet_claude_code._flux_perdu`

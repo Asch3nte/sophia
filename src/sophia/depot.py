@@ -4,7 +4,7 @@ La commande `sophia-deposer` est `declenchement` : elle depose par `deposer`, pu
 vide la boite. Ce module n'importe ni le lanceur, ni le Lecteur, ni le vidage
 (`quarantaine` et `lecteur_claude_code` l'importent : un import en retour ferait un
 cycle). Il garde aussi les aides d'argv et de flux des commandes de la personne
-(`_Analyseur`, `_UneFois`, `_flux_perdu`, `_sortir`, `_annoncer`, `_terminer`).
+(`_Analyseur`, `_UneFois`, `_sortir`, `_annoncer`, `_terminer`).
 
 La boite d'entree vit dans le repertoire d'execution du Lecteur (registre V0-2b2b,
 D5, D14) : c'est lui que `deposer` recoit, pas celui de Sophia, qui n'a pas de boite.
@@ -26,6 +26,7 @@ interrompu ne laisse aucun nom, ni dans la boite ni dans le repertoire d'executi
 dont le lanceur refuse tout contenu non prevu (`lanceur._exiger_contenu_ferme`).
 """
 
+import _signal
 import argparse
 import errno
 import os
@@ -34,7 +35,7 @@ import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn, TextIO
+from typing import NoReturn
 
 from sophia.document import (
     LONGUEUR_EMPREINTE,
@@ -240,37 +241,14 @@ class _UneFois(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def _flux_perdu(flux: TextIO | None) -> None:
-    """Detourne le descripteur de `flux` vers `os.devnull` : le flush final ne leve pas.
-
-    Meme geste que `crochet_claude_code._flux_perdu`, copie plutot qu'importee : le
-    crochet tire le journal et les agents, que le depot n'a pas a charger. Sans lui,
-    un tampon non vide sur un tube rompu ou `/dev/full` fait dire a l'interpreteur
-    « Exception ignored » et sortir en 120 (passe adverse 1, PA1-2, a5_tube.sh).
-    `flux` vaut `None` si le descripteur etait ferme au lancement : rien a faire.
-    """
-    if flux is None:
-        return
-    try:
-        sortie = flux.fileno()
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, sortie)
-        finally:
-            if devnull != sortie:
-                os.close(devnull)
-    except Exception:  # noqa: BLE001, S110 - au mieux : le code de sortie est 1.
-        pass
-
-
 def _sortir(message: str, code: int) -> int:
     """Rend `code` apres avoir ecrit `message` sur stderr, au mieux, jamais sur stdout.
 
     Seul point de sortie des messages (passe adverse 2, PA2-1 et PA2-2) : stderr
     `None` (ferme au lancement), rompu, plein ou interrompu ne change pas le code, et
     `print(file=None)` n'est pas utilise, qui ecrit sur stdout (mesure b3.sh a). Rien
-    n'est detourne ici : un banc qui appelle `main` garde ses flux (passe adverse 3,
-    PA3-3) ; c'est `point_d_entree` qui detourne.
+    n'est detourne : un banc qui appelle `main` garde ses flux (passe adverse 3,
+    PA3-3) ; `_terminer` non plus, qui sort sans flush de fin (`os._exit`).
     """
     if sys.stderr is not None:
         try:
@@ -301,23 +279,46 @@ def _annoncer(nom: str) -> None:
 def _terminer(main: Callable[[], int]) -> NoReturn:
     """Sortie d'une commande de la personne : `main()`, puis son code, seulement.
 
-    Une exception qui echappe a `main` (SIGINT arrive entre deux instructions de son
-    cadre, ou apres son retour) donne 1. SIGINT est ensuite masque, puis stdout et
-    stderr sont detournes vers `os.devnull` (comme `crochet_claude_code._stdout_perdu`),
-    dans le meme cadre protege : le flush de fin d'interpreteur n'ecrit plus sur un
-    tube rompu, plein ou bloque (sinon 120, PA1-2, ou blocage, PA3-2), et aucun
-    nouveau SIGINT ne se leve apres le masque. A quel instant CPython leve un SIGINT
-    deja recu au moment du masque : non verifie ; s'il se leve dans le cadre, il est
-    pris. Le code rendu est donc celui de `main`, ou 1.
+    Le code rendu est le code de `main`, ou 1 si une exception lui echappe (SIGINT
+    compris) une fois dans le `try`. Le processus finit par `os._exit`, sans flush de
+    fin d'interpreteur, sans atexit, sans trace. Un stdout ou un stderr rompu, plein,
+    bloque ou ferme n'est donc plus ecrit apres le retour de `main` : plus de 120
+    (PA1-2), plus de blocage (PA3-2), plus d'ouverture de `os.devnull` (EMFILE, EROFS :
+    H2-2) ; un tampon que `main` n'a pas pu vider est perdu.
+
+    Invariant : ces commandes n'ecrivent que par `_annoncer` (`os.write`, sans tampon)
+    et `_sortir` (write puis flush) ; rien ne doit compter sur le vidage de fin ni sur
+    atexit, que `os._exit` saute.
+
+    Le `finally` masque SIGINT des la fin de `main`. La sortie de l'`except` libere
+    l'exception, donc sa trace et les cadres de `main` : un finaliseur Python qu'ils
+    retiennent (generateur suspendu dans un `try` ou un `with`, `Popen.__del__`)
+    s'execute la, hors du `try`, avec ses propres points de controle de signal. Sous
+    masque, un SIGINT n'y est plus leve : ni trace, ni pendaison sur un stderr plein,
+    ni ecriture apres `main` (registre, passe hostile 2, H2-1, Python 3.14.10 : sans
+    masque, stderr non vide 32/100 et pendaison 10/10 ; avec, 0/100 et code 1). Le
+    masque est pose par l'appel C `_signal.pthread_sigmask`, premiere instruction du
+    `finally` : le wrapper public `signal.pthread_sigmask` est une fonction Python
+    (lu : `inspect.getsource`), dont l'entree est un point de controle, et qui leverait
+    donc un SIGINT en attente avant de poser le masque. Un SIGINT traite a l'appel C
+    l'est apres la pose (mesure implementeur D6, Python 3.14.10 : gestionnaire sous
+    rafale de SIGALRM, 313 398 executions sur la ligne de l'appel, masque deja pose
+    313 398 fois) et rejoint l'`except` (code 1). `dis` : du `STORE_FAST` de `code` a
+    cet appel, aucun point de controle ; sur la voie d'exception, l'appel precede le
+    `POP_EXCEPT` de l'`except` exterieur.
+
+    Non promis : un finaliseur libere dans `main` lui-meme (son propre `except`), qui
+    s'execute dans le `try` sans masque et peut ecrire une trace (H2-1, scenario
+    `attrape`, preexistant). Un SIGINT recu avant le `try` (imports, `point_d_entree`,
+    entree de `_terminer`) sort en -2, avec une trace si stderr la prend : l'ecriture
+    bloque tant qu'un stderr plein ne se vide pas, et rien n'est ecrit tout au debut
+    (H2-2).
     """
-    code = 1
     try:
         try:
             code = int(main())
         finally:
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-            _flux_perdu(sys.stdout)
-            _flux_perdu(sys.stderr)
-    except BaseException:  # noqa: BLE001, S110 - le code est deja 1 ou celui de main.
-        pass
-    sys.exit(code)
+            _signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    except BaseException:  # noqa: BLE001 - tout echec de main sort en 1.
+        code = 1
+    os._exit(code)

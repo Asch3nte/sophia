@@ -345,11 +345,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 def point_d_entree() -> NoReturn:
-    """Script `sophia-reprendre` : `main`, puis sortie par le code qu'il rend.
+    """Script `sophia-reprendre` : `main`, puis sortie par le code qu'il rend, ou 1.
 
-    Cadre partage avec `sophia-deposer` (`depot._terminer`) : une exception qui echappe
-    a `main` donne 1 ; SIGINT est ensuite masque, stdout et stderr detournes vers
-    `os.devnull`.
+    Cadre, masque et residus non promis : `depot._terminer`.
     """
     _terminer(main)
 
