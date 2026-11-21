@@ -85,11 +85,11 @@ from sophia.sortie_claude_code import (
 )
 from sophia.sortie_lecteur import CodeRejet, SortieRejetee, decoder_strict
 from sophia.souvenirs import (
-    AFFIRMATION_MAX,
-    AFFIRMATIONS_MAX,
-    POSITION_MAX,
-    POSITIONS_MAX,
-    RESUME_MAX,
+    RESUMEUR_AFFIRMATION_MAX,
+    RESUMEUR_AFFIRMATIONS_MAX,
+    RESUMEUR_POSITION_MAX,
+    RESUMEUR_POSITIONS_MAX,
+    RESUMEUR_RESUME_MAX,
     CodeSouvenir,
     Souvenir,
     SouvenirInvalide,
@@ -233,6 +233,7 @@ class CodeResume(enum.Enum):
     FORME = "forme"
     # `tour` hors des index de la transcription, ou d'un tour de l'autre role.
     TOUR = "tour"
+    # `_longueur` (bornes `RESUMEUR_*`, `VALEUR` avec chemin) ou
     # `souvenirs.valider_souvenir` refuse ; `detail` : le `CodeSouvenir`.
     SOUVENIR = "souvenir"
 
@@ -297,16 +298,20 @@ def schema_json_resumeur(tours: int) -> str:
     schema = {
         "type": "object",
         "properties": {
-            "resume": {"type": "string", "minLength": 1, "maxLength": RESUME_MAX},
+            "resume": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": RESUMEUR_RESUME_MAX,
+            },
             "positions_sophia": {
                 "type": "array",
-                "items": element(POSITION_MAX),
-                "maxItems": POSITIONS_MAX,
+                "items": element(RESUMEUR_POSITION_MAX),
+                "maxItems": RESUMEUR_POSITIONS_MAX,
             },
             "affirmations_utilisateur": {
                 "type": "array",
-                "items": element(AFFIRMATION_MAX),
-                "maxItems": AFFIRMATIONS_MAX,
+                "items": element(RESUMEUR_AFFIRMATION_MAX),
+                "maxItems": RESUMEUR_AFFIRMATIONS_MAX,
             },
         },
         "required": sorted(CHAMPS_SORTIE),
@@ -412,7 +417,7 @@ def resumer(
     (`MOTEUR_CODE`), `structured_output` en JSON strict (`decoder_strict` ;
     `SORTIE`), forme du schema (`FORME`), chaque `tour` index d'un tour de
     l'utilisateur pour une affirmation et de Sophia pour une position (`TOUR`),
-    souvenir (`valider_souvenir` ; `SOUVENIR`). Le souvenir rendu : `session` de
+    souvenir (`_longueur`, bornes `RESUMEUR_*`, puis `valider_souvenir` ; `SOUVENIR`). Le souvenir rendu : `session` de
     `transcription`, `date` jour a `fuseau` du premier tour, positions et
     affirmations dans l'ordre de la sortie, chaque affirmation datee du jour de son
     tour.
@@ -798,16 +803,41 @@ def _elements(
     return elements
 
 
+def _longueur(texte: object, maximum: int, chemin: str) -> None:
+    """`SOUVENIR` / `VALEUR` si `texte` (une chaine) depasse `maximum` caracteres, la
+    borne du resumeur. Un autre type est laisse a `valider_souvenir` (`TYPE`)."""
+    # A deux fautes, le premier refus signale peut differer de celui de
+    # `valider_souvenir` ; le resume est refuse de toute facon.
+    if type(texte) is str and len(texte) > maximum:
+        raise ResumeRefuse(CodeResume.SOUVENIR, CodeSouvenir.VALEUR, chemin)
+
+
 def _souvenir(
     sortie: object, session: str, tours: tuple[Tour, ...], jours: tuple[str, ...]
 ) -> Souvenir:
     """Le souvenir que notre code batit de `sortie` : `FORME`, `TOUR`, `SOUVENIR`."""
     if type(sortie) is not dict or set(sortie) != CHAMPS_SORTIE:
         raise ResumeRefuse(CodeResume.FORME, chemin="$")
-    positions = _elements(sortie, "positions_sophia", POSITIONS_MAX, ROLE_SOPHIA, tours)
-    affirmations = _elements(
-        sortie, "affirmations_utilisateur", AFFIRMATIONS_MAX, ROLE_UTILISATEUR, tours
+    # Bornes du resumeur, plus etroites que celles de `valider_souvenir` : celui-ci
+    # admet l'ancien jeu (2000 / 12 x 300), le modele n'y a pas droit.
+    positions = _elements(
+        sortie, "positions_sophia", RESUMEUR_POSITIONS_MAX, ROLE_SOPHIA, tours
     )
+    affirmations = _elements(
+        sortie,
+        "affirmations_utilisateur",
+        RESUMEUR_AFFIRMATIONS_MAX,
+        ROLE_UTILISATEUR,
+        tours,
+    )
+    _longueur(sortie["resume"], RESUMEUR_RESUME_MAX, "$.resume")
+    # Memes chemins que `valider_souvenir` (`$.positions_sophia[2]`,
+    # `$.affirmations_utilisateur[0].texte`).
+    for rang, (texte, _) in enumerate(positions):
+        _longueur(texte, RESUMEUR_POSITION_MAX, f"$.positions_sophia[{rang}]")
+    for rang, (texte, _) in enumerate(affirmations):
+        chemin = f"$.affirmations_utilisateur[{rang}].texte"
+        _longueur(texte, RESUMEUR_AFFIRMATION_MAX, chemin)
     donnees = {
         "session": session,
         "date": jours[0],

@@ -1048,7 +1048,10 @@ def _rendre_memoire(memoire: Path) -> tuple[str, Comptes]:
     depasse le reste d'au plus 12, correctifs de relecture V0-3e1, K4). Le premier qui ne tient pas
     arrete l'injection (decision Q-B de la personne,
     2026-11-18 : une fenetre contigue des plus recents) : ni lui ni les suivants ne
-    sont rendus. Rien ici ne depend de `souvenirs.RESUME_MAX` (decision Q-C).
+    sont rendus. Rien ici ne depend de `souvenirs.RESUME_MAX`
+    (validation, 2000 / 12 x 300, large pour les souvenirs de l'ancien code) ni des
+    `RESUMEUR_*` (bornes d'ecriture du modele, 800 / 5 x 150, plus etroites pour que le
+    rendu tienne en `RENDU_MAX`) : decision de la personne, 2026-11-21, qui remplace Q-C.
 
     Comptes `{"doublons":D,"ecartes":E,"omis":O}` : D les ecarts `DOUBLON`, E les
     autres ecarts, O les souvenirs valides non rendus plus les candidats non lus

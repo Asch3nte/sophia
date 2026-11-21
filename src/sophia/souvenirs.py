@@ -57,14 +57,37 @@ from sophia.magasin import MODE_SORTIE, _fermer
 from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict, texte_admis
 
-# Bornes en caracteres (decision de l'implementeur V0-3b, registre `sophia-v0-3`) :
-# un recit narratif qui tient en une page, et assez de positions et d'affirmations
-# pour une longue conversation. Un souvenir qui en sort est refuse en entier.
+# Bornes de VALIDATION, en caracteres (decision de l'implementeur V0-3b, registre
+# `sophia-v0-3`) : un recit qui tient en une page, et assez de positions et
+# d'affirmations pour une longue conversation. Un souvenir qui en sort est refuse en
+# entier. Elles restent larges pour que tout souvenir ecrit par l'ancien code reste
+# valide a la relecture (passes adverses 1 et 2, F1 et F3, 2026-11-21) ; la garde
+# reelle de la place est `RENDU_MAX`.
 RESUME_MAX = 2000
 POSITIONS_MAX = 12
 POSITION_MAX = 300
 AFFIRMATIONS_MAX = 12
 AFFIRMATION_MAX = 300
+# Bornes d'ECRITURE du modele (decision de la personne, 2026-11-21, qui remplace Q-C) :
+# schema du resumeur, controle de sa sortie et prompt (`prompts/resumeur.md`, dont un
+# banc verifie les chiffres contre ces constantes). Plus etroites que les bornes de
+# validation, pour que le rendu tienne en `RENDU_MAX` : un souvenir aux bornes du
+# resumeur y tient tant que chaque texte coute au plus ~1,40 dans le rendu, par
+# caractere et par texte (`"` et `\` y valent 4) ; calcule, non mesure (cadre fixe 610
+# pour une session de 64 car., seuil moyen 3241/2300). Un texte plus accentue ou charge
+# de `"` peut encore depasser : refus residuel `TROP_LONG`, sans relance ni troncature.
+RESUMEUR_RESUME_MAX = 800
+RESUMEUR_POSITIONS_MAX = 5
+RESUMEUR_POSITION_MAX = 150
+RESUMEUR_AFFIRMATIONS_MAX = 5
+RESUMEUR_AFFIRMATION_MAX = 150
+assert (
+    RESUMEUR_RESUME_MAX <= RESUME_MAX
+    and RESUMEUR_POSITIONS_MAX <= POSITIONS_MAX
+    and RESUMEUR_POSITION_MAX <= POSITION_MAX
+    and RESUMEUR_AFFIRMATIONS_MAX <= AFFIRMATIONS_MAX
+    and RESUMEUR_AFFIRMATION_MAX <= AFFIRMATION_MAX
+), "bornes du resumeur : chacune au plus sa borne de validation"
 # Borne du souvenir entier (decision K1 de la personne, registre `sophia-v0-3`,
 # 2026-11-18) : son rendu (`rendre_souvenir`), mesure par `longueur_echappee`, en
 # octets ASCII. C'est la place des souvenirs dans l'objet du debut de session sous

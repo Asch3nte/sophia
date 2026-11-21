@@ -31,6 +31,18 @@ Un numéro `tour` est toujours celui d'un tour de la conversation, du bon
 interlocuteur : un tour `sophia` pour une position, un tour `utilisateur` pour
 une affirmation. Une liste peut rester vide.
 
+## Le budget est strict
+
+- `resume` : 800 caractères au plus.
+- `positions_sophia` : 5 éléments au plus, 150 caractères au plus chacun.
+- `affirmations_utilisateur` : 5 éléments au plus, 150 caractères au plus chacune.
+- Sois concis : garde l'essentiel, ne cherche pas à remplir ces bornes. Un
+  dépassement, même d'un seul caractère, fait perdre tout le résumé : il est
+  refusé en entier, jamais raccourci.
+- Le refus porte aussi sur la place totale du souvenir rendu, où accents,
+  guillemets et caractères spéciaux comptent plus qu'une lettre simple : reste
+  nettement sous les bornes.
+
 ## Le récit raconte, il n'extrait pas
 
 - `resume` raconte au passé ce qui s'est dit dans cette conversation-ci, et
