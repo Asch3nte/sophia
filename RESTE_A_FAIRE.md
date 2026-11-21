@@ -1,14 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : **lot « Dettes souvenirs.py » commite (7409116) sur la branche `dettes-souvenirs`, PR #76 ouverte, NON fusionnee, non deployee ; voir « En cours »** ;  **la VM porte main@a06734f (code de `src/` identique a 3729e3f, deploye le 2026-11-21 02:45 CET ; lot « Resume trop long » fusionne, PR #74)** (roue sha256
-> ac764709..., controles tous verts, registre `sophia-v0-3.md` « Deploiement resume-trop-long@3729e3f sur la VM » ; `git diff --stat 3729e3f origin/main -- src/` vide, rien a redeployer). Roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`. Avant : main@6f1b210 (2026-11-20 23:51). **Sont deployes** :
-> tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
-> f1, f2) ; les hooks portent `--memoire`. **Retour a a0b042d
-> impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). **Lot en cours : « mesures VM post-deploiement »**
-> (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera `repertoire` avant),
-> jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation du journal INTERDITE
-> d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; residus a..d de l'horloge injectable, banc
-> instable `test_arrets_du_terminal` (voir « Autres »).
+> Mis a jour le 2026-11-21. **Etat present** : main@ebe014c ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
+> deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
+> Lot « Dettes souvenirs.py » FUSIONNE (PR #76, ebe014c) mais **NON DEPLOYE** : le code de main@ebe014c n'est pas sur la VM.
+> **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
+> **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
+> post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
+> `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
+> du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; residus a..d de
+> l'horloge injectable, banc instable `test_arrets_du_terminal` (voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -18,11 +18,6 @@
 > avant d'ecrire ici — ce fichier peut etre perime.
 
 ## En cours
-
-- **Lot « Dettes souvenirs.py »** — EN COURS : commite (7409116), branche `dettes-souvenirs` (depuis main@344535f),
-  PR #76 ouverte, NON FUSIONNEE, non deployee. Code et tests faits (694 verts sur test_resumer + test_souvenirs,
-  regression [f] ajoutee) ; passes adverses 3/3 closes (plus grave C3, derniere C5). Reste : fusion de la PR #76,
-  puis archivage et deploiement.
 
 - **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;
   registre `/home/aschnt/projets/registres/sophia-v0-3.md`). Resumes de conversations avec
@@ -155,9 +150,6 @@
     - **Q-C `RESUME_MAX`** : la question des bornes est TRANCHEE (decision de la personne, 2026-11-21 ; lot « Resume trop
       long », FUSIONNE, PR #74, a06734f : resumeur 800 / 5x150, validation inchangee 2000 / 12x300). Reste ouvert : le nombre
       de souvenirs injectes par session, et la mesure de 3 a 5 vrais souvenirs (1 fait, 2026-11-21 : recit 782/800, pres de la borne du resumeur). **Geste de la personne** : garder ou oublier ce premier souvenir reel (`2026-11-20_3984a642-...json`, `sophia-oublier`, EXPLOITATION §3.13).
-    - **Dettes `_publier` / `MEMOIRE_RETIREE`** : FAITES SUR LA BRANCHE `dettes-souvenirs`, PAS ENCORE FUSIONNEES
-      (lot « Dettes souvenirs.py », commit 7409116, PR #76 ouverte, non fusionnee, non deployee ; voir « En cours »). `_publier` ne duplique plus `magasin._lier_sortie` ;
-      `ecrire_souvenir` controle `MEMOIRE_RETIREE`. Archivage a la fusion.
     - **Non mesure sur le FS de la VM** : `st_nlink` d'un fd de repertoire apres `rmdir` (mesure sur tmpfs et btrfs,
       registre `sophia-v0-3`, H2 ; le `lstat` du chemin couvre le cas absent). **Mesures VM proposees par l'expert
       (lot « Dettes souvenirs.py »)** : `st_nlink` sur le FS de `/srv/sophia` ; errno de `O_TMPFILE` et de `link` vers un
@@ -165,7 +157,7 @@
       suppose et non mesure).
     - Grammaire du `session_id` source a confirmer sur la VM.
 
-- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@a06734f, code = 3729e3f). Rien
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@a06734f, code = 3729e3f ; le code de main@ebe014c, lot « Dettes souvenirs.py » PR #76, n'est PAS deploye sur la VM). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
     de la personne) ; A1 refait et conforme (voir plus bas) ; A4b geste de la
