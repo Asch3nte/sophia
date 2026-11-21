@@ -1020,7 +1020,7 @@ def test_t6_echange_des_deux_repertoires_d_execution(banc, capfd, boite):
 # --- T1 a T4 : correctifs K1 a K4 (relectures normales SL4b2e) ------------------------
 
 ERREUR_SYSTEME_EIO = PREFIXE + "erreur systeme EIO\n"
-INTERROMPU_RAPPORT = PREFIXE + "interrompu, rapport non rendu\n"
+INTERROMPU_RAPPORT = PREFIXE + "interrompu, rapport peut-etre rendu\n"
 
 
 def _fermeture_qui_leve(banc, monkeypatch, errno_=errno.EIO):
@@ -1083,9 +1083,31 @@ def test_t2_keyboard_interrupt_pendant_l_ecriture_du_rapport_est_interrompu(
     assert out == ""
     assert err == INTERROMPU_RAPPORT
     assert "sortie standard" not in err
+    assert "non rendu" not in err
     # Le vidage est fait : seul le rapport n'est pas rendu.
     assert os.listdir(banc.m.sorties) == [f"{a[:64]}.json"]
     assert verrou_libre(banc)
+
+
+def test_j_interruption_apres_ecriture_complete_du_rapport_dit_peut_etre_rendu(
+    banc, capfd, monkeypatch
+):
+    banc.deposer(1)
+    reel = os.write
+
+    def ecrire(fd, donnees):
+        n = reel(fd, donnees)
+        if fd == 1:
+            assert n == len(donnees)
+            raise KeyboardInterrupt
+        return n
+
+    monkeypatch.setattr(os, "write", ecrire)
+    code, out, err = banc.reprendre(capfd)
+    monkeypatch.setattr(os, "write", reel)
+    assert code == 1
+    assert out.startswith("traite ")
+    assert err == INTERROMPU_RAPPORT
 
 
 def test_t2_system_exit_pendant_l_ecriture_du_rapport_est_interrompu(

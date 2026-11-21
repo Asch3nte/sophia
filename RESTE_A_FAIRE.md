@@ -1,7 +1,9 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : main@ebe014c ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
+> Mis a jour le 2026-11-21. **Etat present** : main@f993507 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
 > deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
+> Lot « SIGINT annonce et fermeture » [j] [k] sur la branche `sigint-annonce-fermeture` : commite f69a6b2, en PR #78
+> (https://github.com/Asch3nte/sophia/pull/78), non fusionne ; voir « Autres ».
 > Lot « Dettes souvenirs.py » FUSIONNE (PR #76, ebe014c) mais **NON DEPLOYE** : le code de main@ebe014c n'est pas sur la VM.
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
@@ -931,9 +933,24 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] **Hors lot « Dettes souvenirs.py » (passe hostile 3)** : [j] SIGINT apres l'`os.write(1)` complet dans `_annoncer`
-  (resumer) : le message « nom non liste » est alors faux ; [k] SIGINT a la fermeture du temporaire apres le lien laisse
-  le nom publie, contraire au commentaire de `magasin._lier_sortie` (« interruption comprise »). Non corriges.
+- [ ] **[j] [k] (ex-passe hostile 3 du lot « Dettes souvenirs.py »)** — CORRIGES sur la branche `sigint-annonce-fermeture`,
+  commite f69a6b2, en PR #78, non fusionne (a archiver une fois fusionne). [j] messages prudents « peut-etre liste(s) / rendu »
+  dans resumer, oubli, declenchement (`sophia-deposer`) et reprise ; `reporter_oublis` sans defaut, non touche. [k] prose
+  seule de `magasin._lier_sortie` (fenetre post-lien, fermeture comprise : le nom est publie), code inchange.
+  Source : registre `sophia-v0-3.md`, « Lot « SIGINT annonce et fermeture » [j] [k] ».
+- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — A CADRER PAR expert-domaine (niveau a choisir,
+  ex. `os._exit` sans flush de l'interpreteur). Couvre : H1-1 (pendaison au masque, tube stderr plein, 1-2/20 en rafale) ;
+  H2-1 (le wrapper Python `signal.pthread_sigmask` leve un SIGINT en attente avant de poser le masque : 11/20 sans masque,
+  rc 130, pendus) ; H2-2 (`_flux_perdu` hors EMFILE, ex. EROFS : pendaison) ; miroir `crochet_claude_code._flux_perdu`
+  (EMFILE). Correctif tente puis retire (decision de la personne, 2026-11-21 : classe C3 non declinante). Repros :
+  `/home/aschnt/projets/registres/repros-sigint-terminer/`. Source : registre, passes hostiles 1 et 2 du lot « SIGINT annonce et fermeture ».
+- [ ] **Herites C3 du lot « SIGINT annonce et fermeture » (decision de la personne : au suivi, hors lot)** : SF-1 `reprise._rendre` :
+  MemoryError/TypeError/UnicodeEncodeError -> « interrompu, rapport peut-etre rendu » ; SF-2 tout non-OSError dit « indisponible /
+  non liste » meme apres un write partiel (resumer, oubli, declenchement) ; SF-4 `reporter_oublis` (`_executer`, branche
+  `_annoncer` en Exception) : l'alerte « le contenu survit sous un autre nom » est perdue ; SF-5 `sophia-deposer` : SIGINT apres
+  le retour d'`_annoncer` et avant le vidage -> « sophia-deposer : interrompu » seul (decision PA3-2, pas de masque).
+  Source : registre, « Relecture echecs silencieux » et « Decisions de la personne apres passe hostile 1 ».
+  Note : SystemExit recoit aussi les messages « interrompu / peut-etre » (verrouille par bancs, accepte).
 - [ ] **Residu F3 / heritage S3 (hors lot)** : apres un lien reussi, si la fermeture du temporaire ou le `fsync` du
   repertoire echoue et que le retrait (`unlink`) echoue aussi, le nom reste publie alors que l'appelant recoit `ECRITURE`
   (documente dans `magasin._lier_sortie`, « heritage, non corrige ici »). R7 (fermeture `os.close` en `finally`) aussi.

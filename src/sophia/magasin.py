@@ -397,19 +397,25 @@ def _lier_sortie(
     de `depot._publier` (`O_TMPFILE` cree dans le repertoire, lie par
     `/proc/self/fd` avec `dst_dir_fd` et `follow_symlinks=True`), sans reprise de son
     commentaire de mesure : voir `depot._publier`. Appelants : `publier_sortie` et
-    `souvenirs.ecrire_souvenir`. Apres un lien reussi, la fermeture du temporaire et
-    la synchronisation du repertoire sont couvertes ensemble : une `OSError` de l'une
-    ou de l'autre, comme toute autre exception (interruption comprise), retire le
-    nom au mieux ; si ce retrait echoue aussi, le nom reste publie alors que
-    l'appelant recoit `ECRITURE` (heritage, non corrige ici). L'`OSError` devient
-    `ECRITURE`, toute autre exception est relancee. Une fermeture qui echoue sur un
-    chemin deja en refus ne remplace pas ce refus. Fenetre non couverte : entre le
-    retour d'`os.link` et la fin du `try` interne, une exception
-    (`KeyboardInterrupt`) traverse le `finally` sans atteindre le retrait et laisse
-    le nom publie (mesure 2026-11-15 par `souvenirs.ecrire_souvenir`, alors sur une
-    copie de cette sequence : passe hostile 1 V0-3b, repro a3, SIGINT juste apres le
-    lien, la reprise rend `PRESENT`) ; le fichier publie est alors complet et
-    synchronise.
+    `souvenirs.ecrire_souvenir`. Apres un lien reussi, une `OSError` de la fermeture
+    du temporaire ou de la synchronisation du repertoire retire le nom au mieux ; une
+    autre exception ne le retire au mieux que si elle tombe pendant la
+    synchronisation du repertoire (interruption comprise) ; si ce retrait echoue
+    aussi, le nom reste publie alors que l'appelant recoit `ECRITURE` (heritage, non
+    corrige ici). L'`OSError` devient `ECRITURE`, toute autre exception est relancee.
+    Une fermeture qui echoue sur un chemin deja en refus ne remplace pas ce refus.
+    Fenetre non couverte : entre le retour d'`os.link` et le debut de la
+    synchronisation du repertoire, fermeture du temporaire comprise, une exception
+    autre que l'`OSError` de la fermeture (`KeyboardInterrupt`) n'atteint pas le
+    retrait et laisse le nom publie (mesure 2026-11-15 par
+    `souvenirs.ecrire_souvenir`, alors sur une copie de cette sequence : passe
+    hostile 1 V0-3b, repro a3, SIGINT juste apres le lien, la reprise rend
+    `PRESENT` ; la fermeture comprise est mesuree par le banc
+    `test_pub_keyboardinterrupt_a_la_fermeture_du_temporaire_apres_le_lien_laisse_le_nom_publie`
+    de tests/test_magasin.py, qui leve `KeyboardInterrupt` de facon synchrone depuis
+    un `os.close` substitue : un futur masque de SIGINT ne le verrait pas, il ne
+    prouve donc que l'absence de retrait, pas la livraison d'un vrai signal) ; le
+    fichier publie est alors complet et synchronise.
     """
     try:
         temporaire = os.open(

@@ -54,6 +54,11 @@ OCCUPE = PREFIXE + DEPOSE + "repertoire du Lecteur occupe, relancer sophia-repre
 NOM_NON_RENDU = (
     PREFIXE + DEPOSE + "sortie standard indisponible, nom non rendu, boite non videe\n"
 )
+NOM_PEUT_ETRE_RENDU = (
+    PREFIXE
+    + DEPOSE
+    + "sortie standard interrompue, nom peut-etre rendu, boite non videe\n"
+)
 PDF_TROP_GRAND = PREFIXE + "PDF trop grand (plus de 4 Mio)\n"
 ARRETE = PREFIXE + "vidage arrete\n"
 VIDAGE_INTERROMPU = PREFIXE + DEPOSE + "vidage interrompu, aucun rapport\n"
@@ -679,9 +684,8 @@ _ECRIRE = os.write
         BrokenPipeError(errno.EPIPE, "rompu"),
         BlockingIOError(errno.EAGAIN, "plein"),
         OSError(errno.EBADF, "ferme"),
-        KeyboardInterrupt(),
     ],
-    ids=["epipe", "eagain", "ebadf", "keyboard_interrupt"],
+    ids=["epipe", "eagain", "ebadf"],
 )
 def test_16_annonce_en_echec_rend_un_sans_preparer(banc, capfd, monkeypatch, panne):
     nom = _nom(DOC)
@@ -700,6 +704,31 @@ def test_16_annonce_en_echec_rend_un_sans_preparer(banc, capfd, monkeypatch, pan
     assert (code, out, err) == (1, "", NOM_NON_RENDU)
     assert banc.preparations == [] and banc.vidages == []
     assert not (banc.m.lecteur / FICHIER_VERROU).exists()
+    assert nom in os.listdir(banc.m.boite)
+
+
+@pytest.mark.parametrize("apres_ecriture", [False, True], ids=["pendant", "apres"])
+def test_16_interruption_de_l_annonce_dit_peut_etre_rendu(
+    banc, capfd, monkeypatch, apres_ecriture
+):
+    nom = _nom(DOC)
+    argv = _argv(banc, _source(banc))
+
+    def ecrire(fd, donnees):
+        if fd != 1:
+            return _ECRIRE(fd, donnees)
+        if apres_ecriture:
+            assert _ECRIRE(fd, donnees) == len(donnees)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "write", ecrire)
+    capfd.readouterr()
+    code = declenchement.main(argv)
+    monkeypatch.setattr(os, "write", _ECRIRE)
+    out, err = capfd.readouterr()
+    assert (code, err) == (1, NOM_PEUT_ETRE_RENDU)
+    assert out == (f"{nom}\n" if apres_ecriture else "")
+    assert banc.preparations == [] and banc.vidages == []
     assert nom in os.listdir(banc.m.boite)
 
 
