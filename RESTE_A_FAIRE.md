@@ -1,11 +1,11 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-21. **Etat present** : main@8beb335 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
+> Mis a jour le 2026-11-22. **Etat present** : main@8beb335 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
 > deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
 > Lots « Dettes souvenirs.py » (PR #76, ebe014c) et « SIGINT annonce et fermeture » [j] [k] (PR #78, 8beb335) FUSIONNES
 > mais **NON DEPLOYES** : leur code n'est pas sur la VM.
-> Lot en cours : « Fin de processus sous SIGINT (`depot._terminer`) » sur la branche `fin-processus-sigint`, EN CADRAGE
-> (voir « Autres »).
+> Lot « Fin de processus sous SIGINT (`depot._terminer`) » commite (6570d87, branche `fin-processus-sigint`), en PR #79,
+> **NON FUSIONNE**, non deploye (voir « Autres »).
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
@@ -934,13 +934,14 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — EN CADRAGE sur la branche `fin-processus-sigint`
-  (registre `/home/aschnt/projets/registres/sophia-sigint-terminer.md`) ; cadrage par expert-domaine (niveau a choisir,
-  ex. `os._exit` sans flush de l'interpreteur). Couvre : H1-1 (pendaison au masque, tube stderr plein, 1-2/20 en rafale) ;
-  H2-1 (le wrapper Python `signal.pthread_sigmask` leve un SIGINT en attente avant de poser le masque : 11/20 sans masque,
-  rc 130, pendus) ; H2-2 (`_flux_perdu` hors EMFILE, ex. EROFS : pendaison) ; miroir `crochet_claude_code._flux_perdu`
-  (EMFILE). Correctif tente puis retire (decision de la personne, 2026-11-21 : classe C3 non declinante). Repros :
-  `/home/aschnt/projets/registres/repros-sigint-terminer/`. Source : registre, passes hostiles 1 et 2 du lot « SIGINT annonce et fermeture ».
+- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — EN PR #79 (6570d87), non fusionne — a archiver une fois fusionne.
+  Correctif `os._exit` apres `main` + masque SIGINT par l'appel C (D6) ; `depot._flux_perdu` supprime ; crochet `__main__` en
+  `os._exit(main())` (sans masque, D2). Registre : `/home/aschnt/projets/registres/sophia-sigint-terminer.md`.
+- [ ] **SF-B (C3, preexistant, hors lot)** : crochet signale par un processus de meme uid (SIGINT en rafale, demarrage < 50 ms, SIGTERM/SIGHUP/SIGKILL) -> code != 2 = outil permis sur PreToolUse ; non fermable dans le crochet ; le moteur lance les crochets detaches, sans tty. Source : registre.
+- [ ] **`lecteur_claude_code.py`** (`signal.pthread_sigmask(SIG_BLOCK, valid_signals())` dans la fonction qui pose le masque) : wrapper public alors que la docstring raisonne sur l'appel C `_signal.pthread_sigmask` (meme classe que H2-1) ; non analyse.
+- [ ] **Residu `attrape` de `_terminer`** : un finaliseur Python libere dans `main` lui-meme (POP_EXCEPT dans le `try`) peut tracer apres SIGINT (51/100 en synthetique) ; non atteint par les 5 commandes. Non promis par la docstring.
+- [ ] **SF-D (C3, preexistant)** : `depot._sortir` sur stderr non bloquant plein -> message tronque sans marqueur (le code de sortie porte l'echec).
+- [ ] Optionnel : repros `hostile2/premasque.py` et `hostile2/emfile.py` (registre `repros-sigint-terminer/`) obsoletes, ils patchent `_flux_perdu` supprime.
 - [ ] **Herites C3 du lot « SIGINT annonce et fermeture » (decision de la personne : au suivi, hors lot)** : SF-1 `reprise._rendre` :
   MemoryError/TypeError/UnicodeEncodeError -> « interrompu, rapport peut-etre rendu » ; SF-2 tout non-OSError dit « indisponible /
   non liste » meme apres un write partiel (resumer, oubli, declenchement) ; SF-4 `reporter_oublis` (`_executer`, branche
