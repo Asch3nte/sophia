@@ -459,3 +459,11 @@
 ### En cours > V0-3 Memoire par resumes — archive le 2026-11-21
 
 - ~~Zone de risque `souvenirs.py` a declarer au manifeste~~ ✅ **fait** (2026-11-21) — deja declaree dans `.claude/project.json` ; entree perimee constatee par le lot « Dettes souvenirs.py ».
+
+### En cours — archive le 2026-11-21
+
+- ~~**Lot « Dettes souvenirs.py »** — commite (7409116), branche `dettes-souvenirs`, code et tests (694 verts sur test_resumer + test_souvenirs, regression [f]), passes adverses 3/3 closes~~ ✅ **fait** (2026-11-21) — PR #76, merge ebe014c ; non deploye (VM a main@a06734f)
+
+### V0-3e (Restes ouverts) — archive le 2026-11-21
+
+- ~~**Dettes `_publier` / `MEMOIRE_RETIREE`** : `_publier` duplique `magasin._lier_sortie` ; `ecrire_souvenir` sans controle `MEMOIRE_RETIREE`~~ ✅ **fait** (2026-11-21) — PR #76, merge ebe014c : `_publier` ne duplique plus `magasin._lier_sortie`, `ecrire_souvenir` controle `MEMOIRE_RETIREE`
