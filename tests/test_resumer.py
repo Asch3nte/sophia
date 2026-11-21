@@ -36,6 +36,8 @@ import fcntl
 import functools
 import gc
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -1301,6 +1303,16 @@ def test_un_resume_concurrent_ecrit_avant_rend_trois(monde, capfd):
             "ecriture ecriture ?, resume perdu",
         ),
         (EcritureRefusee(CodeEcriture.ECRITURE), 1, "ecriture ecriture, resume perdu"),
+        (
+            EcritureRefusee(CodeEcriture.MEMOIRE_RETIREE),
+            1,
+            "ecriture memoire_retiree, memoire changee pendant l'ecriture, resume a verifier",
+        ),
+        (
+            EcritureRefusee(CodeEcriture.CONTROLE_PANNE, errno.EIO),
+            1,
+            "ecriture controle_panne EIO, memoire incertaine apres publication, resume a verifier",
+        ),
     ],
 )
 def test_ecriture_refusee_rend_son_message(monde, capfd, erreur, code, message):
@@ -1617,3 +1629,206 @@ def test_v0_3e1k_b7_resume_trop_long_code_un_rien_ecrit_verrou_jamais_pris(
     assert monde.ecriture.appels == []
     assert monde.souvenirs() == []
     assert monde.octets() == monde.attendu
+
+
+# --- Lot « Dettes souvenirs.py » D2, contrat 14 : memoire renommee pendant l'ecriture
+# (registre sophia-v0-3, cadrage expert-domaine ; Q-D2a : le souvenir est laisse).
+
+
+def test_dettes_memoire_renommee_pendant_l_ecriture_est_memoire_retiree_code_un(
+    monde, capfd, monkeypatch
+):
+    ailleurs = monde.tmp / "memoire-ailleurs"
+    vrai_link = os.link
+    renommee = []
+
+    def link(*a, **k):
+        vrai_link(*a, **k)
+        os.rename(monde.memoire, ailleurs)
+        renommee.append(True)
+
+    def ecrire_et_renommer(*a, **k):
+        # `os.link` remplace pour cet appel seul : rien d'autre n'en voit l'effet.
+        with monkeypatch.context() as m:
+            m.setattr(os, "link", link)
+            return souvenirs.ecrire_souvenir(*a, **k)
+
+    monde.ecriture.cible = ecrire_et_renommer
+    refus(
+        monde.lancer(capfd),
+        1,
+        "ecriture memoire_retiree, memoire changee pendant l'ecriture, resume a verifier",
+    )
+    assert renommee
+    assert len(monde.ecriture.appels) == 1
+    assert monde.ecriture.verrou_libre == [False]  # appelee sous le verrou
+    assert os.listdir(ailleurs) == [f"{DATE}_{SESSION}.json"]
+    assert libre(ailleurs) is not False  # verrou rendu
+    assert monde.octets() == monde.attendu
+
+
+def test_h1_memoire_detruite_apres_le_lien_ne_dit_ni_ecrit_ni_perdu_ni_emplacement(
+    monde, capfd, monkeypatch
+):
+    # Regression H1 : `rm -r memoire` juste apres le vrai lien. Le souvenir est
+    # detruit avec le repertoire : le message ne doit rien affirmer sur sa survie.
+    vrai_link = os.link
+
+    def link(*a, **k):
+        vrai_link(*a, **k)
+        for nom in os.listdir(monde.memoire):
+            os.unlink(monde.memoire / nom)
+        os.rmdir(monde.memoire)
+
+    def ecrire_et_detruire(*a, **k):
+        with monkeypatch.context() as m:
+            m.setattr(os, "link", link)
+            return souvenirs.ecrire_souvenir(*a, **k)
+
+    monde.ecriture.cible = ecrire_et_detruire
+    code, out, err = monde.lancer(capfd)
+    assert not monde.memoire.exists()
+    assert list(monde.tmp.rglob(f"{DATE}_{SESSION}.json")) == []
+    assert (code, out) == (1, "")
+    assert err == (
+        PREFIXE
+        + "ecriture memoire_retiree, memoire changee pendant l'ecriture, resume a verifier\n"
+    )
+    assert "ecrit" not in err.replace("ecriture", "")
+    assert "perdu" not in err
+    assert "hors" not in err and "dans" not in err  # aucun emplacement
+
+
+# --- Correctif P2 : apres publication, aucun message n'affirme l'emplacement ------
+
+
+def _apres_vrai_link(monde, monkeypatch, action, apres=None):
+    vrai_link = os.link
+
+    def link(*a, **k):
+        vrai_link(*a, **k)
+        action()
+
+    def ecrire(*a, **k):
+        try:
+            with monkeypatch.context() as m:
+                m.setattr(os, "link", link)
+                return souvenirs.ecrire_souvenir(*a, **k)
+        finally:
+            if apres is not None:
+                apres()
+
+    monde.ecriture.cible = ecrire
+
+
+def _nom_souvenir_ecrit() -> str:
+    return f"{DATE}_{SESSION}.json"
+
+
+def test_p2_memoire_reconstruite_avec_son_contenu_est_memoire_retiree_et_la_relance_rend_trois(
+    monde, capfd, monkeypatch
+):
+    # Regression P2-1 : `cp -a ; rm -r ; mv` apres le lien. Le souvenir est bien
+    # dans `memoire` : le message ne le dit pas « hors memoire ».
+    def reconstruire():
+        neuf = monde.tmp / "memoire.neuf"
+        shutil.copytree(monde.memoire, neuf, copy_function=shutil.copy2)
+        shutil.rmtree(monde.memoire)
+        os.rename(neuf, monde.memoire)
+
+    _apres_vrai_link(monde, monkeypatch, reconstruire)
+    refus(
+        monde.lancer(capfd),
+        1,
+        "ecriture memoire_retiree, memoire changee pendant l'ecriture, resume a verifier",
+    )
+    assert monde.souvenirs() == [_nom_souvenir_ecrit()]
+    monde.ecriture.cible = souvenirs.ecrire_souvenir
+    appels = len(monde.faux.appels)
+    refus(monde.lancer(capfd), 3, "session deja resumee")
+    assert len(monde.faux.appels) == appels  # pas de nouvel appel au modele
+
+
+def test_p2_memoire_renommee_puis_parent_ferme_est_controle_panne_eacces(
+    monde, capfd, monkeypatch
+):
+    # Regression P2-2 : le souvenir est dans `memoire.old`, pas dans `memoire`.
+    def deplacer_fermer():
+        os.rename(monde.memoire, monde.tmp / "memoire.old")
+        os.chmod(monde.tmp, 0)
+
+    _apres_vrai_link(
+        monde,
+        monkeypatch,
+        deplacer_fermer,
+        apres=lambda: os.chmod(monde.tmp, 0o700),
+    )
+    try:
+        resultat = monde.lancer(capfd, verrou=False)
+    finally:
+        os.chmod(monde.tmp, 0o700)
+    refus(
+        resultat,
+        1,
+        "ecriture controle_panne EACCES, memoire incertaine apres publication, "
+        "resume a verifier",
+    )
+    assert os.listdir(monde.tmp / "memoire.old") == [_nom_souvenir_ecrit()]
+
+
+def test_p2_interruption_pendant_le_controle_final_publie_et_la_relance_rend_trois(
+    monde, capfd, monkeypatch
+):
+    # Regression P2-3 : SIGINT apres le `fsync` du repertoire, pendant le controle
+    # final (aucun retrait n'a lieu) : souvenir publie, `interrompu, relancer`.
+    vrai_stat = os.stat
+
+    def stat(chemin, *a, **k):
+        if os.fspath(chemin) == os.fspath(monde.memoire) and (
+            k.get("follow_symlinks") is False
+        ):
+            signal.raise_signal(signal.SIGINT)
+        return vrai_stat(chemin, *a, **k)
+
+    def ecrire(*a, **k):
+        with monkeypatch.context() as m:
+            m.setattr(os, "stat", stat)
+            return souvenirs.ecrire_souvenir(*a, **k)
+
+    monde.ecriture.cible = ecrire
+    refus(monde.lancer(capfd), 1, "interrompu, relancer")
+    assert monde.souvenirs() == [_nom_souvenir_ecrit()]
+    monde.ecriture.cible = souvenirs.ecrire_souvenir
+    refus(monde.lancer(capfd), 3, "session deja resumee")
+
+
+# --- Correctif P3 : memoire renommee AVANT le lien (apres la reouverture) ---------
+
+
+def test_p3_memoire_renommee_avant_le_lien_est_memoire_retiree_code_un(
+    monde, capfd, monkeypatch
+):
+    ailleurs = monde.tmp / "memoire-ailleurs"
+    vrai_fsync = os.fsync
+    renommee = []
+
+    def fsync(fd):
+        vrai_fsync(fd)
+        if not renommee:  # premier fsync : celui du temporaire, avant le lien
+            os.rename(monde.memoire, ailleurs)
+            renommee.append(True)
+
+    def ecrire_et_renommer(*a, **k):
+        with monkeypatch.context() as m:
+            m.setattr(os, "fsync", fsync)
+            return souvenirs.ecrire_souvenir(*a, **k)
+
+    monde.ecriture.cible = ecrire_et_renommer
+    refus(
+        monde.lancer(capfd),
+        1,
+        "ecriture memoire_retiree, memoire changee pendant l'ecriture, resume a verifier",
+    )
+    assert renommee
+    assert len(monde.ecriture.appels) == 1
+    assert os.listdir(ailleurs) == [f"{DATE}_{SESSION}.json"]

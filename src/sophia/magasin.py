@@ -385,19 +385,31 @@ def _ouvrir_sorties(sorties: Path) -> int:
     return descripteur
 
 
-def _lier_sortie(repertoire: int, nom: str, octets: bytes) -> CodePublication | None:
+def _lier_sortie(
+    repertoire: int, nom: str, octets: bytes
+) -> tuple[CodePublication, int | None] | None:
     """Lie dans `repertoire`, sous `nom`, un fichier 0400 qui porte `octets`.
 
-    Rend `None` si publie, sinon le code de refus. Forme de `depot._publier`
-    (`O_TMPFILE` cree dans le repertoire, lie par `/proc/self/fd` avec
-    `dst_dir_fd` et `follow_symlinks=True`), sans reprise de son commentaire de
-    mesure : voir `depot._publier`. Apres un lien reussi, la fermeture du temporaire
-    et la synchronisation du repertoire sont couvertes ensemble : une `OSError` de
-    l'une ou de l'autre, comme toute autre exception (interruption comprise), retire
-    le nom (au mieux) ; l'`OSError` devient `ECRITURE`, toute autre exception est
-    relancee. Une fermeture qui echoue sur un chemin deja en refus ne remplace pas
-    ce refus. Fenetre non couverte : une interruption entre `os.link` et la sortie
-    du `try` interne (instructions suivantes ; non mesuree).
+    Rend `None` si publie, sinon `(code, errno)` : l'errno de l'`OSError` de l'etape
+    en cause pour `ECRITURE` (ouverture du temporaire, ecriture, `fchmod`, `fsync`,
+    lien, fermeture du temporaire apres lien, synchronisation du repertoire), `None`
+    pour `PRESENTE` (`nom` existe deja : rien n'est touche). Jamais `SORTIES`. Forme
+    de `depot._publier` (`O_TMPFILE` cree dans le repertoire, lie par
+    `/proc/self/fd` avec `dst_dir_fd` et `follow_symlinks=True`), sans reprise de son
+    commentaire de mesure : voir `depot._publier`. Appelants : `publier_sortie` et
+    `souvenirs.ecrire_souvenir`. Apres un lien reussi, la fermeture du temporaire et
+    la synchronisation du repertoire sont couvertes ensemble : une `OSError` de l'une
+    ou de l'autre, comme toute autre exception (interruption comprise), retire le
+    nom au mieux ; si ce retrait echoue aussi, le nom reste publie alors que
+    l'appelant recoit `ECRITURE` (heritage, non corrige ici). L'`OSError` devient
+    `ECRITURE`, toute autre exception est relancee. Une fermeture qui echoue sur un
+    chemin deja en refus ne remplace pas ce refus. Fenetre non couverte : entre le
+    retour d'`os.link` et la fin du `try` interne, une exception
+    (`KeyboardInterrupt`) traverse le `finally` sans atteindre le retrait et laisse
+    le nom publie (mesure 2026-11-15 par `souvenirs.ecrire_souvenir`, alors sur une
+    copie de cette sequence : passe hostile 1 V0-3b, repro a3, SIGINT juste apres le
+    lien, la reprise rend `PRESENT`) ; le fichier publie est alors complet et
+    synchronise.
     """
     try:
         temporaire = os.open(
@@ -406,9 +418,12 @@ def _lier_sortie(repertoire: int, nom: str, octets: bytes) -> CodePublication | 
             MODE_SORTIE,
             dir_fd=repertoire,
         )
-    except OSError:
-        return CodePublication.ECRITURE
-    code: CodePublication | None = None
+    except OSError as erreur:
+        return CodePublication.ECRITURE, erreur.errno
+    refus: tuple[CodePublication, int | None] | None = None
+    # Pas `_fermer` : il ne rend pas l'errno de la fermeture, cause de l'`ECRITURE`.
+    ferme = True
+    fermeture: int | None = None
     try:
         ecrire_tout(temporaire, octets)
         os.fchmod(temporaire, MODE_SORTIE)
@@ -420,16 +435,19 @@ def _lier_sortie(repertoire: int, nom: str, octets: bytes) -> CodePublication | 
             follow_symlinks=True,
         )
     except FileExistsError:
-        code = CodePublication.PRESENTE
-    except OSError:
-        code = CodePublication.ECRITURE
+        refus = CodePublication.PRESENTE, None
+    except OSError as erreur:
+        refus = CodePublication.ECRITURE, erreur.errno
     finally:
-        ferme = _fermer(temporaire)
-    if code is not None:
-        return code
+        try:
+            os.close(temporaire)
+        except OSError as erreur:
+            ferme, fermeture = False, erreur.errno
+    if refus is not None:
+        return refus
     try:
         if not ferme:
-            raise OSError
+            raise OSError  # la cause rapportee est `fermeture`, pas cette erreur.
         os.fsync(repertoire)
     except BaseException as erreur:
         try:
@@ -438,8 +456,8 @@ def _lier_sortie(repertoire: int, nom: str, octets: bytes) -> CodePublication | 
             pass
         if not isinstance(erreur, OSError):
             raise
-        code = CodePublication.ECRITURE
-    return code
+        refus = CodePublication.ECRITURE, erreur.errno if ferme else fermeture
+    return refus
 
 
 def publier_sortie(sorties: Path, nom: str, sortie: Mapping[str, object]) -> str:
@@ -465,11 +483,11 @@ def publier_sortie(sorties: Path, nom: str, sortie: Mapping[str, object]) -> str
         raise PublicationRefusee(CodePublication.ECRITURE)
     descripteur = _ouvrir_sorties(sorties)
     try:
-        code = _lier_sortie(descripteur, publie, octets)
+        refus = _lier_sortie(descripteur, publie, octets)
     finally:
         _fermer(descripteur)
-    if code is not None:
-        raise PublicationRefusee(code)
+    if refus is not None:
+        raise PublicationRefusee(refus[0])
     return publie
 
 
