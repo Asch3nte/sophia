@@ -1,16 +1,14 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-20. **Etat present** : V0-3 EN COURS ; V0-3b, c, d1, d2a, d2b, e1, **e2** (PR #64, 3742a22),
-> f1, f2 fusionnes, **aucun deploye** ; V0-3a clos. Reste ouvert de V0-3 : mesures VM de V0-3d2b (a) et Q-C `RESUME_MAX`
-> (mesure de vrais souvenirs), restes de V0-3e (voir « Restes ouverts de V0-3e »), puis le deploiement de V0-3d/e (aucun
-> hook ne porte `--memoire` en version fusionnee). **La VM porte la branche V0-3e2 @05d2e67 (code identique a main pour
-> ce lot), `valeurs_et_style.md` pose (gabarit)**. V0-3d deployable (correctif F_SEAL fusionne, PR #60). Quota
-> hebdomadaire revenu (ne bloque plus que V0-3d2b (a)). Chantier « Outil de rotation root du journal » ouvert : rotation
-> du journal INTERDITE d'ici la.
-> V0-2 : code entierement fusionne (PR #1 a #40), non deploye pour SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3 ; **la VM est a
-> main@a0b042d** (moteur 2.1.322 ; managed inchange, 6365e908...). Miroir F2 (`DISABLE_AUTOUPDATER` dans
-> managed) : a la personne. Ouverts hors lot : residus a..d de l'horloge injectable, banc instable
-> `test_arrets_du_terminal` (residu non explique, PR #71 fusionnee ; voir « Autres »).
+> Mis a jour le 2026-11-21. **Etat present** : **la VM porte main@6f1b210** (installe le 2026-11-20 23:51 CET, roue sha256
+> 23c2f0d7..., controles tous verts, registre `sophia-v0-3.md` « Deploiement main@6f1b210 sur la VM »). **Sont deployes** :
+> tout V0-2 (SL4b2b..f, SL5a, SL5b1, SL5b2, c1..c3) et tout V0-3 fusionne (b, c, d1, d2a, d2b + correctif F_SEAL, e1, e2,
+> f1, f2) ; les hooks portent `--memoire`. Roue de retour 05d2e67 gardee sous `/opt/sophia-roues/` ; **retour a a0b042d
+> impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). **Lot en cours : « mesures VM post-deploiement »**
+> (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera `repertoire` avant),
+> jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation du journal INTERDITE
+> d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; residus a..d de l'horloge injectable, banc
+> instable `test_arrets_du_terminal` (voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -36,27 +34,29 @@
     (`/srv/sophia/valeurs_et_style.md`). Q7b commande `sophia-oublier <id>`, oubli journalise
     sans contenu. E1 : accents permis a l'ecriture ; `_citer` en `ensure_ascii=False` (le canal
     SessionStart echappe deja en ASCII). E2 : cout d'echappement R7 accepte.
-  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1, d2a et d2b fusionnes, non deployes). **V0-3e**
-    reinjection, **decoupee en e1 (fusionne, PR #62, non deploye) / e2 (fusionne, PR #64, non deploye)** (voir « Restes ouverts de V0-3e »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
+  - **V0-3d** resumeur + `sophia-resumer`, decoupe en d1 / d2a / d2b (b, c, d1, d2a et d2b fusionnes, **deployes** le 2026-11-20, main@6f1b210). **V0-3e**
+    reinjection, **decoupee en e1 (fusionne, PR #62, deploye) / e2 (fusionne, PR #64, deploye)** (voir « Restes ouverts de V0-3e »). **V0-3f** : f1 (valeurs/style hors paquet) et f2 (`sophia-oublier`)
     fusionnes.
-    - **V0-3d2a** (oubli anticipe) : PR #56 (638a955, 2026-11-17) integree a main, **non deploye** ; entree
+    - **V0-3d2a** (oubli anticipe) : PR #56 (638a955, 2026-11-17) integree a main, **deploye** (2026-11-20) ; entree
       archivee. L'attente du verrou memoire (10 s) a ete mesuree sur la VM le 2026-11-18 : ~0,5 s
       avec une fenetre de 4 Mio (voir d2b). Rotation du journal INTERDITE : voir le chantier « Outil de
       rotation root du journal » (section A faire), inchange.
-    - **V0-3d2b** (commande `sophia-resumer`) : PR #58 (2e874d4, 2026-11-18) integree a main, **NON DEPLOYE** ;
+    - **V0-3d2b** (commande `sophia-resumer`) : PR #58 (2e874d4, 2026-11-18) integree a main, **deploye** (2026-11-20) ;
       entree archivee. **Le code ne s'importait pas sur le Python de la VM : correctif F_SEAL
-      fusionne (PR #60, 48f3827), non deploye ; son deploiement rejoint celui de V0-3d.** Reste ouvert :
-      - **(a) Mesures VM restantes**, a relancer apres le deploiement de V0-3d (correctif F_SEAL inclus) **et** apres le
-        2026-11-20 19:00 (limite hebdomadaire du compte sophia : 429, 0 jeton) : bout en bout `sophia-resumer`
-        code 0 avec souvenir ecrit ; depot git a marqueur en ancetre du cwd avec/sans
-        `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` (la detection du depot est mesuree, la presence du
-        gitStatus dans le prompt ne s'observe que par la reponse du modele) ; `ultracode` dans un
-        tour (init identique avec/sans, effet sur le tour non mesure). **`CLAUDE_MDS` : geste de la
-        personne** (poser un marqueur dans `/srv/sophia/config/CLAUDE.md`, puis separement
-        `/etc/claude-code/CLAUDE.md`, un agent de mesure lance un `-p` avec/sans la variable, la
-        personne retire les fichiers ; procedure au registre sophia-v0-3, « Mesures VM V0-3d2b »,
-        « Gestes proposes a la personne » ; `_ouvrir_config` refuse deja un `config_dir/CLAUDE.md`,
-        la mesure ne vaut que pour la ceinture).
+      fusionne (PR #60, 48f3827) et deploye le 2026-11-20 (main@6f1b210).** Reste ouvert :
+      - **(a) Mesures VM restantes** — **PASSE 1 FAITE le 2026-11-21** (registre sophia-v0-3, « Mesures VM V0-3d2b (a),
+        passe 1 ») : faux serveur local, 0 appel au modele pour A2, A3, A4a. **Reste ouvert** :
+        - **A2** (depot git a marqueur, `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`) : MESURE le 2026-11-21, conforme
+          (marqueur absent avec la variable, present sans). Faux serveur, 0 appel.
+        - **A4a** (`CLAUDE_CODE_DISABLE_CLAUDE_MDS`, config temporaire) : MESURE le 2026-11-21, conforme.
+          **A4b** (`/etc/claude-code/CLAUDE.md`) reste un geste de la personne, prevu pendant P-1.
+        - **A3** (`ultracode`) : non discriminant par faux serveur (le declencheur n'est vu dans aucun cas, meme sans
+          la variable). **Decision de la personne (2026-11-21)** : pas de repli avec le vrai modele ; residu inscrit,
+          la variable reste posee par precaution.
+        - **A1** (bout en bout `sophia-resumer`, session 3984a642) : **ECHEC** le 2026-11-21. rc 1, `resume souvenir
+          trop_long`, 1 appel haiku paye, rien d'ecrit, journal inchange. Relance rc 3 NON verifiee. **Decision de la
+          personne (2026-11-21)** : ouvrir d'abord le lot de code « Resume trop long » (section A faire, « v0 — lots »),
+          puis refaire A1.
       - **(b) Nettoyage par la personne** des deux repertoires vides (0775) de d1 sous
         `/srv/sophia/config/projects/` (origine etablie : mesures VM de d1 sans
         `CLAUDE_CODE_DISABLE_AUTO_MEMORY` ; `sophia-resumer` n'en cree pas) :
@@ -64,6 +64,8 @@
         /srv/sophia/config/projects/-tmp-tmp-2m7GQTf50N-cwd
         /srv/sophia/config/projects/-tmp-mesL12-EJzE1J-cwd/memory
         /srv/sophia/config/projects/-tmp-mesL12-EJzE1J-cwd`.
+        Restent aussi sur la VM (constat 2026-11-21) : `mesure-sl5b fin`, `/tmp/sophia-0.1.0-py3-none-any.whl` et
+        `/tmp/valeurs_et_style.exemple.md`.
       - **(c) Dette de testabilite** : `main` de `resumer.py` sans point d'injection (bancs par
         remplacement de noms importes dans `sophia.resumer`, dont `datetime` et `os`).
       - Recreation/report du journal et restauration ZFS : decisions P1/P2, renvoyees au chantier
@@ -76,8 +78,8 @@
       cwd vide dedie + regle des ancetres) ; journal = liste d'oubli + oubli anticipe (d2a) ;
       recos de l'expert retenues (session explicite, rattachement par index de tour, refus en
       stderr + code, pas de fenetre, verrou memoire en d2a, oubli definitif, session reprise = residu).
-  - **Restes de V0-3c** (V0-3c fusionne, PR #51, main@40255f6 ; non deploye) :
-    - **Constat a verifier (mesure VM V0-3e2, 2026-11-20), V0-3c/V0-3d** : sous Remote Control, les tours de la personne venus du telephone ont
+  - **Restes de V0-3c** (V0-3c fusionne, PR #51, main@40255f6 ; deploye le 2026-11-20) :
+    - **Constat a verifier (mesure VM V0-3e2, 2026-11-20), V0-3c/V0-3d ; inscrit au lot « mesures VM post-deploiement »** : sous Remote Control, les tours de la personne venus du telephone ont
       `promptSource=queued`, `origin.kind=human`, `turnOrigin=human`. Realite dans `src/sophia/transcription_claude_code.py` : `SOURCES_HUMAINES`
       = {`typed`, `queued`} accepte ces lignes `user` ; seule la piece jointe `queued_command` (`_controler_piece_jointe`) est refusee (`FORME`)
       sans `origin.kind` non humain. Non mesure : si une session pilotee depuis le telephone ecrit aussi des pieces jointes `queued_command`
@@ -105,10 +107,10 @@
       enqueue non traite ; ligne `<synthetic>` controlee sur message/content seulement ; aucune
       passe de mutation ; claude-security non lance sur V0-3c (choix de l'orchestrateur, deux
       passes adverses faites).
-  - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; non deploye) :
-    - **O1** : la liste d'oubli (journal) et l'oubli anticipe sont fusionnes en V0-3d2a (PR #56, non
-      deploye) ; la consultation par le resumeur date de d2b (PR #58, non deploye ; residu de
-      resurrection : un souvenir oublie peut etre recree par un resumeur ancien tant que d2b n'est pas deploye).
+  - **Restes de V0-3f2** (fusionne, PR #46, dfb32a3 ; deploye le 2026-11-20) :
+    - **O1** : la liste d'oubli (journal) et l'oubli anticipe sont fusionnes en V0-3d2a (PR #56,
+      deploye) ; la consultation par le resumeur date de d2b (PR #58, deploye ; le residu de
+      resurrection par un resumeur ancien ne vaut plus depuis le deploiement du 2026-11-20).
     - **(personne, geste)** effacement reel : snapshots du NAS a purger (`docs/EXPLOITATION.md`
       §3.13) ; l'oubli du code ne retire pas les copies de snapshot.
     - Residus declares : lien pose entre `stat` et `unlink` non signale ; avertissement emis
@@ -117,7 +119,7 @@
       `ecrire_souvenir` concurrent apres la derniere relecture non detecte.
     - Non prouve : copie d'un autre proprietaire, vrais SIGTERM/SIGHUP, stdout reellement ferme,
       priorite des refus combines ; aucune passe de mutation.
-  - **Restes de V0-3f1** (fusionne, PR #44, bdda8d0 ; non deploye) :
+  - **Restes de V0-3f1** (fusionne, PR #44, bdda8d0 ; deploye le 2026-11-20) :
     - **(personne, geste)** poser `/srv/sophia/valeurs_et_style.md` (`docs/EXPLOITATION.md`
       §3.12) et ajouter `--valeurs-et-style` a la ligne de lancement sur la VM AVANT
       deploiement : le lanceur refuse de demarrer sans.
@@ -131,17 +133,16 @@
     - **V0-3a, echantillons complementaires** (sous-agents, compaction auto, images, autres
       versions du moteur) : non vus. `mesure-sl5b fin` (supprime les transcriptions) est de
       nouveau possible, a la personne, le releve J+1 etant clos.
-    - **V0-3d2b** (fusionne, PR #58, 2e874d4 ; non deploye) : `sophia-resumer` appelle `ecrire_souvenir` et
+    - **V0-3d2b** (fusionne, PR #58, 2e874d4 ; deploye le 2026-11-20) : `sophia-resumer` appelle `ecrire_souvenir` et
       n'arme aucune alarme (SIGALRM) : la fenetre post-link reste a revoir si une alarme est
       ajoutee ; course PRESENT entre deux dates resolue en doublon : deux resumes simultanes de la
       meme session sont documentes (EXPLOITATION §3.14, Limites connues), a mesurer en vrais
       processus sur la VM (non mesure).
-    - **V0-3e1** (fusionne, PR #62, c8483e0 ; **non deploye**, son deploiement rejoint celui de V0-3d ; aucun hook
-      ne porte encore `--memoire`) : residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre
+    - **V0-3e1** (fusionne, PR #62, c8483e0 ; **deploye** le 2026-11-20 ; les hooks portent `--memoire`) : residus declares (EXPLOITATION, bloc `--memoire`) : N1 (echeance 2 s contre
       verrou du journal, deux hooks concurrents : silence possible), N3 (errno perdu, `memoire_panne` unique), K4
       (perte marginale d'un souvenir de cout echappe dans (3851, ~3854]), `Souvenir` fabrique par
       `object.__new__` non revalide par `ecrire_souvenir` (C3, non atteint par `src`).
-    - **Restes ouverts de V0-3e** (V0-3e2 fusionne, PR #64, 3742a22 ; non deploye : la VM porte la branche @05d2e67, code identique, `valeurs_et_style.md` pose en gabarit ; aucun hook ne porte encore `--memoire` en version fusionnee) :
+    - **Restes ouverts de V0-3e** (V0-3e2 fusionne, PR #64, 3742a22 ; **deploye** le 2026-11-20 avec main@6f1b210 ; `valeurs_et_style.md` pose en gabarit ; les hooks portent `--memoire`) :
       - Residu « compact » (EXPLOITATION) : le resume de compaction peut PARAPHRASER l'injection precedente (observe) ; poids reel avec de vrais souvenirs non mesure (memoire vide lors des mesures).
       - Ordre des deux hooks `SessionStart` non stable, separation par ligne vide : ACCEPTES (decision de la personne, 2026-11-19), rien a faire.
       - **Q-F non** (decision de la personne) : la relecture ne filtre pas par `sessions_oubliees` ; a rouvrir avec l'outil de rotation du journal.
@@ -149,7 +150,7 @@
       - Constat `queued_command` sous Remote Control : a verifier, voir « Restes de V0-3c ».
       - Hors lot, inscrits dans « Autres » : frontiere UTF-8/locale pour Lecteur et resumeur, messages citant un chemin, mode 0500 non documente, fixture de locale.
     - **Q-C `RESUME_MAX`** (2000 aujourd'hui) : **en attente** d'une mesure de 3 a 5 vrais souvenirs sur la
-      VM (apres 2026-11-20 19:00 et deploiement F_SEAL) ; decision avant le premier souvenir reel deploye.
+      VM (apres 2026-11-20 19:00 ; deploiement F_SEAL fait) ; inscrite au lot « mesures VM post-deploiement » ; decision avant le premier souvenir reel.
       Elle ne regle plus K1 (ferme par `RENDU_MAX`) mais le nombre de souvenirs injectes (rec. 800 ; garder
       2000 defendable si mediane <= 1300 o). Effet connu a traiter avec elle : un resume trop long (~620
       car. accentues + positions) est refuse `TROP_LONG` **apres** l'appel paye au modele, le schema du
@@ -161,11 +162,23 @@
     - Zone de risque `souvenirs.py` a declarer au manifeste ; grammaire du `session_id` source
       a confirmer sur la VM ; `ecrire_souvenir` sans controle `MEMOIRE_RETIREE`.
 
-- **V0-2 : deploiement et mesures** — code entierement dans main (PR #1 a #40), reste le deploiement, les
-  gestes et les mesures. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
-  Dans main, **NON deployes** : SL4b2b..f (PR #20, #22, #23, #25, #26, #28), SL5a (PR #30), SL5b1 (PR #32),
-  SL5b2 (PR #34), V0-2c c1 (PR #37), c2 (PR #38), c3 (PR #40) ; la VM reste a main@a0b042d (en-tete).
-  Ouvert (audit exterieur du 2026-11-18, ce qui suit le detaille) : deploiement groupe ; gestes root §3.10
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6f1b210). Rien
+  mesure encore sauf mention. Composantes :
+  - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
+    de la personne) ; **A1 en ECHEC** (`trop_long`), a refaire apres le lot de code « Resume trop long » ; A4b geste de la
+    personne pendant P-1 ; detail sous V0-3d2b.
+  - Q-C `RESUME_MAX` : mesure de 3 a 5 vrais souvenirs.
+  - Constat `queued_command` sous Remote Control (voir « Restes de V0-3c »).
+  - Mesures « Avant deploiement SL5b2 » de EXPLOITATION §5 : P3 (10 000 sorties), fd 1 du crochet sous Bun, crochet tue ou
+    expire, mode « auto » contre `MODES_REFUSES` ; `PushNotification` : dans le deny gere, reste a savoir s'il passe hors
+    crochets. Q-D (`/clear` depuis le telephone) : MESURE le 2026-11-20, OUI.
+  - M-S1 : partiellement observe (cles de l'entree non relevees) ; M-J1..M-J3, cgroup, V8, D2, `st_nlink` apres `rmdir` :
+    voir « V0-2 : deploiement et mesures ».
+
+- **V0-2 : deploiement et mesures** — code entierement dans main (PR #1 a #40) ; **DEPLOYE le 2026-11-20 (main@6f1b210)** :
+  SL4b2b..f (PR #20, #22, #23, #25, #26, #28), SL5a (PR #30), SL5b1 (PR #32), SL5b2 (PR #34), V0-2c c1 (PR #37), c2 (PR #38),
+  c3 (PR #40). Restent les gestes et les mesures. Garde-fous, gestes root et maintenance : `docs/EXPLOITATION.md`.
+  Ouvert (audit exterieur du 2026-11-18, ce qui suit le detaille) : gestes root §3.10
   (avant le 1er vidage), §3.11 (jeton, facultatif), SL4b2f (`sophia-deposer` vide la boite) ; mesures cgroup,
   V8, D2, M-J1..M-J3, M-S1, `st_nlink` apres `rmdir` ; claude-security non lance sur c1, c2, c3 ; mutation de
   c3 ; acceptation des residus EXPLOITATION §1 ; dette (`_publier` duplique `magasin._lier_sortie`, SF3,
@@ -324,8 +337,8 @@
       residuels et des gestes de deploiement (aucun code a ecrire). Decoupe le 2026-11-12 en
       SL4b2a..f (registre `sophia-sl4b2.md`). **a** PR #18 (a0b042d), deploye et mesure ; **b**
       PR #20 (052611f), **c** PR #22 (8e690c9), **d** PR #23 (1a2c2b4), **d-suite** PR #25
-      (0e10b20), **e** PR #26 (merge 2559f9a), **f** PR #28 (merge 176fb02) : b..f non
-      deployes (VM a main@a0b042d). claude-security FAIT le 2026-11-13 sur l'ensemble de SL4b2
+      (0e10b20), **e** PR #26 (merge 2559f9a), **f** PR #28 (merge 176fb02) : b..f
+      deployes le 2026-11-20 (VM a main@6f1b210). claude-security FAIT le 2026-11-13 sur l'ensemble de SL4b2
       (a240370..921d6ba) : 0 finding, verified. Decisions B1 a B11 et D2 : voir residuels.
       - **Residuels de SL4b2d** (lot fusionne, PR #23, 1a2c2b4 ; registre `sophia-sl4b2.md`) :
         - **`ecriture` persistante + relances** : orphelins signales sans borne (+N par vidage,
@@ -376,7 +389,7 @@
         - un futur patch de `lanceur._cause/_resoudre/_present` n'atteindrait plus `disjonction` ;
         - la garde « feuille » verifie l'absence d'import `sophia`, pas l'origine stdlib des
           autres imports.
-      - **Residuels de SL4b2e** (lot fusionne, PR #26, 2559f9a ; non deploye) :
+      - **Residuels de SL4b2e** (lot fusionne, PR #26, 2559f9a ; deploye le 2026-11-20) :
         - **acceptes** : E4 (horloge geometrique) ; KeyboardInterrupt asynchrone avant le
           `try`/`finally` et dans le `finally` avant `os.close` de `reprise.py`, et entre
           `prendre_verrou` et le `try` de `_revalider` (`preparer_lecteur`, `lecteur_claude_code.py`) :
@@ -386,17 +399,17 @@
           (rl tenu tant que la reprise est arretee) ;
         - **gestes VM non faits** (a la personne) : constat managed (`/etc/claude-code`), geste
           root §3.10, reinstallation sous `/opt`.
-      - **Residuels de SL4b2f** (lot fusionne, PR #28, merge 176fb02, 2026-11-13 ; **non deploye**
+      - **Residuels de SL4b2f** (lot fusionne, PR #28, merge 176fb02, 2026-11-13 ; **deploye** le 2026-11-20
         ; claude-security sur SL4b2 entier FAIT, 0 finding, verified) :
         - **ATTENTION, forme de `sophia-deposer` changee** : 7 options requises ; l'ancienne
           forme -> code 2. Commande `sophia.declenchement:point_d_entree`.
-        - **gestes VM avant deploiement de b..f (Q9, a la personne)** : geste root §3.10
+        - **gestes VM de b..f (Q9, a la personne ; deploiement fait, §3.10 NON fait : `sophia-deposer` refusera `repertoire` avant)** : geste root §3.10
           (quarantaine), constat managed (`/etc/claude-code` 0755 root, `managed-settings.json`
           0644 root sha256 6365e908 attendu, seule autre entree toleree
           `managed-settings.json.avant-d20` ; refaire avec invocation et vidage reels), mesure
           link boite -> quarantaine, reinstallation `/opt` ; **f est le premier lot ou chaque
           depot lance une lecture**.
-        - **mesures apres deploiement** : gel cgroup v2 (`/proc/<pid>/cgroup` d'un
+        - **mesures apres deploiement (deploiement fait le 2026-11-20, a mesurer)** : gel cgroup v2 (`/proc/<pid>/cgroup` d'un
           `sophia-deposer` lance par sudo depuis `systemd-run --user --scope bash` ; si atteignable
           = C2) ; V8 prolongee (mesure du crochet apres deploiement) ; **D2 reste a decider
           apres deploiement** (mesure du journal VM : B1 strict, `autre_document` seul).
@@ -405,7 +418,7 @@
           par sudo (SIGTERM, SIGUSR1, SIGALRM) pendant un `-p` comptent un essai ; SIGSTOP (compte
           sophia/root) ; `KeyboardInterrupt` asynchrone P2-1 (y compris Ctrl-Z dans cette
           fenetre) ; messages de `reprise._rendre` sans prefixe ; E3/E5 (C6).
-      - **Residuels de SL4b2c** (lot fusionne, PR #22, 8e690c9, non deploye ; registre `sophia-sl4b2.md`) :
+      - **Residuels de SL4b2c** (lot fusionne, PR #22, 8e690c9, deploye le 2026-11-20 ; registre `sophia-sl4b2.md`) :
         - **acceptes, hors correctif** : TOCTOU stat->unlink (exige les droits du compte) ;
           SIGKILL/`KeyboardInterrupt` entre `commencer_essai` et `solder_essai` : l'essai compte
           (B7) ; `solder` SYSTEMIQUE dont l'ouverture echoue (EMFILE, EIO) laisse l'essai use ;
@@ -413,7 +426,7 @@
           relecture (geste proscrit en prose §3.10, non empeche) ; `ln` boite -> quarantaine par
           le compte : idem, proscrit ; EINVAL -> REPERTOIRE accepte ; `_sans_chemin` hors
           fonction decoree (banc R5 le garde) ;
-        - **gestes VM** (au deploiement, a la personne) : geste root §3.10 (`install -d -o sophia
+        - **gestes VM** (deploiement fait le 2026-11-20 ; geste a la personne, non fait) : geste root §3.10 (`install -d -o sophia
           -g sophia -m 0700 /srv/sophia/quarantaine /srv/sophia/quarantaine/essais`, meme FS que
           `/srv/sophia/lecteur`) ; **mesure** « link boite -> quarantaine au compte sophia »
           avant SL4b2f.
@@ -454,9 +467,9 @@
         - acceptes : retour arriere apres une ligne `autre_document` -> l'ancien code voit
           `JournalAltere` (C6) ; profil `document=nom` laisse apres un echec en aval (C6) ;
         - claude-security : fait sur SL4b2 entier (2026-11-13), 0 finding.
-    - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ; non
-      deploye, pas de branchement moteur) ; SL5b1 **livre** (PR #32, 66ab585 ; archive ; non deploye,
-      inerte) ; SL5b2 **livre** (PR #34, e3aa897 ; archive ; non deploye) ; restes ouverts ci-dessous.
+    - **SL5 Lecture des sorties par Sophia** : SL5a **livre** (PR #30, 0995ff2 ; archive ;
+      deploye le 2026-11-20) ; SL5b1 **livre** (PR #32, 66ab585 ; archive ; deploye le
+      2026-11-20) ; SL5b2 **livre** (PR #34, e3aa897 ; archive ; deploye le 2026-11-20) ; restes ouverts ci-dessous.
       claude-security fait sur SL5 entier (2026-11-14 ; SL5a+b1 : 2f3e937..66d3466 ; SL5b2 :
       66ab585..002154b, relecture ciblee du diff) : 0 finding, verified.
       - **Residuels acceptes SL5a** : bail `EAGAIN` fatal au rendu ; `EACCES` LSM ou course
@@ -474,11 +487,11 @@
         impose l'archivage. **Retour arriere de code avant C1** : un journal portant des lignes
         `debut_session` est altere pour le code d'avant (`verifier_chaine`) ; C1 doit preceder tout
         deploiement de C3.
-      - **Mesures VM a faire avant deploiement SL5b2** : nature et partage du fd 1 du crochet sous Bun
+      - **Mesures VM « Avant deploiement SL5b2 » (EXPLOITATION §5), deploiement fait le 2026-11-20 ; decision de la personne (2026-11-20) : a mesurer dans le lot « mesures VM post-deploiement »** : P3, fd 1 du crochet sous Bun, crochet tue ou expire, mode « auto ». Detail : nature et partage du fd 1 du crochet sous Bun
         (sondes `p3/nature.js`, `p3/partage.js`) ; ce que fait le moteur du stdout d'un crochet tue ou
         expire ; P3 : temps du crochet sur 10 000 sorties, bout en bout (< 1 s garder 2 s, 1-2 s a la
         personne, > 2 s perte d'injection) ; `/clear` depuis le telephone declenche-t-il `SessionStart`
-        (Q-D : MESURE le 2026-11-20, OUI : session 6309798b, deux hooks `SessionStart:clear`, deux en-tetes, `debut_session` + `debut_memoire` au journal) ; `PushNotification` sans `PreToolUse` ; `permission_mode` « auto » contre `MODES_REFUSES`
+        (Q-D : MESURE le 2026-11-20, OUI : session 6309798b, deux hooks `SessionStart:clear`, deux en-tetes, `debut_session` + `debut_memoire` au journal) ; `PushNotification` sans `PreToolUse` (dans le deny gere ; reste a savoir s'il passe hors crochets) ; `permission_mode` « auto » contre `MODES_REFUSES`
         sous le lanceur reel (sinon tout `PreToolUse` de sophia refuse) ; mesures locales de la passe 1
         SL5b2 a refaire sur VM sous Remote Control (fd 1 = socket AF_UNIX bloquante ; hook > 10 s).
       - **Restes hors lot (inscrits, non traites)** : hors `SessionStart`, un `permission_mode` non
@@ -572,24 +585,24 @@
       mutation de SL3 sans contrat : `null` dans un enum, ordre de `required`,
       `not sortie`.
   - **V0-2c Connexion longue duree et alertes** — code FUSIONNE en entier (c1 PR #37, c2 PR #38,
-    c3 PR #40), AUCUN deploye ; plus de code a faire : restent le deploiement, les mesures
-    M-J1..M-J3 et M-S1 (a la personne) et les restes ci-dessous. Decoupe en c1, c2, c3. Registre :
+    c3 PR #40) et DEPLOYE le 2026-11-20 ; plus de code a faire : restent les mesures
+    M-J1..M-J3 et M-S1 (M-S1 partiellement observe, voir c2 ; a la personne) et les restes ci-dessous. Decoupe en c1, c2, c3. Registre :
     `/home/aschnt/projets/registres/sophia-v0-2c.md`. Decisions de la personne (2026-11-15) :
     Q1 jeton transmis au Lecteur `-p` seul (sophia-deposer / sophia-reprendre), jamais a la
     session interactive ; Q2 fichier absent -> repli `/login` sans refus (present mais non
     conforme -> refus) ; Q3 alerte `StopFailure` = journal seul ; Q4 fenetre = `fchdir` dans
     `executer` seul, profil par `dir_fd` inscrit comme residu accepte (EXPLOITATION §1). Pas
     de script qui rejoue la connexion interactive.
-    - **c1 jeton** : code dans main (PR #37, merge 2c9daa1 dans main), **non deploye** sur
-      la VM. Reste : claude-security non lance. Residu accepte H1 (SIGINT pendant
+    - **c1 jeton** : code dans main (PR #37, merge 2c9daa1 dans main), **deploye** sur
+      la VM (2026-11-20 ; jeton §3.11 non pose). Reste : claude-security non lance. Residu accepte H1 (SIGINT pendant
       `_effacer_cadres`, inscrit EXPLOITATION §3.11).
-    - **c2 StopFailure** : code dans main (PR #38, merge cb4b8cd), **non deploye** sur la VM
-      (deploiement = journal v3, retour arriere = journal neuf, EXPLOITATION §2.4). Reste : M-S1 a la
-      personne (declencher StopFailure sur la VM, lire le motif de la ligne) ; ecart S4
+    - **c2 StopFailure** : code dans main (PR #38, merge cb4b8cd), **deploye** sur la VM
+      (journal v3, retour arriere = journal neuf, EXPLOITATION §2.4). M-S1 **partiellement observe** : 3 lignes `arret_en_erreur`
+      du 2026-11-18, `erreur=rate_limit`, motif `-`, groupe sans matcher accepte et hook lance ; **cles de l'entree non relevees**. Reste : les cles de l'entree (lire le motif) ; ecart S4
       (`entree_invalide` au lieu de `erreur_interne`) a confirmer par la personne ; residu C4
       documente (EXPLOITATION §2.2) ; claude-security non lance sur c1 ni c2.
-    - **c3 fenetre `dir_fd` du lanceur** : code dans main (PR #40, merge 4f91c49), **non
-      deploye** sur la VM (deploiement c1+c2+c3 a la personne). Restes ouverts : claude-security
+    - **c3 fenetre `dir_fd` du lanceur** : code dans main (PR #40, merge 4f91c49), **deploye**
+      sur la VM (2026-11-20). Restes ouverts : claude-security
       non lance sur c1/c2/c3 ; passe de mutation non faite (aucune porte de mutation au
       manifeste) ; residus non fermes inscrits EXPLOITATION §1 (cwd du `--version` et du `-p`
       Lecteur, profil Lecteur sans ancre, echange+retour avant `executer`, renommage apres
@@ -597,7 +610,7 @@
       masque, fstat/lstat bruts dans `verrou_lecteur`, `prendre_verrou`, `_exiger_prive`,
       `_exiger_verrou_designe`) ; fenetre KeyboardInterrupt avant affectation d'un fd (meme forme
       que le verrou existant).
-  - **V0-2c1, gestes et mesures a la personne** (non faits ; c1 fusionne, non deploye) : pose
+  - **V0-2c1, gestes et mesures a la personne** (non faits ; c1 fusionne et deploye le 2026-11-20) : pose
     du jeton (§3.11 EXPLOITATION) ; mesures M-J1 (`-p` jeton valide / invalide, chercher le
     jeton dans stdout et stderr), M-J2 (Remote Control en interactif avec la variable), M-J3
     (forme : `wc -c`, `grep [^[:graph:]]`) ; pour c2, M-S1 (voir c2).
@@ -620,8 +633,8 @@
   `/srv/sophia/journal` + `journal.jsonl` vide (`+a`, ext4). Details :
   `docs/EXPLOITATION.md` §3. **Reste ouvert** :
   - mise a jour du paquet a refaire a chaque lot fusionne (procedure §3.1, aucune
-    automatisation) : la VM porte main@a0b042d depuis le 2026-11-12 (roue sha256
-    fcfec654..., `--reinstall --no-deps`, §3.1 ; managed inchange). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
+    automatisation) : la VM porte main@6f1b210 depuis le 2026-11-20 (roue sha256
+    23c2f0d7..., `--reinstall --no-deps`, §3.1 ; managed inchange ; avant : main@a0b042d depuis le 2026-11-12). Premier lancement reel du code SL4a1 **FAIT le 2026-11-10** (constat sur
     capture de la personne, commande de `docs/EXPLOITATION.md` §2.5 a six arguments) :
     le moteur demarre en session interactive (2.1.321, Opus 5.5, Claude Pro, `@sophia`,
     `/srv/sophia/run`, mode « don't ask on »), aucun refus du lanceur ; reste non
@@ -702,6 +715,12 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
+- [ ] **Resume trop long** (lot de code, a ouvrir ; NON COMMENCE, decision de la personne du 2026-11-21) : corriger le defaut
+  « un resume trop long est refuse `TROP_LONG` apres l'appel paye, le schema du resumeur ignorant la borne totale »
+  (mesure A1 du 2026-11-21 : rc 1, 1 appel haiku perdu sur la session 3984a642). Lie a Q-C `RESUME_MAX` (effet connu
+  deja decrit sous Q-C dans V0-3, non duplique ici). Ensuite : refaire A1 (V0-3d2b (a)) et verifier la relance rc 3.
+  **Constat annexe a joindre** : quand le modele repond en texte au lieu d'appeler `StructuredOutput`, le moteur sort
+  quand meme rc 0 `success` ; c'est `_sortie` (resumer) qui doit refuser. A verifier dans le code au moment du lot.
 - [ ] **Limite connue de la garde d'import (F_SEAL)** : elle ne couvre que les pannes a l'import, pas un
   attribut manquant utilise a l'appel (ex. `fcntl.F_DUPFD_CLOEXEC` journal.py:846,
   `termios.FIONREAD` lecteur_claude_code.py:1899 ; presents sur la VM aujourd'hui). A garder en tete.
