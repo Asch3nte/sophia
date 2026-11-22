@@ -118,6 +118,20 @@ _VERSION = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?: .*)?", re.AS
 DELAI_VERSION_S = 5.0
 # Intervalle maximal entre deux tentatives de `prendre_verrou` qui attend.
 PAS_VERROU_S = 0.1
+# Attente du verrou du config dir par `ecrire_profil`, lue a chaque appel. Un autre
+# lancement le tient le temps de preparer et refaire son profil d'execution, de
+# balayer et d'ecrire settings.json : mediane 13,41 ms, max 14,83 ms, dont 11,10 ms
+# de `_remplacer_profil` (100 appels, profil reel de 5 fichiers, btrfs ; registre
+# `sophia-balayage-settings`, passe adverse 1).
+ATTENTE_CONFIG_S = 5.0
+# Nom des temporaires de `_ecrire_settings` : `mkstemp(prefix=PREFIXE_SETTINGS)`,
+# suffixe de `tempfile._RandomNameSequence`, 8 caracteres de `[a-z0-9_]` (detail
+# interne de CPython, lu le 2026-11-22 sur 3.14.10 : `characters` et
+# `len(next(...))`). Prefixe propre a Sophia : un `.settings-<8 car.>` que le compte
+# pose lui-meme (copie `.settings-original`, `.settings-20261122`) n'est pas un des
+# notres et n'est jamais retire, pas plus que les temporaires d'avant ce prefixe.
+PREFIXE_SETTINGS = ".sophia-settings-"
+_TEMPORAIRE_SETTINGS = re.compile(r"\.sophia-settings-[a-z0-9_]{8}", re.ASCII)
 SORTIE_VERSION_MAX = 256
 
 ENVIRONNEMENT_CONSERVE = frozenset(
@@ -1059,25 +1073,12 @@ def _verrouiller(
     horloge: Callable[[], float],
     sommeil: Callable[[float], object],
 ) -> None:
-    echeance = horloge() + attente
-    dormi = 0.0
-    while True:
-        try:
-            fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as erreur:
-            maintenant = horloge()
-            # `dormi` borne l'attente meme si `horloge` recule : la somme des
-            # sommeils demandes ne depasse jamais `attente`.
-            if maintenant >= echeance or dormi >= attente:
-                raise VerrouTenu(
-                    f"une session tient deja {chemin.parent} : attendre sa fin, ou "
-                    "donner un autre repertoire d'execution"
-                ) from erreur
-            pas = min(PAS_VERROU_S, echeance - maintenant, attente - dormi)
-            sommeil(pas)
-            dormi += pas
-            continue
-        break
+    tenu = _attendre_flock(descripteur, attente, horloge, sommeil)
+    if tenu is not None:
+        raise VerrouTenu(
+            f"une session tient deja {chemin.parent} : attendre sa fin, ou "
+            "donner un autre repertoire d'execution"
+        ) from tenu
     etat = os.fstat(descripteur)
     if not stat.S_ISREG(etat.st_mode) or etat.st_size != 0:
         raise LancementRefuse(f"verrou qui n'est pas un fichier vide : {chemin}")
@@ -1123,6 +1124,202 @@ def prendre_verrou(
         os.close(descripteur)
         raise
     return descripteur
+
+
+def _attendre_flock(
+    descripteur: int,
+    attente: float,
+    horloge: Callable[[], float],
+    sommeil: Callable[[float], object],
+) -> BlockingIOError | None:
+    """`flock(LOCK_EX | LOCK_NB)` sur `descripteur`, reessaye tant que le verrou est
+    tenu et que l'attente dure ; `None` une fois pris, sinon le dernier
+    `BlockingIOError`. Toute autre erreur de `flock` remonte sans attendre."""
+    echeance = horloge() + attente
+    dormi = 0.0
+    while True:
+        try:
+            fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as erreur:
+            maintenant = horloge()
+            # `dormi` borne l'attente meme si `horloge` recule : la somme des
+            # sommeils demandes ne depasse jamais `attente`.
+            if maintenant >= echeance or dormi >= attente:
+                return erreur
+            pas = min(PAS_VERROU_S, echeance - maintenant, attente - dormi)
+            sommeil(pas)
+            dormi += pas
+            continue
+        return None
+
+
+def verrouiller_config_dir(
+    config_dir: Path,
+    *,
+    attente: float = ATTENTE_CONFIG_S,
+    horloge: Callable[[], float] = time.monotonic,
+    sommeil: Callable[[float], object] = time.sleep,
+) -> int:
+    """Prend le verrou exclusif de `config_dir` et rend son descripteur ; `os.close`
+    le libere.
+
+    Distinct du verrou d'execution : deux lancements a repertoires d'execution
+    distincts peuvent partager un config dir, et le balayage de l'un retirerait le
+    temporaire en vol de l'autre (registre `sophia-balayage-settings`, contrat 1).
+    L'objet verrouille est le repertoire lui-meme, ouvert par `ouvrir_repertoire`
+    (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`) : aucun fichier n'entre dans
+    le config dir. `flock` sur ce descripteur exclut une seconde ouverture du meme
+    repertoire, et survit a `os.scandir` sur lui (mesure le 2026-11-22, Python
+    3.14.10, systeme de fichiers de `/tmp` ; celui de `/srv/sophia` non mesure). La
+    mort du porteur le libere, ses descripteurs fermes (flock(2), documente).
+
+    `attente` : comme `prendre_verrou` (pas `PAS_VERROU_S`, echeance lue une fois,
+    `0` pour un seul essai), validee avant toute ouverture (`TypeError`,
+    `ValueError`). Verrou encore tenu a l'echeance : `VerrouTenu`. Ouverture ou
+    `flock` en echec pour une autre cause : `LancementRefuse`. Une autre exception
+    (`KeyboardInterrupt` pendant le sommeil) traverse, descripteur ferme.
+
+    L'ouverture est dans le `try` qui ferme : une interruption entre elle et
+    l'attente ne laisse pas de descripteur ouvert. Reste ouverte, sans masque de
+    signal (contrat 6), celle qui tombe entre l'`os.open` de `ouvrir_repertoire` et
+    l'affectation de son resultat.
+    """
+    attente = _exiger_attente(attente)
+    descripteur: int | None = None
+    try:
+        try:
+            descripteur = ouvrir_repertoire(config_dir)
+            tenu = _attendre_flock(descripteur, attente, horloge, sommeil)
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"verrou du config dir inutilisable : {config_dir} ({_cause(erreur)})"
+            ) from erreur
+        if tenu is not None:
+            raise VerrouTenu(
+                f"verrou du config dir tenu : {config_dir} : un autre lancement y "
+                "ecrit, reessayer"
+            ) from tenu
+    except BaseException as erreur:
+        if descripteur is not None:
+            _fermer_sans_masquer(descripteur, erreur)
+        raise
+    return descripteur
+
+
+@dataclass(frozen=True)
+class Balayage:
+    """Bilan de `balayer_settings_orphelins`. `retires` compte les temporaires
+    retires. `echecs` compte la liste du repertoire et chaque temporaire en echec
+    pour une autre cause que `ENOENT` ; `premier_errno` est l'errno du premier,
+    `None` sans echec. `liste_en_echec` : la liste du
+    repertoire a echoue, qui compte pour un echec, et aucun nom n'a ete examine."""
+
+    retires: int
+    echecs: int
+    premier_errno: int | None
+    liste_en_echec: bool = False
+
+
+def _orphelin_settings(etat: os.stat_result) -> bool:
+    """Un temporaire tel que `mkstemp` le cree : fichier regulier du compte, 0600,
+    un seul nom. Tout le reste est laisse en place."""
+    return (
+        stat.S_ISREG(etat.st_mode)
+        and etat.st_uid == os.geteuid()
+        and stat.S_IMODE(etat.st_mode) == 0o600
+        and etat.st_nlink == 1
+    )
+
+
+def balayer_settings_orphelins(repertoire: int) -> Balayage:
+    """Retire de `repertoire` (descripteur, sous le verrou du config dir) les
+    temporaires laisses par un `_ecrire_settings` interrompu.
+
+    Un reste nait d'un signal entre la creation de `mkstemp` et le `try`, ou d'un
+    SIGKILL pendant l'ecriture (registre `sophia-banc-ecrivains-fd`, passe adverse 1,
+    mesure du relecteur, non refaite ici). Retire : une entree directe nommee
+    exactement `_TEMPORAIRE_SETTINGS` qui, vue par `lstat`, verifie
+    `_orphelin_settings`. Aucune recursion, aucun lien suivi ; liste, `stat` et
+    `unlink` passent par le descripteur (`dir_fd`). Le temporaire d'un autre
+    lancement en vol n'est pas vu : il tient le meme verrou (`ecrire_profil`).
+
+    N'echoue pas sur une `OSError` : `ENOENT` est ignore, toute autre est comptee
+    dans `echecs`. `KeyboardInterrupt` et toute exception hors `OSError` remontent.
+    Une liste en echec, meme a mi-parcours, rend `Balayage(0, 1, errno, True)` : les
+    noms deja lus ne sont pas examines.
+    """
+    retires = 0
+    echecs = 0
+    premier_errno: int | None = None
+    try:
+        with os.scandir(repertoire) as entrees:
+            noms = [entree.name for entree in entrees]
+    except FileNotFoundError:
+        return Balayage(0, 0, None)
+    except OSError as erreur:
+        return Balayage(0, 1, erreur.errno, liste_en_echec=True)
+    for nom in noms:
+        if not _TEMPORAIRE_SETTINGS.fullmatch(nom):
+            continue
+        try:
+            if not _orphelin_settings(
+                os.stat(nom, dir_fd=repertoire, follow_symlinks=False)
+            ):
+                continue
+            os.unlink(nom, dir_fd=repertoire)
+        except FileNotFoundError:
+            continue
+        except OSError as erreur:
+            echecs += 1
+            if premier_errno is None:
+                premier_errno = erreur.errno
+            continue
+        retires += 1
+    return Balayage(retires, echecs, premier_errno)
+
+
+def _avertir_config_dir(texte: str) -> None:
+    """Sur stderr, `sophia : avertissement : config dir : <texte>` ; le lancement
+    continue. Au mieux, comme `avertir_doublons` : stderr ferme ou `None` ne fait pas
+    echouer le lancement, jamais sur stdout."""
+    if sys.stderr is None:
+        return
+    try:
+        print(
+            f"sophia : avertissement : config dir : {texte}",
+            file=sys.stderr,
+            flush=True,
+        )
+    except OSError, ValueError:
+        pass
+
+
+def avertir_balayage(balayage: Balayage) -> None:
+    """Sur stderr, une ligne si des temporaires ont ete retires, puis une si le
+    balayage a des echecs ; le lancement continue. La ligne de retrait est ecrite
+    des que le bilan rendu compte un retrait ; elle est muette si le balayage ou
+    l'ecriture de la ligne est interrompu (KeyboardInterrupt : le bilan n'est
+    jamais rendu), si stderr est indisponible (silence voulu, au mieux) ou si le
+    processus est tue pendant le balayage (SIGKILL, OOM). Seuls nos propres
+    temporaires du motif sont concernes.
+    Une liste en echec a son propre libelle : aucun retrait n'a ete tente."""
+    if balayage.retires:
+        _avertir_config_dir(
+            f"{balayage.retires} {PREFIXE_SETTINGS}* orphelin(s) retire(s)"
+        )
+    if not balayage.echecs:
+        return
+    code = balayage.premier_errno
+    nom = errno.errorcode.get(code, str(code)) if code is not None else "inconnu"
+    if balayage.liste_en_echec:
+        _avertir_config_dir(
+            f"liste en echec, aucun {PREFIXE_SETTINGS}* orphelin retire, errno {nom}"
+        )
+        return
+    _avertir_config_dir(
+        f"{balayage.echecs} echec(s) au retrait des {PREFIXE_SETTINGS}* orphelins,"
+        f" premier errno {nom}"
+    )
 
 
 def _sous_profil(relatif: str) -> PurePosixPath:
@@ -1189,8 +1386,13 @@ def _remplacer_profil(execution: Path, fichiers: Mapping[PurePosixPath, str]) ->
 
 
 def _ecrire_settings(fichier: Path, contenu: str) -> None:
-    """Ecrit `fichier` d'un bloc. Nom unique : le config dir est hors verrou."""
-    descripteur, temporaire = tempfile.mkstemp(prefix=".settings-", dir=fichier.parent)
+    """Ecrit `fichier` d'un bloc, par un temporaire `PREFIXE_SETTINGS` du meme
+    repertoire. Seul ecrivain de ces temporaires ; appele sous le verrou du config
+    dir (`ecrire_profil`), qui retire avant lui ceux qu'un lancement interrompu a
+    laisses (`balayer_settings_orphelins`)."""
+    descripteur, temporaire = tempfile.mkstemp(
+        prefix=PREFIXE_SETTINGS, dir=fichier.parent
+    )
     try:
         # closefd=False : le fd reste a nous seuls, ferme une fois. Avec fdopen, un echec apres la
         # creation du FileIO le ferme deja (mesure le 2026-11-22, codec inconnu, CPython 3.14) :
@@ -1227,6 +1429,15 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
     Le repertoire de profil est refait de zero : sans cela, un fichier d'agent retire des definitions ou un reglage local pose
     a la main survivrait au rendu. Aucune boite d'entree : elle est chez le Lecteur
     (`ecrire_profil_lecteur`). Tout ce qui est cree l'est en 0700 ou 0600.
+
+    Un second verrou, celui du config dir (`verrouiller_config_dir`, attente
+    `ATTENTE_CONFIG_S` lue a l'appel), est pris avant toute ecriture et tenu le temps
+    de refaire le profil, de retirer les temporaires orphelins puis d'ecrire
+    settings.json. Verrou refuse : `LancementRefuse`, profil et settings.json intacts
+    (seuls le config dir cree s'il manque et ses droits fermes aux tiers ont change).
+    Temporaires retires, balayage en echec : une ligne chacun sur stderr
+    (`avertir_balayage`), ecrite apres la liberation du verrou ; l'ecriture a lieu. Liberation en echec apres l'ecriture :
+    une ligne sur stderr, le lancement continue.
     """
     if (config_dir / SETTINGS_UTILISATEUR).is_symlink():
         raise LancementRefuse(f"lien symbolique : {config_dir / SETTINGS_UTILISATEUR}")
@@ -1234,12 +1445,43 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
         _sous_profil(relatif): contenu
         for relatif, contenu in profil.fichiers_execution.items()
     }
-    _creer_prive(execution)
-    _fermer_aux_tiers(execution)
-    _remplacer_profil(execution, fichiers)
+    # Avant le verrou : `ouvrir_repertoire` veut un config dir present.
     _creer_prive(config_dir)
     _fermer_aux_tiers(config_dir)
-    _ecrire_settings(config_dir / SETTINGS_UTILISATEUR, profil.settings_utilisateur)
+    verrou: int | None = None
+    balayage: Balayage | None = None
+    liberation: OSError | None = None
+    try:
+        verrou = verrouiller_config_dir(config_dir, attente=ATTENTE_CONFIG_S)
+        _creer_prive(execution)
+        _fermer_aux_tiers(execution)
+        _remplacer_profil(execution, fichiers)
+        balayage = balayer_settings_orphelins(verrou)
+        _ecrire_settings(config_dir / SETTINGS_UTILISATEUR, profil.settings_utilisateur)
+        # `verrou` passe a `None` avant le close, dans le `try` : une interruption
+        # avant l'echange le ferme par l'`except`, une interruption apres le close
+        # ne le referme pas. Entre l'echange et l'appel, aucun gestionnaire de
+        # signal execute : mesure sur CPython 3.14.10, SIGALRM toutes les 20 us
+        # pendant 4219 appels, aucun aux offsets de l'echange, tous ceux vus a
+        # l'offset du `CALL os.close` apres la fermeture (registre
+        # `sophia-balayage-settings`, passe adverse 1 ; echantillonnage, pas preuve).
+        libre, verrou = verrou, None
+        try:
+            os.close(libre)
+        except OSError as echec:
+            # settings.json est ecrit : pas d'echec brut. Linux libere le
+            # descripteur, donc le verrou, meme quand close echoue (close(2),
+            # documente ; non mesure ici).
+            liberation = echec
+    except BaseException as erreur:
+        if verrou is not None:
+            _fermer_sans_masquer(verrou, erreur)
+        if balayage is not None:
+            avertir_balayage(balayage)
+        raise
+    avertir_balayage(balayage)
+    if liberation is not None:
+        _avertir_config_dir(f"liberation du verrou en echec ({_cause(liberation)})")
 
 
 def ecrire_profil_lecteur(lecteur: Path, profil: ProfilRendu) -> None:
