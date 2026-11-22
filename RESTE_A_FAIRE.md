@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-22. **Etat present** : main@9b8c529 (PR #81, « Banc ecrivains et fuite de fd ») ; **la VM porte
-> main@6ba5dac** (deploye le 2026-11-22 10:06 CET ; roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et 05d2e67
-> sous `/opt/sophia-roues/`). **Un lot fusionne NON deploye : PR #81** (modifie `src/sophia/lanceur.py`
-> `_ecrire_settings`) ; deploiement a faire. Lot en cours : « Balayage des .settings-* orphelins » (branche
-> `balayage-settings-orphelins`, non fusionne).
+> Mis a jour le 2026-11-22. **Etat present** : main@5eecd90 (PR #82, « Balayage des .settings-* orphelins ») ; **la VM
+> porte main@6ba5dac** (deploye le 2026-11-22 10:06 CET ; roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et
+> 05d2e67 sous `/opt/sophia-roues/`). **Deux lots fusionnes NON deployes : PR #81 et PR #82** (modifient
+> `src/sophia/lanceur.py`) ; deploiement a faire. Lot en cours : « Souvenir invalide au nom valide : la session reste
+> bloquee » (branche `souvenir-invalide-nom-valide`, non fusionne ; a deployer apres fusion, avec geste root `memoire-ecartee`).
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne (jusqu'a la PR #79) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
@@ -159,7 +159,7 @@
       suppose et non mesure).
     - Grammaire du `session_id` source a confirmer sur la VM.
 
-- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79 ; PR #81 : fusion faite, deploiement a faire). Rien
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79 ; PR #81 et PR #82 : fusion faite, deploiement a faire ; lot « Souvenir invalide » a deployer aussi, apres fusion, avec le geste root `memoire-ecartee`). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
     de la personne) ; A1 refait et conforme (voir plus bas) ; A4b geste de la
@@ -712,11 +712,21 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
-- [ ] **Souvenir invalide au nom valide : la session reste bloquee** (mecanisme anterieur au lot « Resume trop long » ; C3,
-  passes adverses 1 et 2 ; a traiter par un lot, NON COMMENCE) : `souvenir_present` ne lit que les noms ; un fichier au nom
-  valide mais invalide (JSON, CANONIQUE, ou futur abaissement d'une borne de validation) bloque sa session (code 3 ;
-  apres oubli, code 4 et rien ne la libere ; avant oubli, `rm` sous `sophia`). Documente EXPLOITATION §3.13. Source :
-  registre `sophia-v0-3.md`, lot « Resume trop long », F1/F3.
+- [ ] **Souvenir invalide au nom valide : la session reste bloquee** — CORRIGE dans le lot, branche `souvenir-invalide-nom-valide`, PR a ouvrir, NON FUSIONNE (a archiver a la fusion). Registre `/home/aschnt/projets/registres/sophia-souvenir-invalide.md`.
+  Forme (b) : `souvenir_present` applique la regle de la relecture et rend `bool | CodeIllisible` ; `sophia-resumer` rend
+  code 1 `souvenir present mais ecarte <code>, rien n'est resume` avant tout appel au modele. Decisions de la personne
+  D1-D4 du 2026-11-22 (registre). « Apres oubli, code 4 » est le contrat (Q-J), pas un defaut. Passe hostile 1 : C5
+  seulement (prose), corrigee ; lot clos sans 2e passe (1/3 du budget). Geste de liberation : EXPLOITATION §3.14.
+- [ ] **Geste root (deploiement) : creer `/srv/sophia/memoire-ecartee`** sophia:sophia 0700 — NON FAIT. `sudo install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire-ecartee`
+  (EXPLOITATION §3 / §3.14). Prealable au geste de liberation D2 (`mv` d'un souvenir ecarte). A faire au deploiement du lot
+  « Souvenir invalide au nom valide », a deployer avec #81 et #82 (rattache au lot « mesures VM post-deploiement »).
+- [ ] **C3 anterieur au lot** (passe hostile 1, refutation de F3) : memoire renommee alors qu'elle n'est pas vide, entre son
+  ouverture et le listage, dans `souvenir_present` ; non corrige.
+- [ ] **Dettes de testabilite du lot « Souvenir invalide »** : jour du resumer injectable seulement par `cmd.datetime` /
+  `cmd.ZoneInfo` ; disparition/remplacement entre listage et lecture injectes en remplacant le module `os` de souvenirs ;
+  ordre « oubli puis fuseau » fige par `ETAPES` ; bancs non verifies par mutation (hors mutants ponctuels de regression).
+- [ ] **Hypothese de deploiement (lot « Souvenir invalide »)** : le predicat et les relecteurs (`Date.today()` local) ne
+  coincident que si la VM reste en Europe/Brussels (mesure 2026-11-22).
 - [ ] **Miroir C4 sur `_verifier`** (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
   `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
   l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.
@@ -988,13 +998,12 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
 - [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
   - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
-- [ ] **C3 preexistant : `_ecrire_settings` laisse des `.settings-*` orphelins** — **CORRIGE dans le lot « Balayage des .settings-* orphelins », branche `balayage-settings-orphelins`, PR a ouvrir, NON FUSIONNE** (a archiver a la fusion). Forme : verrou flock propre au config dir (attente 5 s puis refus, pris avant `_remplacer_profil`), temporaires renommes `.sophia-settings-XXXXXXXX` (`PREFIXE_SETTINGS`), balayage de ces seuls noms au lancement suivant (filtre lstat), une ligne stderr par retrait ; decision de la personne 2026-11-22 (prefixe distinctif, anciens `.settings-*` jamais touches). Mesures VM avant PR conformes (import 3.14.10, flock ext4, aucun `.settings*` present sur la VM : rien a retirer a la main). Registre `/home/aschnt/projets/registres/sophia-balayage-settings.md`.
 - [ ] **Residu du banc des ecrivains continus (lot « Banc ecrivains et fuite de fd », fusionne, PR #81, 9b8c529)** : sur CI tres lente, un appel sans aucune ligne ecrite pendant l'appel saute au lieu d'echouer (seulement si la duree est dans la borne) ; et la non-famine reste indiscernable d'un CPU tres sature (marge `ATTENTE_VERROU_S / 2`). A surveiller en CI.
-- [ ] **Residu accepte par la personne (lot « Balayage des .settings-* orphelins », non fusionne)** : une copie que le compte nommerait lui-meme `.sophia-settings-<8 car.>` serait retiree par le balayage.
-- [ ] **R1 (lot « Balayage des .settings-* orphelins »)** : l'absence d'ecriture `.sophia-settings*` par le moteur n'est etablie que statiquement (binaire 2.1.322 sur la VM, 2.1.330 en local) ; mesure dynamique (strace/inotify) non faite.
-- [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins »)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
-- [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
-- [ ] **Dette (lot « Balayage des .settings-* orphelins »)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
+- [ ] **Residu accepte par la personne (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : une copie que le compte nommerait lui-meme `.sophia-settings-<8 car.>` serait retiree par le balayage.
+- [ ] **R1 (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : l'absence d'ecriture `.sophia-settings*` par le moteur n'est etablie que statiquement (binaire 2.1.322 sur la VM, 2.1.330 en local) ; mesure dynamique (strace/inotify) non faite.
+- [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
+- [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
+- [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
 ## Bloque
 
 - Taches planifiees : bloquees tant que les conditions d'Anthropic sur l'usage

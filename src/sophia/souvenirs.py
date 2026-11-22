@@ -1068,34 +1068,52 @@ def _copies(repertoire: int, session: str) -> list[str] | None:
     )
 
 
-def souvenir_present(memoire: Path, session: str) -> bool:
-    """Vrai si une entree de `memoire` porte un nom de souvenir de `session`, a toute
-    date, lien et entree d'un autre type compris : la meme regle que le refus
-    `PRESENT` d'`ecrire_souvenir`, sans rien ecrire ni lire d'autre que les noms.
+def souvenir_present(
+    memoire: Path, session: str, *, aujourd_hui: Date | None = None
+) -> bool | CodeIllisible:
+    """Ce que la relecture ferait du souvenir de `session` dans `memoire` : `False`
+    si aucune entree ne porte un nom de souvenir de `session` ; `True` si la
+    relecture au jour `aujourd_hui` le rendrait (`relire_souvenirs`, hors
+    `LECTURES_MAX` et `maximum`) ; sinon le `CodeIllisible` de l'ecart qu'elle en
+    ferait. Un code est vrai en contexte booleen : un appelant qui ne teste que la
+    verite refuse aussi un souvenir ecarte. Sans rien ecrire ni retirer, sans verrou.
 
-    Sert a refuser avant tout appel au modele une session deja resumee (V0-3d). Le
-    controle est sans verrou : une ecriture de la meme session juste apres reste
-    refusee par `ecrire_souvenir` (`PRESENT`, ou `TROP_ENTREES` si la memoire est alors
-    a `MAX_ENTREES`), sauf a une autre date sous la course
-    que decrit `ecrire_souvenir`.
+    Sert a refuser avant tout appel au modele une session deja resumee (V0-3d), et
+    a distinguer d'elle une session dont le souvenir est present mais ecarte : la
+    relecture ne la rendrait pas, et `ecrire_souvenir` (`PRESENT`, par le nom)
+    refuserait tout nouveau souvenir. Meme regle que la relecture, par les memes
+    fonctions : `_candidats` sur les noms de la session (plusieurs noms : `DOUBLON`,
+    aucun lu ; un nom date apres `aujourd_hui` : `FUTUR`, non lu), puis `_lire`
+    (`LIEN`, `TYPE`, `MODE` sans rien ouvrir ; `REMPLACE`, `TAILLE`, `JSON`,
+    `SCHEMA`, `COHERENCE`, `CANONIQUE`, `FUTUR` d'une affirmation). Entree retiree
+    entre listage et lecture : `False`, comme si elle n'avait pas ete listee (la
+    relecture l'ecarte en `RETIRE`). Le controle est sans verrou : une ecriture de
+    la meme session juste apres reste refusee par `ecrire_souvenir` (`PRESENT`, ou
+    `TROP_ENTREES` si la memoire est alors a `MAX_ENTREES`), sauf a une autre date
+    sous la course que decrit `ecrire_souvenir`.
 
     `session` hors de la grammaire `journal.SESSION` (ou pas une `str`) :
-    `ValueError`, sans rien ouvrir, sans recopier la valeur. Leve `SouvenirIllisible`
-    : `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir `_ouvrir_memoire` ; aussi
-    pour une `OSError` du listage, errno conserve), `TROP_ENTREES` (`MAX_ENTREES`
-    entrees ou plus, meme borne que le refus d'`ecrire_souvenir`, y compris si la
-    session est presente). Un `TypeError`
-    (`memoire` de mauvais type) traverse. Le descripteur est ferme par
-    `magasin._fermer`, qui ne leve pas.
+    `ValueError`, sans rien ouvrir, sans recopier la valeur. `aujourd_hui` : comme
+    `relire_souvenirs` (date locale du jour si `None`, `TypeError` si ce n'est pas
+    une `datetime.date` exacte), sans rien ouvrir. Leve `SouvenirIllisible` :
+    `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir `_ouvrir_memoire` ; aussi
+    pour une `OSError` du listage ou de la lecture autre que l'absence, `EACCES`,
+    `EAGAIN` d'un bail compris, errno conserve, sans chainage), `TROP_ENTREES`
+    (`MAX_ENTREES` entrees ou plus, meme borne que le refus d'`ecrire_souvenir`, y
+    compris si la session est presente ; rien n'est lu). Un `TypeError` (`memoire`
+    de mauvais type) traverse. Les descripteurs sont fermes par `magasin._fermer`,
+    qui ne leve pas. Aucun contenu, nom ni date ne sort : seul le code.
     """
     if type(session) is not str or SESSION.fullmatch(session) is None:
         raise ValueError("session hors grammaire")
+    jour = _jour(aujourd_hui)
     repertoire = _ouvrir_memoire(memoire)
     if type(repertoire) is _RefusMemoire:
         raise SouvenirIllisible(CodeIllisible(repertoire.code), repertoire.cause)
     copies: list[str] | None = None
+    etat: bool | CodeIllisible = False
     panne: int | None = None
-    erreur_listage = False
+    erreur_lecture = False
     try:
         try:
             noms = _noms(repertoire)
@@ -1110,17 +1128,33 @@ def souvenir_present(memoire: Path, session: str) -> bool:
                     if (analyse := _analyser_nom(nom)) is not None
                     and analyse[1] == session
                 ]
+                # Les noms des autres sessions ne changent rien a la regle de
+                # `_candidats` pour celle-ci : `DOUBLON` et `FUTUR` se decident par
+                # session (souvenirs.py, `_candidats`, lu).
+                candidats, ecartes = _candidats(copies, jour)
+                if ecartes:
+                    etat = ecartes[0].code
+                elif candidats:
+                    nom, date, _ = candidats[0]
+                    try:
+                        _lire(repertoire, nom, date, session, jour)
+                        etat = True
+                    except SouvenirIllisible as refus:
+                        etat = refus.code
+                    except FileNotFoundError:
+                        etat = False
         except OSError as erreur:
-            erreur_listage = True
+            erreur_lecture = True
             panne = erreur.errno
     finally:
         _fermer(repertoire)
-    # Hors de tout `except` : l'`OSError` du listage n'est pas enchainee.
-    if erreur_listage:
+    # Hors de tout `except` : l'`OSError` du listage ou de la lecture n'est pas
+    # enchainee.
+    if erreur_lecture:
         raise SouvenirIllisible(CodeIllisible.MEMOIRE_PANNE, panne)
     if copies is None:
         raise SouvenirIllisible(CodeIllisible.TROP_ENTREES)
-    return bool(copies)
+    return etat
 
 
 def _retirable(etat: os.stat_result) -> bool:
