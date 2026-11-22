@@ -1005,6 +1005,45 @@ def _lignes_au_journal(rep):
     return rep_(rep).read_bytes().count(b"\n")
 
 
+# Echeance genereuse de la sonde de contention : un runner CI lent met des
+# secondes a faire tourner la file d'ecrivains (vu 5 lignes seulement autour de
+# l'appel, runs 45006605189 et 44750752990). Elle ne borne que la precondition
+# d'AVANT l'appel, jamais l'appel mesure.
+SONDE_CONTENTION_S = 15
+# Contention reelle avant l'appel : plus de `SEUIL_CONTENTION` lignes ecrites
+# depuis le depart des ecrivains, la file tourne.
+SEUIL_CONTENTION = 5
+# Pendant l'appel, la fenetre est l'appel lui-meme (30-80 ms en local, une ecriture
+# tient le verrou ~20 ms) : au moins une ecriture achevee dedans prouve que les
+# ecrivains se passaient le verrou exclusif pendant que le lecteur le cherchait.
+# `SEUIL_CONTENTION` y est inatteignable par un lecteur correct (1 a 4 lignes vues).
+SEUIL_PENDANT_APPEL = 0
+
+
+def _ecrivains_vivants(processus):
+    """Un ecrivain mort n'est pas de la lenteur : il fait echouer, il ne saute pas."""
+    morts = [p.returncode for p in processus if p.poll() is not None]
+    assert not morts, f"ecrivain sorti avant l'arret : {morts}"
+
+
+def _contention_ou_saut(rep, plancher, processus):
+    """AVANT l'appel seulement : attend, bornee, plus de `plancher + SEUIL_CONTENTION`
+    lignes au journal ; sinon saute (la file d'ecrivains n'a jamais tourne).
+
+    Jamais apres l'appel : une attente apres coup serait satisfaite par des lignes
+    ecrites une fois l'appel fini, et un saut y masquerait la duree mesuree."""
+    fin = time.monotonic() + SONDE_CONTENTION_S
+    while _lignes_au_journal(rep) <= plancher + SEUIL_CONTENTION:
+        _ecrivains_vivants(processus)
+        if time.monotonic() >= fin:
+            pytest.skip(
+                f"pas de contention reelle en {SONDE_CONTENTION_S} s "
+                f"(runner trop lent) : {_lignes_au_journal(rep)} lignes, "
+                f"plancher {plancher}"
+            )
+        time.sleep(0.01)
+
+
 @pytest.mark.parametrize("appel", ["reperer", "relire_depuis"])
 @pytest.mark.parametrize("ecrivains", [2, 3, 4])
 def test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage(
@@ -1014,7 +1053,17 @@ def test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage(
     arret = tmp_path / "arret"
     processus = [
         subprocess.Popen(
-            [sys.executable, "-c", ECRIVAIN_CONTINU, str(rep), str(n), "4", str(arret)],
+            # Duree de vie de 60 s : simple filet, l'arret les arrete ; 4 s
+            # epuisait la fenetre avant la contention sur runner lent.
+            [
+                sys.executable,
+                "-c",
+                ECRIVAIN_CONTINU,
+                str(rep),
+                str(n),
+                "60",
+                str(arret),
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -1023,16 +1072,18 @@ def test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage(
     try:
         for p in processus:
             assert p.stdout.readline() == b"pret\n"
-        # La file d'ecrivains est en marche autour de l'appel.
+        # La file d'ecrivains est en marche avant l'appel (attente bornee)...
+        _contention_ou_saut(rep, _lignes_au_journal(rep), processus)
+        # ... puis l'appel, encadre par deux comptages sans attente.
         avant = _lignes_au_journal(rep)
-        time.sleep(0.3)
         debut = time.monotonic()
         if appel == "reperer":
             repere_(rep)
         else:
             lire(rep, r)
         duree = time.monotonic() - debut
-        assert _lignes_au_journal(rep) > avant + 5, "pas de contention reelle"
+        apres = _lignes_au_journal(rep)
+        _ecrivains_vivants(processus)
     finally:
         arret.touch()
         for p in processus:
@@ -1044,9 +1095,19 @@ def test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage(
                     p.wait()
                 p.stdout.close()
                 p.stderr.close()
+    # Le contrat garde, evalue AVANT tout saut : un lecteur qui tient le verrou
+    # au-dela de la borne (ATTENTE_VERROU_S / 2) echoue ici, il ne saute jamais ;
+    # un maintien plus court passe (mesure : 0,5 s sous verrou, 6/6 verts).
     # Avant V1 : `JournalIndisponible` a 2,00 s des 2 ecrivains. Bien avant la borne.
     assert duree < ATTENTE_VERROU_S / 2
     assert all(p.returncode == 0 for p in processus)
+    # Duree dans la borne mais sans ecrivain actif pendant l'appel : le banc n'a
+    # rien prouve, il saute (runner trop lent), il ne passe pas a vide.
+    if apres <= avant + SEUIL_PENDANT_APPEL:
+        pytest.skip(
+            f"pas de contention pendant l'appel : {apres - avant} lignes en "
+            f"{duree:.3f} s (seuil {SEUIL_PENDANT_APPEL})"
+        )
 
 
 @pytest.mark.parametrize("appel", ["reperer", "relire_depuis"])
