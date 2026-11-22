@@ -449,6 +449,65 @@ def test_la_taille_d_une_position_a_la_borne_est_admise_et_borne_plus_un_refusee
     assert info.value.args == (CodeSouvenir.VALEUR, "$.positions_sophia[1]")
 
 
+def _liste_trop_longue_au_rang(champ: str, rang: int, longueur: int) -> dict:
+    """Une liste de `rang` elements valides puis un element de `longueur` caracteres."""
+    if champ == "positions_sophia":
+        return brut(positions_sophia=["p"] * rang + ["p" * longueur])
+    une = {"texte": "a", "date": "2026-11-15"}
+    return brut(
+        affirmations_utilisateur=[une] * rang
+        + [{"texte": "a" * longueur, "date": "2026-11-15"}]
+    )
+
+
+RANGS_ELEMENT_TROP_LONG = [
+    ("positions_sophia", 1, POSITION_MAX, "$.positions_sophia[1]"),
+    ("positions_sophia", 4, POSITION_MAX, "$.positions_sophia[4]"),
+    (
+        "positions_sophia",
+        POSITIONS_MAX - 1,
+        POSITION_MAX,
+        f"$.positions_sophia[{POSITIONS_MAX - 1}]",
+    ),
+    (
+        "affirmations_utilisateur",
+        1,
+        AFFIRMATION_MAX,
+        "$.affirmations_utilisateur[1].texte",
+    ),
+    (
+        "affirmations_utilisateur",
+        4,
+        AFFIRMATION_MAX,
+        "$.affirmations_utilisateur[4].texte",
+    ),
+    (
+        "affirmations_utilisateur",
+        AFFIRMATIONS_MAX - 1,
+        AFFIRMATION_MAX,
+        f"$.affirmations_utilisateur[{AFFIRMATIONS_MAX - 1}].texte",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "entree", [valider_souvenir, construit], ids=["valider", "construction"]
+)
+@pytest.mark.parametrize(
+    ("champ", "rang", "borne", "chemin"),
+    RANGS_ELEMENT_TROP_LONG,
+    ids=lambda v: str(v) if not isinstance(v, str) or v[:1] != "$" else "",
+)
+def test_un_element_trop_long_est_refuse_a_tout_rang_et_la_borne_exacte_admise(
+    entree, champ, rang, borne, chemin
+):
+    admis = entree(_liste_trop_longue_au_rang(champ, rang, borne))
+    assert len(getattr(admis, champ)) == rang + 1
+    with pytest.raises(SouvenirInvalide) as info:
+        entree(_liste_trop_longue_au_rang(champ, rang, borne + 1))
+    assert info.value.args == (CodeSouvenir.VALEUR, chemin)
+
+
 def test_le_nombre_d_affirmations_a_la_borne_est_admis_et_borne_plus_un_refuse():
     une = {"texte": "x", "date": "2026-11-15"}
     s = valider_souvenir(brut(affirmations_utilisateur=[une] * AFFIRMATIONS_MAX))
