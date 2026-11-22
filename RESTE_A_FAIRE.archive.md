@@ -492,3 +492,7 @@
 ### Autres — archive le 2026-11-22
 
 - ~~**C3 preexistant : `_ecrire_settings` laisse des `.settings-*` orphelins**~~ ✅ **fait** (2026-11-22) — lot « Balayage des .settings-* orphelins », PR #82, merge 5eecd90 : verrou flock du config dir, temporaires `.sophia-settings-XXXXXXXX` (`PREFIXE_SETTINGS`), balayage au lancement suivant. Registre `/home/aschnt/projets/registres/sophia-balayage-settings.md`. Non deploye (VM sur 6ba5dac).
+
+### A faire / v0 — lots — archive le 2026-11-22
+
+- ~~**Souvenir invalide au nom valide : la session reste bloquee** — `souvenir_present` applique la regle de la relecture et rend `bool | CodeIllisible` ; `sophia-resumer` rend code 1 `souvenir present mais ecarte <code>, rien n'est resume` avant tout appel au modele. Decisions D1-D4 du 2026-11-22 ; passe hostile 1 : C5 (prose) corrigee ; geste de liberation : EXPLOITATION §3.14. Registre `/home/aschnt/projets/registres/sophia-souvenir-invalide.md`.~~ ✅ **fait** (2026-11-22) — fusionne (PR #83, commit c6d2886, merge 8b66686), NON deploye (deploiement avec le geste root `memoire-ecartee`, voir RESTE_A_FAIRE.md).

@@ -1,10 +1,11 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-22. **Etat present** : main@5eecd90 (PR #82, « Balayage des .settings-* orphelins ») ; **la VM
-> porte main@6ba5dac** (deploye le 2026-11-22 10:06 CET ; roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et
-> 05d2e67 sous `/opt/sophia-roues/`). **Deux lots fusionnes NON deployes : PR #81 et PR #82** (modifient
-> `src/sophia/lanceur.py`) ; deploiement a faire. Lot en cours : « Souvenir invalide au nom valide : la session reste
-> bloquee » (branche `souvenir-invalide-nom-valide`, non fusionne ; a deployer apres fusion, avec geste root `memoire-ecartee`).
+> Mis a jour le 2026-11-22. **Etat present** : main@8b66686 (PR #83) ; **la VM porte main@6ba5dac** (deploye le
+> 2026-11-22 10:06 CET ; roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
+> **Lots fusionnes NON deployes : PR #81, #82 et #83** (#81 et #82 modifient `src/sophia/lanceur.py`). Lot en cours :
+> « Miroir C4 sur `_verifier` » (branche `miroir-c4-verifier`, non fusionne, bancs seuls, niveau 0 ; registre
+> `/home/aschnt/projets/registres/sophia-miroir-c4.md`). **Decision de la personne (2026-11-22)** : apres fusion du lot
+> Miroir C4, deploiement UNIQUE sur la VM de #81, #82, #83 et du lot Miroir C4, avec le geste root `memoire-ecartee`.
 > **Sont deployes** : tout V0-2 et tout V0-3 fusionne (jusqu'a la PR #79) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
@@ -159,7 +160,7 @@
       suppose et non mesure).
     - Grammaire du `session_id` source a confirmer sur la VM.
 
-- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79 ; PR #81 et PR #82 : fusion faite, deploiement a faire ; lot « Souvenir invalide » a deployer aussi, apres fusion, avec le geste root `memoire-ecartee`). Rien
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79 ; PR #81, #82 et #83 : fusion faite, deploiement a faire ; decision de la personne du 2026-11-22 : deploiement unique apres fusion du lot Miroir C4, de #81, #82, #83 et Miroir C4, avec le geste root `memoire-ecartee`). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
     de la personne) ; A1 refait et conforme (voir plus bas) ; A4b geste de la
@@ -712,14 +713,9 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
-- [ ] **Souvenir invalide au nom valide : la session reste bloquee** — CORRIGE dans le lot, branche `souvenir-invalide-nom-valide`, PR a ouvrir, NON FUSIONNE (a archiver a la fusion). Registre `/home/aschnt/projets/registres/sophia-souvenir-invalide.md`.
-  Forme (b) : `souvenir_present` applique la regle de la relecture et rend `bool | CodeIllisible` ; `sophia-resumer` rend
-  code 1 `souvenir present mais ecarte <code>, rien n'est resume` avant tout appel au modele. Decisions de la personne
-  D1-D4 du 2026-11-22 (registre). « Apres oubli, code 4 » est le contrat (Q-J), pas un defaut. Passe hostile 1 : C5
-  seulement (prose), corrigee ; lot clos sans 2e passe (1/3 du budget). Geste de liberation : EXPLOITATION §3.14.
 - [ ] **Geste root (deploiement) : creer `/srv/sophia/memoire-ecartee`** sophia:sophia 0700 — NON FAIT. `sudo install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire-ecartee`
-  (EXPLOITATION §3 / §3.14). Prealable au geste de liberation D2 (`mv` d'un souvenir ecarte). A faire au deploiement du lot
-  « Souvenir invalide au nom valide », a deployer avec #81 et #82 (rattache au lot « mesures VM post-deploiement »).
+  (EXPLOITATION §3 / §3.14). Prealable au geste de liberation D2 (`mv` d'un souvenir ecarte). A faire au deploiement unique
+  (decision du 2026-11-22) de #81, #82, #83 (lot « Souvenir invalide au nom valide », fusionne) et du lot Miroir C4 (rattache au lot « mesures VM post-deploiement »).
 - [ ] **C3 anterieur au lot** (passe hostile 1, refutation de F3) : memoire renommee alors qu'elle n'est pas vide, entre son
   ouverture et le listage, dans `souvenir_present` ; non corrige.
 - [ ] **Dettes de testabilite du lot « Souvenir invalide »** : jour du resumer injectable seulement par `cmd.datetime` /
@@ -727,7 +723,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   ordre « oubli puis fuseau » fige par `ETAPES` ; bancs non verifies par mutation (hors mutants ponctuels de regression).
 - [ ] **Hypothese de deploiement (lot « Souvenir invalide »)** : le predicat et les relecteurs (`Date.today()` local) ne
   coincident que si la VM reste en Europe/Brussels (mesure 2026-11-22).
-- [ ] **Miroir C4 sur `_verifier`** (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
+- [ ] **Miroir C4 sur `_verifier`** — EN COURS (2026-11-22, branche `miroir-c4-verifier`, non fusionne, bancs seuls, niveau 0 ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`). (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
   `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
   l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.
 - [ ] **Residu accepte (F10, C6)** : a deux fautes, le premier refus de `_longueur` (resumeur) peut differer de celui de
