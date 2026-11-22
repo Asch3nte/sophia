@@ -479,3 +479,7 @@
 ### Autres — archive le 2026-11-22
 
 - ~~**Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — correctif `os._exit` apres `main` + masque SIGINT par l'appel C (D6) ; `depot._flux_perdu` supprime ; crochet `__main__` en `os._exit(main())` (sans masque, D2). Registre : `sophia-sigint-terminer.md`.~~ ✅ **fait** (2026-11-22) — PR #79 fusionnee (merge 6ba5dac, commit du lot 6570d87) ; deploye sur la VM le 2026-11-22 (main@6ba5dac).
+
+### En-tete / suivi — archive le 2026-11-22
+
+- ~~Suivi : « main@6ba5dac deploye sur la VM, archivage du lot Fin de processus sous SIGINT » (PR #80, suivi seul)~~ ✅ **fait** (2026-11-22) — fusionnee, merge 9c2230d

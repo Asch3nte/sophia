@@ -11,6 +11,7 @@ la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
 
 import argparse
 import codecs
+import contextlib
 import errno
 import fcntl
 import json
@@ -1191,8 +1192,18 @@ def _ecrire_settings(fichier: Path, contenu: str) -> None:
     """Ecrit `fichier` d'un bloc. Nom unique : le config dir est hors verrou."""
     descripteur, temporaire = tempfile.mkstemp(prefix=".settings-", dir=fichier.parent)
     try:
-        with os.fdopen(descripteur, "w", encoding="utf-8") as sortie:
-            _ecrire_sur_disque(sortie, contenu)
+        # closefd=False : le fd reste a nous seuls, ferme une fois. Avec fdopen, un echec apres la
+        # creation du FileIO le ferme deja (mesure le 2026-11-22, codec inconnu, CPython 3.14) :
+        # le refermer pourrait toucher un numero reutilise.
+        try:
+            with open(descripteur, "w", encoding="utf-8", closefd=False) as sortie:
+                _ecrire_sur_disque(sortie, contenu)
+        except BaseException:
+            # Une erreur de close ne masque pas l'origine.
+            with contextlib.suppress(OSError):
+                os.close(descripteur)
+            raise
+        os.close(descripteur)
         os.replace(temporaire, fichier)
     except BaseException:
         Path(temporaire).unlink(missing_ok=True)

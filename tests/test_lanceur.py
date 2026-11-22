@@ -10444,3 +10444,205 @@ def test_v0_3e2l_h3_2_temoin_un_getcwd_conforme_mene_a_l_exec(monde, faux_moteur
     with pytest.raises(Exec):
         executer(lancement)
     assert len(faux_moteur["exec"]) == 1
+
+
+# --- _ecrire_settings : le descripteur de mkstemp n'est jamais fuite ---------------
+
+
+def _instrumenter_mkstemp(monkeypatch):
+    """Memorise les descripteurs rendus par mkstemp, pour les sonder apres coup."""
+    rendus: list[int] = []
+    vrai = lanceur.tempfile.mkstemp
+
+    def mkstemp(*args, **kwargs):
+        descripteur, chemin = vrai(*args, **kwargs)
+        rendus.append(descripteur)
+        return descripteur, chemin
+
+    monkeypatch.setattr(lanceur.tempfile, "mkstemp", mkstemp)
+    return rendus
+
+
+def _exiger_ferme(descripteur: int) -> None:
+    with pytest.raises(OSError) as info:
+        os.fstat(descripteur)
+    assert info.value.errno == errno.EBADF
+
+
+def _exiger_rien_laisse(rendus, repertoire: Path, cible: Path, avant: set[str]):
+    assert len(rendus) == 1
+    _exiger_ferme(rendus[0])
+    assert fds_ouverts() == avant
+    assert list(repertoire.glob(".settings-*")) == []
+    assert not cible.exists()
+
+
+def _instrumenter_close(monkeypatch, rendus, *, en_panne=False):
+    """Journalise les `os.close` sur un descripteur de mkstemp : (numero, ouvert a l'appel).
+
+    Un close sur un numero deja ferme est la double fermeture : le numero pourrait
+    appartenir a quelqu'un d'autre.
+    """
+    appels: list[tuple[int, bool]] = []
+    vrai_close = os.close
+
+    def close(descripteur):
+        if descripteur in rendus:
+            try:
+                os.fstat(descripteur)
+                ouvert = True
+            except OSError:
+                ouvert = False
+            appels.append((descripteur, ouvert))
+            if en_panne:
+                if ouvert:
+                    vrai_close(descripteur)  # ne pas fuiter dans le banc lui-meme
+                raise OSError(errno.EIO, "close")
+        vrai_close(descripteur)
+
+    monkeypatch.setattr(lanceur.os, "close", close)
+    return appels
+
+
+def _exiger_une_fermeture(rendus, appels) -> None:
+    assert len(rendus) == 1
+    assert appels == [(rendus[0], True)]
+
+
+def _exiger_au_plus_une_fermeture(rendus, appels) -> None:
+    """Le contrat, pas le moyen : jamais de close sur un numero deja ferme, au plus un
+    close de notre part ; que le descripteur soit ferme a la fin se juge a part."""
+    assert len(rendus) == 1
+    assert [d for d, ouvert in appels if not ouvert] == []
+    assert len(appels) <= 1
+
+
+@pytest.mark.parametrize(
+    "fermeture_en_panne", [False, True], ids=["close_ok", "close_EIO"]
+)
+@pytest.mark.parametrize(
+    "origine",
+    [OSError(errno.EIO, "open"), ValueError("autre"), KeyboardInterrupt()],
+    ids=["OSError", "ValueError", "KeyboardInterrupt"],
+)
+def test_ecrire_settings_ouverture_en_echec_ferme_une_fois_et_laisse_l_origine(
+    tmp_path, monkeypatch, origine, fermeture_en_panne
+):
+    cible = tmp_path / "settings.json"
+    rendus = _instrumenter_mkstemp(monkeypatch)
+    appels = _instrumenter_close(monkeypatch, rendus, en_panne=fermeture_en_panne)
+
+    def ouvrir(*args, **kwargs):
+        raise origine
+
+    # Les deux noms : le banc exige le contrat, pas le moyen d'ouvrir.
+    monkeypatch.setattr(lanceur, "open", ouvrir, raising=False)
+    monkeypatch.setattr(lanceur.os, "fdopen", ouvrir)
+    gc.collect()
+    avant = fds_ouverts()
+    with pytest.raises(BaseException) as info:
+        lanceur._ecrire_settings(cible, "{}")
+    assert info.value is origine
+    monkeypatch.undo()
+    _exiger_une_fermeture(rendus, appels)
+    _exiger_rien_laisse(rendus, tmp_path, cible, avant)
+
+
+@pytest.mark.parametrize(
+    "fermeture_en_panne", [False, True], ids=["close_ok", "close_EIO"]
+)
+def test_ecrire_settings_echec_tardif_de_l_ouverture_ne_ferme_pas_deux_fois(
+    tmp_path, monkeypatch, fermeture_en_panne
+):
+    """Le FileIO est cree puis la construction echoue (codec inconnu, reel) : l'objet
+    ferme alors le descripteur de lui-meme s'il en a la propriete ; un second
+    `os.close` toucherait un numero peut-etre reutilise."""
+    cible = tmp_path / "settings.json"
+    rendus = _instrumenter_mkstemp(monkeypatch)
+    appels = _instrumenter_close(monkeypatch, rendus, en_panne=fermeture_en_panne)
+    vrai_open = open
+
+    def ouvrir_codec_inconnu(*args, **kwargs):
+        kwargs["encoding"] = "codec-inconnu-sophia"
+        return vrai_open(*args, **kwargs)
+
+    monkeypatch.setattr(lanceur, "open", ouvrir_codec_inconnu, raising=False)
+    monkeypatch.setattr(lanceur.os, "fdopen", ouvrir_codec_inconnu)
+    gc.collect()
+    avant = fds_ouverts()
+    with pytest.raises(LookupError):
+        lanceur._ecrire_settings(cible, "{}")
+    monkeypatch.undo()
+    # Ferme par l'objet ou par nous, mais jamais deux fois sur un numero ouvert.
+    assert [d for d, ouvert in appels if not ouvert] == []
+    assert len(appels) <= 1
+    _exiger_rien_laisse(rendus, tmp_path, cible, avant)
+
+
+def test_ecrire_settings_nominal_ecrit_ferme_une_fois_sans_fuite(tmp_path, monkeypatch):
+    cible = tmp_path / "settings.json"
+    rendus = _instrumenter_mkstemp(monkeypatch)
+    appels = _instrumenter_close(monkeypatch, rendus)
+    gc.collect()
+    avant = fds_ouverts()
+    lanceur._ecrire_settings(cible, '{"a": 1}')
+    monkeypatch.undo()
+    assert cible.read_text() == '{"a": 1}'
+    assert list(tmp_path.glob(".settings-*")) == []
+    assert fds_ouverts() == avant
+    _exiger_ferme(rendus[0])
+    _exiger_au_plus_une_fermeture(rendus, appels)
+
+
+def test_ecrire_settings_close_en_echec_laisse_l_ancien_contenu_et_l_origine(
+    tmp_path, monkeypatch
+):
+    """Fermer, puis remplacer : un close en EIO ne doit pas avoir publie le nouveau."""
+    cible = tmp_path / "settings.json"
+    cible.write_text("ancien")
+    rendus = _instrumenter_mkstemp(monkeypatch)
+    appels = _instrumenter_close(monkeypatch, rendus, en_panne=True)
+    gc.collect()
+    avant = fds_ouverts()
+    with pytest.raises(OSError) as info:
+        lanceur._ecrire_settings(cible, "nouveau")
+    assert info.value.errno == errno.EIO
+    monkeypatch.undo()
+    assert cible.read_text() == "ancien"
+    assert list(tmp_path.glob(".settings-*")) == []
+    assert fds_ouverts() == avant
+    _exiger_ferme(rendus[0])
+    _exiger_au_plus_une_fermeture(rendus, appels)
+
+
+@pytest.mark.parametrize(
+    "fermeture_en_panne", [False, True], ids=["close_ok", "close_EIO"]
+)
+@pytest.mark.parametrize(
+    "panne",
+    [OSError(errno.ENOSPC, "fsync"), KeyboardInterrupt()],
+    ids=["OSError", "KeyboardInterrupt"],
+)
+def test_ecrire_settings_echec_a_l_ecriture_ferme_une_fois_sans_fuite(
+    tmp_path, monkeypatch, fermeture_en_panne, panne
+):
+    cible = tmp_path / "settings.json"
+    cible.write_text("ancien")
+    rendus = _instrumenter_mkstemp(monkeypatch)
+    appels = _instrumenter_close(monkeypatch, rendus, en_panne=fermeture_en_panne)
+
+    def fsync(_):
+        raise panne
+
+    monkeypatch.setattr(lanceur.os, "fsync", fsync)
+    gc.collect()
+    avant = fds_ouverts()
+    with pytest.raises(BaseException) as info:
+        lanceur._ecrire_settings(cible, "nouveau")
+    assert info.value is panne
+    monkeypatch.undo()
+    assert cible.read_text() == "ancien"
+    assert list(tmp_path.glob(".settings-*")) == []
+    assert fds_ouverts() == avant
+    _exiger_ferme(rendus[0])
+    _exiger_au_plus_une_fermeture(rendus, appels)

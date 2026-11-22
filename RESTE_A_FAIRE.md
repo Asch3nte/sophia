@@ -1,6 +1,6 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-22. **Etat present** : main@6ba5dac ; **la VM porte main@6ba5dac** (deploye le 2026-11-22 10:06 CET ;
+> Mis a jour le 2026-11-22. **Etat present** : main@9c2230d (apres la PR #80, suivi seul) ; **la VM porte main@6ba5dac** (9c2230d n'apporte que du suivi) (deploye le 2026-11-22 10:06 CET ;
 > roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`). Plus aucun lot fusionne
 > non deploye : les lots « Dettes souvenirs.py » (PR #76), « SIGINT annonce et fermeture » [j] [k] (PR #78) et « Fin de
 > processus sous SIGINT (`depot._terminer`) » (PR #79) sont fusionnes ET deployes.
@@ -956,7 +956,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   fusionnees dans `main` (PR #1).
 
 - **Outillage atelier** : `atelier-tests.py delta -- <fichiers>` ajoute les chemins a la cible au lieu de filtrer (constat V0-2c1).
-- **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
+- **Outillage atelier : deux passages simultanes de `atelier-tests.py` partagent `tests-delta.log`** (constat V0-3b) : (reconstate 2026-11-22) ils s'ecrasent mutuellement et le verdict devient faux (« PASS ... 1 echec », exit 0). Ne pas lancer deux passages en parallele ; correctif d'outillage non commence. (Dette `tests.unites` trop large : voir plus bas, deja inscrite ; a V0-3b le delta a couru toute la suite, 8390 bancs, 234 s.)
 - **Outillage atelier (a remonter a l'atelier, hors depot ; constats du lot « Resume trop long », 2026-11-21)** :
   (a) un `arch.tmp` cree a la racine par la porte elle-meme fait basculer le delta en COMPLET a chaque passage ;
   (b) un passage a rendu `TESTS delta : PASS — 10671 reussis, 10 echec(s)` puis `PORTE pre-commit : PASS` malgre des echecs
@@ -978,10 +978,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Messages preexistants qui citent un chemin en clair** (hors lot, residu de V0-3e2 fusionne) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
 - [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot, residu de V0-3e2 fusionne) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
 - [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot, residu de V0-3e2 fusionne) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
-- [ ] **Fuite de descripteur preexistante (V0-1)** : `_ecrire_settings` (`src/sophia/lanceur.py`) — si `os.fdopen`
-  leve apres `mkstemp`, le fd brut n'est jamais ferme (le temporaire, lui, est supprime). Exerce par
-  `tests/test_lanceur.py::test_a_chaque_etape_le_profil_est_entier_et_le_lancement_suivant_repare` (injection EIO
-  sur l'evenement `open`). Correctif : fermer le fd si `fdopen` echoue + banc de regression sur `/proc/self/fd`. A faire.
+- [ ] **Fuite de descripteur preexistante (V0-1)** : `_ecrire_settings` (`src/sophia/lanceur.py`) — **CORRIGE dans le lot
+  « Banc ecrivains et fuite de fd », branche `banc-ecrivains-fuite-fd`, PR a ouvrir, NON FUSIONNE** (a archiver a la fusion). Forme :
+  fd ouvert par `open(..., closefd=False)` et ferme une seule fois (suppression des erreurs de close sur le chemin d'echec) ;
+  banc de regression sur `/proc/self/fd` dans `tests/test_lanceur.py`. Etait : si `os.fdopen` leve apres `mkstemp`, le fd brut
+  n'etait jamais ferme.
 - [ ] **Banc fragile (temporisation)** : `tests/test_souvenirs.py::test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet`
   a echoue une fois (« DID NOT RAISE KeyboardInterrupt ») sous charge (3 pytest concurrents) ; depend du moment
   d'arrivee du SIGINT auto-envoye. A faire.
@@ -991,7 +992,9 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
 - [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
   - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
-- [ ] **Banc instable en CI : `tests/test_journal_relecture.py::test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage[4-reperer]`** (constats 2026-11-20 et 2026-11-22) — c'est la precondition qui echoue, pas l'assertion du verrou : `AssertionError: pas de contention reelle` (`assert _lignes_au_journal(rep) > avant + 5`), `assert 10 > (5 + 5)`, une ligne de moins que le seuil ; le banc mesure donc un run sans contention, pas une famine. Deux occurrences : CI run 45006605189 du 2026-11-22 (PR #80, suivi seul, aucun code ; 1 echec sur 10813, suite 556 s) et CI run 44750752990 du 2026-11-20 sur main@abc99c5 (avec deux autres rouges : `test_relecture_pendant_des_ecritures_d_autres_processus` et `test_boite_entree.py::test_main_refuse_un_seul_ecart_au_principal_lecteur[extension_majuscule]`). Vert en local et sur main@6ba5dac. Piste : sur un runner lent, les ecrivains n'ecrivent pas assez pendant la fenetre mesuree ; la precondition devrait attendre la contention (ou sauter) plutot qu'echouer. Non commence.
+- [ ] **Banc instable en CI : `tests/test_journal_relecture.py::test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage[4-reperer]`** — **CORRIGE dans le lot « Banc ecrivains et fuite de fd », branche `banc-ecrivains-fuite-fd`, PR a ouvrir, NON FUSIONNE** (a archiver a la fusion). Forme : precondition d'avant l'appel en sonde bornee + `pytest.skip`, duree evaluee avant tout saut, >= 1 ligne ecrite pendant l'appel ; l'assertion du verrou est intacte. Constat d'origine : (constats 2026-11-20 et 2026-11-22) — c'est la precondition qui echoue, pas l'assertion du verrou : `AssertionError: pas de contention reelle` (`assert _lignes_au_journal(rep) > avant + 5`), `assert 10 > (5 + 5)`, une ligne de moins que le seuil ; le banc mesure donc un run sans contention, pas une famine. Deux occurrences : CI run 45006605189 du 2026-11-22 (PR #80, suivi seul, aucun code ; 1 echec sur 10813, suite 556 s) et CI run 44750752990 du 2026-11-20 sur main@abc99c5 (avec deux autres rouges : `test_relecture_pendant_des_ecritures_d_autres_processus` et `test_boite_entree.py::test_main_refuse_un_seul_ecart_au_principal_lecteur[extension_majuscule]`). Vert en local et sur main@6ba5dac. Cause : sur un runner lent, les ecrivains n'ecrivent pas assez pendant la fenetre mesuree ; la precondition devrait attendre la contention (ou sauter) plutot qu'echouer.
+- [ ] **C3 preexistant : `_ecrire_settings` laisse des `.settings-*` orphelins** (0600) dans le config dir sous SIGINT entre `mkstemp` et le `try`, ou sous SIGKILL pendant l'ecriture (mesures passe adverse 1 : ~1/4 des SIGINT, 19/30 SIGKILL ; meme taux sur main). Correctif envisage : balayage des `.settings-*` au lancement suivant (un masque SIGINT ne couvre pas SIGKILL/OOM). Non commence.
+- [ ] **Residu du banc des ecrivains continus (lot « Banc ecrivains et fuite de fd »)** : sur CI tres lente, un appel sans aucune ligne ecrite pendant l'appel saute au lieu d'echouer (seulement si la duree est dans la borne) ; et la non-famine reste indiscernable d'un CPU tres sature (marge `ATTENTE_VERROU_S / 2`). A surveiller en CI.
 ## Bloque
 
 - Taches planifiees : bloquees tant que les conditions d'Anthropic sur l'usage
