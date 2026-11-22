@@ -1,12 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-22. **Etat present** : main@8beb335 ; la VM porte main@a06734f (code de `src/` identique a 3729e3f,
-> deploye le 2026-11-21 02:45 CET ; roue sha256 ac764709..., roues de retour 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
-> Lots « Dettes souvenirs.py » (PR #76, ebe014c) et « SIGINT annonce et fermeture » [j] [k] (PR #78, 8beb335) FUSIONNES
-> mais **NON DEPLOYES** : leur code n'est pas sur la VM.
-> Lot « Fin de processus sous SIGINT (`depot._terminer`) » commite (6570d87, branche `fin-processus-sigint`), en PR #79,
-> **NON FUSIONNE**, non deploye (voir « Autres »).
-> **Sont deployes** : tout V0-2 et tout V0-3 fusionne jusqu'a « Resume trop long » (PR #74) ; les hooks portent `--memoire`.
+> Mis a jour le 2026-11-22. **Etat present** : main@6ba5dac ; **la VM porte main@6ba5dac** (deploye le 2026-11-22 10:06 CET ;
+> roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`). Plus aucun lot fusionne
+> non deploye : les lots « Dettes souvenirs.py » (PR #76), « SIGINT annonce et fermeture » [j] [k] (PR #78) et « Fin de
+> processus sous SIGINT (`depot._terminer`) » (PR #79) sont fusionnes ET deployes.
+> **Sont deployes** : tout V0-2 et tout V0-3 fusionne (jusqu'a la PR #79) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
@@ -160,7 +158,7 @@
       suppose et non mesure).
     - Grammaire du `session_id` source a confirmer sur la VM.
 
-- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@a06734f, code = 3729e3f ; le code de main@ebe014c, lot « Dettes souvenirs.py » PR #76, n'est PAS deploye sur la VM). Rien
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
     de la personne) ; A1 refait et conforme (voir plus bas) ; A4b geste de la
@@ -934,9 +932,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
-- [ ] **Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — EN PR #79 (6570d87), non fusionne — a archiver une fois fusionne.
-  Correctif `os._exit` apres `main` + masque SIGINT par l'appel C (D6) ; `depot._flux_perdu` supprime ; crochet `__main__` en
-  `os._exit(main())` (sans masque, D2). Registre : `/home/aschnt/projets/registres/sophia-sigint-terminer.md`.
 - [ ] **SF-B (C3, preexistant, hors lot)** : crochet signale par un processus de meme uid (SIGINT en rafale, demarrage < 50 ms, SIGTERM/SIGHUP/SIGKILL) -> code != 2 = outil permis sur PreToolUse ; non fermable dans le crochet ; le moteur lance les crochets detaches, sans tty. Source : registre.
 - [ ] **`lecteur_claude_code.py`** (`signal.pthread_sigmask(SIG_BLOCK, valid_signals())` dans la fonction qui pose le masque) : wrapper public alors que la docstring raisonne sur l'appel C `_signal.pthread_sigmask` (meme classe que H2-1) ; non analyse.
 - [ ] **Residu `attrape` de `_terminer`** : un finaliseur Python libere dans `main` lui-meme (POP_EXCEPT dans le `try`) peut tracer apres SIGINT (51/100 en synthetique) ; non atteint par les 5 commandes. Non promis par la docstring.

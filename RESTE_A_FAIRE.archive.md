@@ -475,3 +475,7 @@
   dans resumer, oubli, declenchement (`sophia-deposer`) et reprise ; `reporter_oublis` sans defaut, non touche. [k] prose
   seule de `magasin._lier_sortie` (fenetre post-lien, fermeture comprise : le nom est publie), code inchange.
   Source : registre `sophia-v0-3.md`, « Lot « SIGINT annonce et fermeture » [j] [k] ». ✅ **fait** (2026-11-21) — fusionne, PR #78 (merge 8beb335) ; NON deploye sur la VM.
+
+### Autres — archive le 2026-11-22
+
+- ~~**Lot dedie « Fin de processus sous SIGINT (`depot._terminer`) »** — correctif `os._exit` apres `main` + masque SIGINT par l'appel C (D6) ; `depot._flux_perdu` supprime ; crochet `__main__` en `os._exit(main())` (sans masque, D2). Registre : `sophia-sigint-terminer.md`.~~ ✅ **fait** (2026-11-22) — PR #79 fusionnee (merge 6ba5dac, commit du lot 6570d87) ; deploye sur la VM le 2026-11-22 (main@6ba5dac).
