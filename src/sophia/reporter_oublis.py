@@ -316,8 +316,10 @@ def main(
 
 
 def point_d_entree() -> NoReturn:
-    """Script `sophia-reporter-oublis` : `main`, puis sortie par le code qu'il rend
-    (`depot._terminer` : 1 si une exception lui echappe, jamais 120 sur flux rompu)."""
+    """Script `sophia-reporter-oublis` : `main`, puis sortie par le code qu'il rend, ou 1.
+
+    Cadre, masque et residus non promis : `depot._terminer`.
+    """
     _terminer(main)
 
 

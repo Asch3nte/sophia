@@ -1338,3 +1338,601 @@ def test_f4_une_boite_liee_est_refusee_par_le_depot(tmp_path):
     finally:
         os.close(fd)
     assert list(ailleurs.iterdir()) == []
+
+
+# --- Fin de processus des cinq commandes (`depot._terminer`, lot « Fin de processus
+# sous SIGINT ») ----------------------------------------------------------------------
+#
+# Contrat (registre sophia-sigint-terminer, « Contrat testeur », D1-D4) : apres le
+# retour de `main`, sortie bornee en toute variante de flux (plein bloquant sans
+# lecteur, rompu, ferme au lancement, EMFILE, EROFS, SIGINT en attente a la fin de
+# `main`, rafale de SIGINT) ; code dans {code de `main`, 1}, jamais 120, 130 ni
+# -2 ; pas de trace ; rien d'ecrit apres le retour de `main`. Non promis : livraison
+# d'un message sur un flux indisponible, lequel des deux codes sous SIGINT, SIGINT
+# pendant les imports, ecriture bloquee dans `main` sans Ctrl-C.
+#
+# Chaque commande est lancee par son vrai `point_d_entree`, dans un sous-processus
+# `-I`, sur un argv invalide : son vrai `main` ecrit « <prog> : arguments invalides »
+# par `_sortir` et rend 2 sans toucher au disque. Le pilote enveloppe `main` (global du
+# module, relu par `point_d_entree`) : apres le retour du vrai `main`, il laisse
+# TEMOIN_APRES dans les tampons de stdout et de stderr (sans saut de ligne, donc sans
+# vidage de ligne). S'il atteint un flux, c'est qu'on a ecrit apres `main`.
+
+CINQ_COMMANDES = {
+    "declenchement": "sophia-deposer",
+    "oubli": "sophia-oublier",
+    "reprise": "sophia-reprendre",
+    "resumer": "sophia-resumer",
+    "reporter_oublis": "sophia-reporter-oublis",
+}
+TEMOIN_APRES = "TEMOIN_apres_main_Zq4w"
+CODE_ARGUMENTS = 2
+TRACES = (b"Traceback", b"Exception ignored", b"KeyboardInterrupt", b"BrokenPipe")
+
+_PILOTE_FIN = """
+import os, sys
+from sophia import {module} as commande
+vrai_main = commande.main
+def main():
+    code = vrai_main()
+{apres}
+    for flux in (sys.stdout, sys.stderr):
+        if flux is not None:
+            flux.write({temoin!r})
+    return code
+commande.main = main
+sys.argv[1:] = ["--option-inconnue"]
+commande.point_d_entree()
+"""
+
+# Table des descripteurs pleine apres `main` (RLIMIT_NOFILE doux abaisse, puis
+# ouvertures jusqu'a EMFILE). Le marqueur part par `os.write` : precondition lisible
+# sur stderr, apres le message du vrai `main`.
+_APRES_EMFILE = """
+    import errno, resource
+    dur = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, dur))
+    commande.gardes = []
+    try:
+        while True:
+            commande.gardes.append(os.open("/", os.O_RDONLY))
+    except OSError as erreur:
+        if erreur.errno == errno.EMFILE:
+            os.write(2, b"EMFILE_ATTEINT\\n")
+"""
+
+# /dev/null en lecture seule (montage lie dans un espace de noms) : precondition.
+_APRES_EROFS = """
+    import errno
+    try:
+        os.close(os.open(os.devnull, os.O_WRONLY))
+    except OSError as erreur:
+        if erreur.errno == errno.EROFS:
+            os.write(2, b"EROFS_ATTEINT\\n")
+"""
+
+
+def _pilote_fin(module, apres=""):
+    return _PILOTE_FIN.format(
+        module=module, apres=apres or "    pass", temoin=TEMOIN_APRES
+    )
+
+
+def _message_arguments(module):
+    return f"{CINQ_COMMANDES[module]} : arguments invalides\n".encode()
+
+
+class _Flux:
+    """Un flux de l'enfant : `lu` (fichier du banc), `plein` (tube plein bloquant,
+    lecteur muet), `rompu` (tube sans lecteur), `ferme` (descripteur ferme au
+    lancement). `contenu()` rend ce qui y est arrive (None si inobservable)."""
+
+    def __init__(self, etat, chemin):
+        self.etat, self.chemin = etat, chemin
+        self.lecture = self.ecriture = None
+        if etat == "lu":
+            self.ecriture = os.open(
+                chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+            )
+        elif etat == "plein":
+            self.lecture, self.ecriture = _tube_plein(non_bloquant=False)
+        elif etat == "rompu":
+            lecture, self.ecriture = os.pipe()
+            os.close(lecture)
+
+    def pour_enfant(self):
+        return subprocess.DEVNULL if self.ecriture is None else self.ecriture
+
+    def apres_lancement(self):
+        if self.ecriture is not None:
+            os.close(self.ecriture)
+            self.ecriture = None
+
+    def contenu(self):
+        if self.etat == "lu":
+            return self.chemin.read_bytes()
+        if self.etat == "plein":
+            return _vider(self.lecture)
+        return None
+
+    def fermer(self):
+        for fd in (self.lecture, self.ecriture):
+            if fd is not None:
+                os.close(fd)
+        self.lecture = self.ecriture = None
+
+
+def _bloque_sur_un_tube(processus, echeance):
+    """Attend (borne) que le processus soit bloque dans une ecriture de tube."""
+    import time
+
+    while time.monotonic() < echeance and processus.poll() is None:
+        try:
+            with open(f"/proc/{processus.pid}/wchan") as attente:
+                if "pipe_write" in attente.read():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.02)
+    return False
+
+
+def _fin_de_processus(
+    tmp_path,
+    commande,
+    etat_sortie,
+    etat_erreur,
+    *,
+    interrompre=False,
+    rafale=0.0,
+    relances=0,
+    preexec=None,
+):
+    """Lance `commande` ; rend (code, stdout, stderr, signaux envoyes).
+
+    Sans `interrompre`, aucun SIGINT : la sortie doit venir seule (sinon echec,
+    processus tue). Avec, le banc attend (borne) que l'enfant soit bloque sur un tube
+    (jamais pendant ses imports, non promis), puis envoie un SIGINT (ou, si `rafale`,
+    des `os.kill` en boucle pendant `rafale` s), puis au plus `relances` SIGINT
+    espaces de 2 s ; au-dela, echec.
+    """
+    import signal
+    import time
+
+    sortie = _Flux(etat_sortie, tmp_path / "stdout")
+    erreur = _Flux(etat_erreur, tmp_path / "stderr")
+    fermes = [fd for fd, f in ((1, sortie), (2, erreur)) if f.etat == "ferme"]
+
+    def preparer():
+        for fd in fermes:
+            os.close(fd)
+        if preexec is not None:
+            preexec()
+
+    envoyes = 0
+    try:
+        processus = subprocess.Popen(
+            commande,
+            stdin=subprocess.DEVNULL,
+            stdout=sortie.pour_enfant(),
+            stderr=erreur.pour_enfant(),
+            cwd=tmp_path,
+            env=_env(tmp_path),
+            preexec_fn=preparer,  # noqa: PLW1509 - banc sans fil
+        )
+        sortie.apres_lancement()
+        erreur.apres_lancement()
+        try:
+            if interrompre:
+                echeance = time.monotonic() + DELAI_SIGNAL
+                assert _bloque_sur_un_tube(processus, echeance), (
+                    "jamais vu bloque sur un tube (le banc ne prouverait rien)"
+                )
+                fin = time.monotonic() + rafale
+                while True:
+                    os.kill(processus.pid, signal.SIGINT)
+                    envoyes += 1
+                    if time.monotonic() >= fin or processus.poll() is not None:
+                        break
+            code = None
+            while True:
+                try:
+                    code = processus.wait(timeout=2 if interrompre else DELAI_PROCESSUS)
+                    break
+                except subprocess.TimeoutExpired:
+                    if relances == 0:
+                        break
+                    relances -= 1
+                    processus.send_signal(signal.SIGINT)
+                    envoyes += 1
+            if code is None:
+                processus.kill()
+                processus.wait()
+                pytest.fail(f"pendu apres {envoyes} SIGINT (tue)")
+        finally:
+            if processus.poll() is None:
+                processus.kill()
+                processus.wait()
+        return code, sortie.contenu(), erreur.contenu(), envoyes
+    finally:
+        sortie.fermer()
+        erreur.fermer()
+
+
+def _sans_trace_ni_temoin(*contenus):
+    for contenu in contenus:
+        if contenu is None:
+            continue
+        assert TEMOIN_APRES.encode() not in contenu, contenu
+        for trace in TRACES:
+            assert trace not in contenu, contenu
+
+
+def _commande_fin(module, apres=""):
+    return [sys.executable, "-I", "-c", _pilote_fin(module, apres)]
+
+
+# Flux qui n'exigent aucun SIGINT : `main` n'y bloque pas (stderr lisible, ou stderr
+# rompu/ferme : `_sortir` echoue sans bloquer). La sortie doit venir seule, avec le
+# code de `main` exactement (aucune exception ne lui echappe).
+FLUX_SANS_SIGNAL = [
+    ("lu", "lu"),
+    ("plein", "lu"),
+    ("rompu", "lu"),
+    ("ferme", "lu"),
+    ("lu", "rompu"),
+    ("lu", "ferme"),
+    ("rompu", "rompu"),
+    ("ferme", "ferme"),
+]
+
+
+@pytest.mark.parametrize("module", sorted(CINQ_COMMANDES))
+@pytest.mark.parametrize(
+    ("etat_sortie", "etat_erreur"), FLUX_SANS_SIGNAL, ids=lambda e: e
+)
+def test_terminer_flux_indisponible_sort_seul_au_code_de_main_sans_ecrire_apres(
+    tmp_path, module, etat_sortie, etat_erreur
+):
+    code, sortie, erreur, _ = _fin_de_processus(
+        tmp_path, _commande_fin(module), etat_sortie, etat_erreur
+    )
+    assert code == CODE_ARGUMENTS, (code, sortie, erreur)
+    _sans_trace_ni_temoin(sortie, erreur)
+    if etat_sortie in ("lu", "plein"):
+        assert sortie == b"", sortie
+    if etat_erreur == "lu":
+        # Le message de `main` est livre ; rien apres lui (ni temoin, ni trace).
+        assert erreur == _message_arguments(module), erreur
+
+
+@pytest.mark.parametrize("module", sorted(CINQ_COMMANDES))
+@pytest.mark.parametrize(
+    ("etat_sortie", "etat_erreur"), [("lu", "plein"), ("plein", "plein")]
+)
+def test_terminer_stderr_plein_bloque_main_un_sigint_suffit_code_de_main_ou_un(
+    tmp_path, module, etat_sortie, etat_erreur
+):
+    # `main` bloque dans `_sortir` (stderr plein, lecteur muet) : non promis sans
+    # Ctrl-C. Apres le premier SIGINT, plus rien ne doit bloquer.
+    code, sortie, erreur, envoyes = _fin_de_processus(
+        tmp_path, _commande_fin(module), etat_sortie, etat_erreur, interrompre=True
+    )
+    assert code in (CODE_ARGUMENTS, 1), (code, envoyes, sortie, erreur)
+    _sans_trace_ni_temoin(sortie, erreur)
+    if etat_sortie == "lu":
+        assert sortie == b"", sortie
+    assert erreur in (b"", _message_arguments(module)), erreur
+
+
+@pytest.mark.parametrize("module", sorted(CINQ_COMMANDES))
+@pytest.mark.parametrize("lancement", range(4))
+def test_terminer_rafale_de_sigint_sort_toujours_jamais_tue_par_le_signal(
+    tmp_path, module, lancement
+):
+    # 5 commandes x 4 lancements = 20 : os.kill(SIGINT) en boucle 0,5 s des que
+    # `main` est bloque sur stderr plein, puis au plus 10 SIGINT espaces.
+    code, sortie, erreur, envoyes = _fin_de_processus(
+        tmp_path,
+        _commande_fin(module),
+        "lu",
+        "plein",
+        interrompre=True,
+        rafale=0.5,
+        relances=10,
+    )
+    assert code in (CODE_ARGUMENTS, 1), (code, envoyes, sortie, erreur)
+    _sans_trace_ni_temoin(sortie, erreur)
+    assert sortie == b"", sortie
+
+
+@pytest.mark.parametrize("module", sorted(CINQ_COMMANDES))
+def test_terminer_emfile_apres_main_tampons_non_vides_sort_au_code_de_main(
+    tmp_path, module
+):
+    code, _sortie, erreur, _ = _fin_de_processus(
+        tmp_path, _commande_fin(module, _APRES_EMFILE), "rompu", "lu"
+    )
+    assert code == CODE_ARGUMENTS, (code, erreur)
+    _sans_trace_ni_temoin(erreur)
+    assert erreur == _message_arguments(module) + b"EMFILE_ATTEINT\n", erreur
+
+
+def _outils_erofs():
+    """Chemins absolus d'unshare, sh et mount (l'enfant tourne sous PATH=/nonexistent)."""
+    import shutil
+
+    outils = [shutil.which(nom) for nom in ("unshare", "sh", "mount")]
+    return None if None in outils else outils
+
+
+def _script_erofs(mount, faux, suite=""):
+    return (
+        f"{mount} --bind {faux} /dev/null && "
+        f"{mount} -o remount,bind,ro /dev/null{suite}"
+    )
+
+
+def _erofs_disponible(tmp_path, outils):
+    if outils is None:
+        return False
+    unshare, sh, mount = outils
+    faux = tmp_path / "faux_null_sonde"
+    faux.touch()
+    try:
+        sonde = subprocess.run(
+            [unshare, "-rm", sh, "-c", _script_erofs(mount, faux)],
+            capture_output=True,
+            timeout=DELAI_PROCESSUS,
+            env=_env(tmp_path),
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return sonde.returncode == 0
+
+
+@pytest.mark.parametrize("module", sorted(CINQ_COMMANDES))
+def test_terminer_erofs_dev_null_en_lecture_seule_sort_au_code_de_main(
+    tmp_path, module
+):
+    # /dev/null lie en lecture seule dans un espace de noms utilisateur et de montage
+    # prives (`unshare -rm`) : rien hors du banc n'est touche.
+    outils = _outils_erofs()
+    if not _erofs_disponible(tmp_path, outils):
+        pytest.skip("unshare -rm ou montage lie indisponible : EROFS non simulable")
+    unshare, sh, mount = outils
+    faux = tmp_path / "faux_null"
+    faux.touch()
+    script = _script_erofs(mount, faux, ' && exec "$0" -I -c "$1"')
+    commande = [
+        unshare,
+        "-rm",
+        sh,
+        "-c",
+        script,
+        sys.executable,
+        _pilote_fin(module, _APRES_EROFS),
+    ]
+    code, _sortie, erreur, _ = _fin_de_processus(tmp_path, commande, "rompu", "lu")
+    assert code == CODE_ARGUMENTS, (code, erreur)
+    _sans_trace_ni_temoin(erreur)
+    assert erreur == _message_arguments(module) + b"EROFS_ATTEINT\n", erreur
+
+
+# --- SIGINT en attente a la fin de `main` ------------------------------------------------
+#
+# `_thread.interrupt_main` met un SIGINT en attente comme le gestionnaire C
+# (trip_signal), a un instant exact : depuis un `__del__`, sans controle de
+# l'interpreteur entre lui et l'instruction suivante.
+
+_PILOTE_SIGINT = """
+import _thread, os, signal, sys
+from sophia import depot
+class Piege:
+    __del__ = _thread.interrupt_main
+{prelude}
+def main():
+    sys.stdout.write({temoin!r})
+    sys.stderr.write({temoin!r})
+{corps}
+depot._terminer(main)
+"""
+
+CODE_MAIN_SIGINT = 3
+
+
+def _lancer_sigint(tmp_path, corps, prelude=""):
+    pilote = _PILOTE_SIGINT.format(prelude=prelude, corps=corps, temoin=TEMOIN_APRES)
+    return _fin_de_processus(tmp_path, [sys.executable, "-I", "-c", pilote], "lu", "lu")
+
+
+def test_terminer_sigint_en_attente_quand_main_leve_rend_un_sans_trace(tmp_path):
+    # Premier Ctrl-C qui echappe a `main`, second en attente pendant son deroulement.
+    # Ce SIGINT en attente est leve dans `main`, ou au plus tard par la pose du masque
+    # en tete du `finally` de `_terminer` (D6) : toujours dans le `try`, code 1, sans
+    # trace. (Sous D5, sans masque, il restait en attente jusqu'a `os._exit` : H2-4.)
+    code, sortie, erreur, _ = _lancer_sigint(
+        tmp_path, "    p = Piege(); del p\n    raise KeyboardInterrupt"
+    )
+    assert code == 1, (code, erreur)
+    assert (sortie, erreur) == (b"", b"")
+
+
+def test_terminer_sigint_en_attente_au_retour_de_main_code_de_main_ou_un(tmp_path):
+    # Le piege meurt avec le cadre de `main`, apres le calcul de son code : le SIGINT
+    # est en attente au plus pres de la fin de `main` (contrat : code de main ou 1).
+    code, sortie, erreur, _ = _lancer_sigint(
+        tmp_path, f"    p = Piege()\n    return {CODE_MAIN_SIGINT}"
+    )
+    assert code in (CODE_MAIN_SIGINT, 1), (code, erreur)
+    assert (sortie, erreur) == (b"", b"")
+
+
+# --- Finaliseur Python libere a la sortie de `_terminer` (H2-1, D6) ----------------------
+#
+# Quand une exception echappe a `main`, la sortie de l'`except` de `_terminer` libere sa
+# trace, donc les cadres de `main` et ce qu'ils retiennent : un generateur suspendu dans
+# un try/with (`close()`), un objet a `__del__` Python. Ce code s'execute apres `main`,
+# avec ses propres points de controle : un SIGINT reel qui y tombe ne doit rien ecrire
+# (pas de « Exception ignored »), ni bloquer sur un stderr plein. Vrais SIGINT envoyes
+# par pidfd (pas de pid reattribue) ; toute attente est bornee.
+
+_PILOTE_FINALISEUR = """
+import os
+from sophia import depot, quarantaine
+
+def gen(n):
+    try:
+        yield
+    finally:
+        for _ in range(n):
+            pass
+
+class Lourd:
+    def __del__(self):
+        for _ in range(20000):
+            pass
+
+def main():
+{retenu}
+    os.write(1, b"P")
+    while True:
+        pass
+
+depot._terminer(main)
+"""
+
+FINALISEURS = {
+    "generateur": "    g = gen(20000); next(g)",
+    # le vrai contextmanager de production, suspendu dans son `try`.
+    "fermant": "    c = quarantaine._fermant(os.open('/', os.O_RDONLY)); c.__enter__()",
+    "del": "    d = Lourd()",
+}
+# Mesure (passe hostile 2) : sans masque, 28 a 32 lancements sur 100 laissent une trace.
+# 15 lancements par finaliseur : le mutant passe vert avec une probabilite < 1 %.
+LANCEMENTS_FINALISEUR = 15
+LANCEMENTS_DEUX_CTRL_C = 3
+
+
+def _lancer_finaliseur(tmp_path, retenu, stderr):
+    return subprocess.Popen(
+        [sys.executable, "-I", "-c", _PILOTE_FINALISEUR.format(retenu=retenu)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        cwd=tmp_path,
+        env=_env(tmp_path),
+    )
+
+
+def _attendre_main(processus):
+    """Attend (borne) l'octet que `main` ecrit avant de boucler."""
+    import select
+
+    prets, _, _ = select.select([processus.stdout], [], [], DELAI_SIGNAL)
+    assert prets, "main jamais atteint (le banc ne prouverait rien)"
+    assert os.read(processus.stdout.fileno(), 1) == b"P", "main jamais atteint"
+
+
+def _rafale_pidfd(processus, duree):
+    """SIGINT en boucle par pidfd jusqu'a la fin du processus (au plus `duree` s)."""
+    import select
+    import signal
+    import time
+
+    pidfd = os.pidfd_open(processus.pid)
+    envoyes = 0
+    fin = time.monotonic() + duree
+    try:
+        while time.monotonic() < fin:
+            try:
+                signal.pidfd_send_signal(pidfd, signal.SIGINT)
+            except ProcessLookupError:
+                break
+            envoyes += 1
+            if envoyes % 16 == 0 and select.select([pidfd], [], [], 0)[0]:
+                break
+    finally:
+        os.close(pidfd)
+    return envoyes
+
+
+def _attendre_fin(processus):
+    """Code de sortie, ou "pendu" (processus tue) au-dela de DELAI_SIGNAL."""
+    try:
+        return processus.wait(timeout=DELAI_SIGNAL)
+    except subprocess.TimeoutExpired:
+        processus.kill()
+        processus.wait()
+        return "pendu"
+
+
+@pytest.mark.parametrize("finaliseur", sorted(FINALISEURS))
+def test_terminer_finaliseur_libere_apres_main_sous_rafale_rien_ecrit_code_un(
+    tmp_path, finaliseur
+):
+    fautifs = []
+    for lancement in range(LANCEMENTS_FINALISEUR):
+        chemin = tmp_path / f"stderr-{lancement}"
+        with open(chemin, "wb") as erreur:
+            processus = _lancer_finaliseur(tmp_path, FINALISEURS[finaliseur], erreur)
+        try:
+            _attendre_main(processus)
+            envoyes = _rafale_pidfd(processus, 5.0)
+            code = _attendre_fin(processus)
+            reste = processus.stdout.read()
+        finally:
+            if processus.poll() is None:
+                processus.kill()
+                processus.wait()
+            processus.stdout.close()
+        bilan = (code, reste, chemin.read_bytes())
+        if bilan != (1, b"", b""):
+            fautifs.append((lancement, envoyes, *bilan))
+    assert not fautifs, (
+        f"{len(fautifs)}/{LANCEMENTS_FINALISEUR} lancements ecrivent ou pendent apres "
+        f"main : {fautifs[0]!r}"
+    )
+
+
+def test_terminer_deux_ctrl_c_finaliseur_long_stderr_plein_sort_en_un_sans_pendre(
+    tmp_path,
+):
+    # Premier SIGINT : `main` leve ; son generateur se ferme hors de `main` (environ 1 s
+    # de travail). Second SIGINT 50 ms plus tard, pendant cette fermeture, stderr = tube
+    # plein a lecteur muet : une trace y bloquerait (PA3-2). Attendu : 1, borne.
+    import signal
+    import time
+
+    retenu = "    g = gen(30_000_000); next(g)"
+    for lancement in range(LANCEMENTS_DEUX_CTRL_C):
+        lecture, ecriture = _tube_plein(non_bloquant=False)
+        try:
+            processus = _lancer_finaliseur(tmp_path, retenu, ecriture)
+            os.close(ecriture)
+            ecriture = None
+            try:
+                _attendre_main(processus)
+                pidfd = os.pidfd_open(processus.pid)
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGINT)
+                    time.sleep(0.05)
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                finally:
+                    os.close(pidfd)
+                code = _attendre_fin(processus)
+                reste = processus.stdout.read()
+            finally:
+                if processus.poll() is None:
+                    processus.kill()
+                    processus.wait()
+                processus.stdout.close()
+            assert (code, reste, _vider(lecture)) == (1, b"", b""), lancement
+        finally:
+            for fd in (lecture, ecriture):
+                if fd is not None:
+                    os.close(fd)

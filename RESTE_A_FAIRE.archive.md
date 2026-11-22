@@ -467,3 +467,11 @@
 ### V0-3e (Restes ouverts) — archive le 2026-11-21
 
 - ~~**Dettes `_publier` / `MEMOIRE_RETIREE`** : `_publier` duplique `magasin._lier_sortie` ; `ecrire_souvenir` sans controle `MEMOIRE_RETIREE`~~ ✅ **fait** (2026-11-21) — PR #76, merge ebe014c : `_publier` ne duplique plus `magasin._lier_sortie`, `ecrire_souvenir` controle `MEMOIRE_RETIREE`
+
+### Autres — archive le 2026-11-21
+
+- ~~**[j] [k] (ex-passe hostile 3 du lot « Dettes souvenirs.py »)** — CORRIGES sur la branche `sigint-annonce-fermeture`,~~
+  commite f69a6b2, en PR #78, non fusionne (a archiver une fois fusionne). [j] messages prudents « peut-etre liste(s) / rendu »
+  dans resumer, oubli, declenchement (`sophia-deposer`) et reprise ; `reporter_oublis` sans defaut, non touche. [k] prose
+  seule de `magasin._lier_sortie` (fenetre post-lien, fermeture comprise : le nom est publie), code inchange.
+  Source : registre `sophia-v0-3.md`, « Lot « SIGINT annonce et fermeture » [j] [k] ». ✅ **fait** (2026-11-21) — fusionne, PR #78 (merge 8beb335) ; NON deploye sur la VM.

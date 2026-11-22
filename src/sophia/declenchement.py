@@ -107,8 +107,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 def point_d_entree() -> NoReturn:
-    """Script `sophia-deposer` : `main`, puis sortie par le code qu'il rend
-    (`depot._terminer` : 1 si une exception lui echappe, jamais 120 sur flux rompu)."""
+    """Script `sophia-deposer` : `main`, puis sortie par le code qu'il rend, ou 1.
+
+    Cadre, masque et residus non promis : `depot._terminer`.
+    """
     _terminer(main)
 
 
