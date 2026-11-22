@@ -483,3 +483,8 @@
 ### En-tete / suivi — archive le 2026-11-22
 
 - ~~Suivi : « main@6ba5dac deploye sur la VM, archivage du lot Fin de processus sous SIGINT » (PR #80, suivi seul)~~ ✅ **fait** (2026-11-22) — fusionnee, merge 9c2230d
+
+### Autres — archive le 2026-11-22
+
+- ~~Fuite de descripteur preexistante (V0-1) : `_ecrire_settings` (`src/sophia/lanceur.py`) : fd ouvert par `open(..., closefd=False)` et ferme une seule fois ; banc de regression sur `/proc/self/fd` dans `tests/test_lanceur.py`~~ ✅ **fait** (2026-11-22) — lot « Banc ecrivains et fuite de fd », PR #81, merge 9b8c529 (commit 54220e4). Non deploye a cette date.
+- ~~Banc instable en CI : `tests/test_journal_relecture.py::test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage[4-reperer]` : precondition en sonde bornee + `pytest.skip`, assertion du verrou intacte~~ ✅ **fait** (2026-11-22) — lot « Banc ecrivains et fuite de fd », PR #81, merge 9b8c529 (commit 54220e4).
