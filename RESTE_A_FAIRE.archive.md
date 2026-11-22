@@ -496,3 +496,9 @@
 ### A faire / v0 — lots — archive le 2026-11-22
 
 - ~~**Souvenir invalide au nom valide : la session reste bloquee** — `souvenir_present` applique la regle de la relecture et rend `bool | CodeIllisible` ; `sophia-resumer` rend code 1 `souvenir present mais ecarte <code>, rien n'est resume` avant tout appel au modele. Decisions D1-D4 du 2026-11-22 ; passe hostile 1 : C5 (prose) corrigee ; geste de liberation : EXPLOITATION §3.14. Registre `/home/aschnt/projets/registres/sophia-souvenir-invalide.md`.~~ ✅ **fait** (2026-11-22) — fusionne (PR #83, commit c6d2886, merge 8b66686), NON deploye (deploiement avec le geste root `memoire-ecartee`, voir RESTE_A_FAIRE.md).
+
+### Reste a faire (entrees ouvertes) — archive le 2026-11-22
+
+- ~~**Miroir C4 sur `_verifier`** — EN COURS (2026-11-22, branche `miroir-c4-verifier`, non fusionne, bancs seuls, niveau 0 ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`). (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
+  `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
+  l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.~~ ✅ **fait** (2026-11-22) — PR #84, merge 7827f42 sur main (bancs seuls : `test_un_element_trop_long_est_refuse_a_tout_rang_et_la_borne_exacte_admise`, 4 mutants tues) ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`
