@@ -14,10 +14,18 @@ le Lecteur.
 
 Sequence, une fois, sans relance (registre `sophia-v0-3`, cadrage expert V0-3d2
 §1) : la liste d'oubli est lue au journal (`journal.sessions_oubliees`, dont le
-`Repere` est garde) ; une session oubliee s'arrete la. Puis la memoire : un
-souvenir deja present de la session s'arrete la (`souvenirs.souvenir_present`).
-Puis le config dir, ouvert sans suivre de lien, au compte, ferme en ecriture au
-groupe et aux autres, sans `CLAUDE.md` ; la transcription
+`Repere` est garde) ; une session oubliee s'arrete la. Puis le jour a Bruxelles et
+la memoire (`souvenirs.souvenir_present`, au meme jour) : un souvenir de la session
+que la relecture rendrait s'arrete la (3) ; un souvenir present au nom mais que la
+relecture ecarterait s'arrete la aussi (1, `souvenir present mais ecarte <code>,
+rien n'est resume`, le code de l'ecart, `souvenirs.CodeIllisible`), sans quoi
+l'appel au modele serait paye puis refuse par `ecrire_souvenir` (`PRESENT`, par le
+nom) ; la session ne se libere que par un geste de la personne, hors de la
+commande (docs/EXPLOITATION.md §3.14). Hors de ce controle, `LECTURES_MAX` et
+`maximum` : `souvenir_present` ne les applique pas. Une valeur autre que `True`,
+`False` ou un `CodeIllisible` est un refus (1, `memoire valeur inattendue, rien
+n'est resume`), jamais `interrompu`. Puis le config dir, ouvert sans suivre de
+lien, au compte, ferme en ecriture au groupe et aux autres, sans `CLAUDE.md` ; la transcription
 `projects/<encodage>/<session>.jsonl`, relative a lui
 (`transcription_claude_code.lire_transcription`). Puis le resume
 (`resumeur_claude_code.resumer`), hors de tout verrou : l'appel au modele dure
@@ -34,7 +42,8 @@ relecture attend que l'ecriture soit faite, puis trouve le souvenir et le retire
 Aucune ligne n'est ecrite au journal (decision Q-E). Tout refus apres l'appel au
 modele perd le resume deja paye, et stderr le dit (`resume perdu`) : sous verrou,
 `session oubliee` (4) et `session deja resumee` (3) comme les autres, pour ne pas
-se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel. Sauf
+se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel ; de
+meme `fuseau [<ERRNO>]`, sans suite a l'etape 3, `, resume perdu` a l'etape 8. Sauf
 les issues listees plus bas, ou le souvenir a ete publie avant le refus. Sous
 verrou, l'ordre est : journal, oubli, memoire retiree, jour, ecriture ; un oubli lu
 dans la relecture du journal rend donc 4 meme si la memoire a ete retiree ensuite ;
@@ -62,7 +71,9 @@ synchronisation du repertoire, ou il est retire au mieux (publie si ce retrait
 echoue) ; sinon la relance resume de nouveau. Quand le souvenir est dans
 `memoire`, la relance rend 3
 (1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ; 2,
-arguments invalides, rien lu ; 3, session deja resumee ; 4, session oubliee.
+arguments invalides, rien lu ; 3, session deja resumee (un souvenir que la relecture
+rendrait ; present mais ecarte, c'est 1) ; 4, session oubliee, meme si un souvenir
+de la session est present, ecarte ou non (la liste d'oubli est lue avant).
 stderr : un message fixe `sophia-resumer : ...`, un code ferme et le nom d'un errno
 au plus ; jamais un chemin, ni l'identifiant recu, ni le texte d'une exception, ni
 un contenu de la transcription ou du modele.
@@ -75,6 +86,7 @@ import os
 import re
 import stat
 from collections.abc import Sequence
+from datetime import date as Date
 from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
@@ -103,6 +115,7 @@ from sophia.repertoires import ECRITURE_TIERCE, ouvrir_repertoire
 from sophia.resumeur_claude_code import FUSEAU, ResumeRefuse, resumer
 from sophia.souvenirs import (
     CodeEcriture,
+    CodeIllisible,
     CodeVerrou,
     EcritureRefusee,
     Souvenir,
@@ -249,6 +262,19 @@ def _resume(refus: ResumeRefuse) -> str:
     return f"resume {refus.code.value} {refus.detail.value}"
 
 
+def _aujourd_hui(suite: str) -> Date:
+    """Le jour a Bruxelles (`FUSEAU`), ou `_Refus` `fuseau [<ERRNO>]` suivi de
+    `suite`. Calcule a l'etape 3 (`suite` vide) puis de nouveau a l'etape 8, sous le
+    verrou : l'appel au modele peut passer minuit."""
+    try:
+        return datetime.now(ZoneInfo(FUSEAU)).date()
+    except ZoneInfoNotFoundError, ValueError:
+        raise _Refus(f"fuseau{suite}") from None
+    except OSError as erreur:
+        # tzdata illisible : sans cela, `interrompu, relancer` (relecture C3).
+        raise _Refus(f"fuseau {_nom_errno(erreur.errno)}{suite}") from None
+
+
 def _ecrire_sous_verrou(
     memoire: Path, verrou: int, journal: Path, repere: Repere, souvenir: Souvenir
 ) -> str:
@@ -276,13 +302,7 @@ def _ecrire_sous_verrou(
         raise _Refus(
             f"memoire {_avec_errno(retrait.code, retrait.cause)}, resume perdu"
         )
-    try:
-        aujourd_hui = datetime.now(ZoneInfo(FUSEAU)).date()
-    except ZoneInfoNotFoundError, ValueError:
-        raise _Refus("fuseau, resume perdu") from None
-    except OSError as erreur:
-        # tzdata illisible : sans cela, `interrompu, relancer` (relecture C3).
-        raise _Refus(f"fuseau {_nom_errno(erreur.errno)}, resume perdu") from None
+    aujourd_hui = _aujourd_hui(", resume perdu")
     try:
         return ecrire_souvenir(memoire, souvenir, aujourd_hui=aujourd_hui)
     except EcritureRefusee as refus:
@@ -330,12 +350,26 @@ def _sequence(options: argparse.Namespace) -> str:
         raise _Refus("journal altere") from None
     if session in oubliees:
         raise _Refus("session oubliee", Sortie.OUBLIEE)
+    # Le jour de la relecture : un souvenir que `relire_souvenirs` ecarterait a ce
+    # jour (`FUTUR` compris) n'est pas « deja resume ».
+    aujourd_hui = _aujourd_hui("")
     try:
-        present = souvenir_present(memoire, session)
+        present = souvenir_present(memoire, session, aujourd_hui=aujourd_hui)
     except SouvenirIllisible as refus:
         raise _Refus(f"memoire {_avec_errno(refus.code.value, refus.errno)}") from None
-    if present:
+    if present is True:
         raise _Refus("session deja resumee", Sortie.DEJA_RESUMEE)
+    if isinstance(present, CodeIllisible):
+        # Present au nom, mais la relecture l'ecarterait ; `ecrire_souvenir`
+        # refuserait le nouveau (`PRESENT`, par le nom) apres l'appel au modele.
+        # Liberation : geste de la personne (docs/EXPLOITATION.md §3.14).
+        raise _Refus(f"souvenir present mais ecarte {present.value}, rien n'est resume")
+    if present is not False:
+        # Ni `True`, ni `CodeIllisible`, ni `False` : le contrat de
+        # `souvenir_present` est rompu. Echec ferme, avant tout appel au modele ;
+        # sans cette branche, `.value` leverait `AttributeError`, que `main` rend
+        # en `interrompu, relancer`, a tort (relecture F2-sfh).
+        raise _Refus("memoire valeur inattendue, rien n'est resume")
     transcription = _lire(config, options.execution.replace("/", "-"), session)
     try:
         souvenir = resumer(

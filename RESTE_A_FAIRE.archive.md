@@ -488,3 +488,7 @@
 
 - ~~Fuite de descripteur preexistante (V0-1) : `_ecrire_settings` (`src/sophia/lanceur.py`) : fd ouvert par `open(..., closefd=False)` et ferme une seule fois ; banc de regression sur `/proc/self/fd` dans `tests/test_lanceur.py`~~ ✅ **fait** (2026-11-22) — lot « Banc ecrivains et fuite de fd », PR #81, merge 9b8c529 (commit 54220e4). Non deploye a cette date.
 - ~~Banc instable en CI : `tests/test_journal_relecture.py::test_v1_des_ecrivains_continus_n_affament_pas_le_verrou_partage[4-reperer]` : precondition en sonde bornee + `pytest.skip`, assertion du verrou intacte~~ ✅ **fait** (2026-11-22) — lot « Banc ecrivains et fuite de fd », PR #81, merge 9b8c529 (commit 54220e4).
+
+### Autres — archive le 2026-11-22
+
+- ~~**C3 preexistant : `_ecrire_settings` laisse des `.settings-*` orphelins**~~ ✅ **fait** (2026-11-22) — lot « Balayage des .settings-* orphelins », PR #82, merge 5eecd90 : verrou flock du config dir, temporaires `.sophia-settings-XXXXXXXX` (`PREFIXE_SETTINGS`), balayage au lancement suivant. Registre `/home/aschnt/projets/registres/sophia-balayage-settings.md`. Non deploye (VM sur 6ba5dac).

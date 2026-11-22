@@ -38,6 +38,7 @@ import gc
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tomllib
@@ -46,6 +47,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
+from aide_echeance import echeance
 from test_journal_relecture import _ajouter, _entree, _lignes, _rechainer, avec_append
 from test_transcription_claude_code import SESSION, base
 from test_transcription_claude_code import ecrire as ecrire_transcription
@@ -605,6 +607,321 @@ def test_memoire_au_dela_de_la_borne_est_trop_entrees(monde, capfd):
     assert monde.faux.appels == []
 
 
+# --- Etape 3, lot « souvenir invalide au nom valide » (registre
+# sophia-souvenir-invalide, option (b), D1-D4) : present mais ecarte -> code 1. ------
+
+JOUR_BRUXELLES = "2026-11-17"  # jour de l'horloge fixee ci-dessous
+VEILLE = "2026-11-16"
+LENDEMAIN = "2026-11-18"
+
+
+def _horloge(monkeypatch) -> None:
+    class Horloge(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 17, 12, 0, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(cmd, "datetime", Horloge)
+
+
+def _poser(monde, nom: str, octets: bytes, mode: int = 0o400) -> None:
+    fd = os.open(monde.memoire / nom, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, octets)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _poser_valide(rep: Path, date: str = VEILLE) -> str:
+    s = souvenir(date)
+    fd = os.open(rep / nom_souvenir(s), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, canonique_souvenir(s))
+        os.fchmod(fd, 0o400)
+    finally:
+        os.close(fd)
+    return nom_souvenir(s)
+
+
+def _etat_memoire(rep: Path) -> dict:
+    """Nom, type, mode, inode, liens et octets (fichiers reguliers seulement : un
+    FIFO n'est pas ouvert) de chaque entree."""
+    sortie = {}
+    for nom in sorted(os.listdir(rep)):
+        etat = os.lstat(rep / nom)
+        octets = (rep / nom).read_bytes() if stat.S_ISREG(etat.st_mode) else None
+        sortie[nom] = (etat.st_mode, etat.st_ino, etat.st_nlink, octets)
+    return sortie
+
+
+def _ecart(monde, cas: str) -> None:
+    """Pose dans la memoire un souvenir de SESSION au nom valide que la relecture
+    ecarterait au JOUR_BRUXELLES avec le code `cas`."""
+    nom = f"{VEILLE}_{SESSION}.json"
+    valide = canonique_souvenir(souvenir(VEILLE))
+    if cas == "json":
+        _poser(monde, nom, valide[:-7])
+    elif cas == "schema":
+        _poser(monde, nom, b"{}")
+    elif cas == "coherence":
+        _poser(monde, f"2026-11-15_{SESSION}.json", valide)
+    elif cas == "canonique":
+        _poser(monde, nom, valide + b"\n")
+    elif cas == "mode":
+        _poser(monde, nom, valide, 0o600)
+    elif cas == "lien":
+        loin = monde.tmp / "loin"
+        loin.mkdir(mode=0o700)
+        os.symlink(loin / _poser_valide(loin), monde.memoire / nom)
+    elif cas == "lien_dur":
+        os.link(monde.memoire / _poser_valide(monde.memoire), monde.tmp / "copie")
+    elif cas == "fifo":
+        os.mkfifo(monde.memoire / nom, 0o400)
+    elif cas == "repertoire":
+        (monde.memoire / nom).mkdir()
+    elif cas == "doublon":
+        _poser_valide(monde.memoire, VEILLE)
+        _poser_valide(monde.memoire, "2026-11-15")
+    elif cas == "futur_nom":
+        _poser_valide(monde.memoire, LENDEMAIN)
+    elif cas == "futur_affirmation":
+        s = valider_souvenir(
+            {
+                "session": SESSION,
+                "date": VEILLE,
+                "resume": RESUME,
+                "positions_sophia": [],
+                "affirmations_utilisateur": [
+                    {"texte": "il pleuvra apres-demain", "date": LENDEMAIN}
+                ],
+            }
+        )
+        _poser(monde, nom_souvenir(s), canonique_souvenir(s))
+    elif cas == "taille":
+        _poser(monde, nom, b" " * (souvenirs.TAILLE_MAX_SOUVENIR + 1))
+    else:
+        raise AssertionError(cas)
+
+
+# cas -> code d'ecart attendu dans le message (texte du contrat, ecrit en clair).
+ECARTS = {
+    "json": "json",
+    "schema": "schema",
+    "coherence": "coherence",
+    "canonique": "canonique",
+    "mode": "mode",
+    "lien": "lien",
+    "lien_dur": "lien",
+    "fifo": "type",
+    "repertoire": "type",
+    "doublon": "doublon",
+    "futur_nom": "futur",
+    "futur_affirmation": "futur",
+    "taille": "taille",
+}
+
+
+def _modele_interdit(monde) -> None:
+    """Le resumeur echoue s'il est appele (le refus doit preceder l'appel paye)."""
+
+    def interdit():
+        raise AssertionError("le modele ne doit pas etre appele")
+
+    monde.faux.action = interdit
+
+
+@pytest.mark.parametrize("cas", sorted(ECARTS))
+def test_souvenir_present_mais_ecarte_code_un_sans_appel_ni_ecriture(
+    monde, capfd, monkeypatch, cas
+):
+    _horloge(monkeypatch)
+    _ecart(monde, cas)
+    _modele_interdit(monde)
+    avant = _etat_memoire(monde.memoire)
+    with echeance(30):
+        resultat = monde.lancer(capfd)
+    refus(
+        resultat,
+        1,
+        f"souvenir present mais ecarte {ECARTS[cas]}, rien n'est resume",
+    )
+    assert monde.faux.appels == []
+    assert monde.verrou.appels == []
+    assert monde.ecriture.appels == []
+    assert _etat_memoire(monde.memoire) == avant  # rien ecrit, rien retire
+    assert monde.octets() == monde.attendu  # aucune ligne de journal
+    err = resultat[2]
+    for interdit in (SESSION, VEILLE, LENDEMAIN, JOUR_BRUXELLES, ".json", RESUME):
+        assert interdit not in err
+
+
+@pytest.mark.parametrize("date", ["2001-01-01", JOUR_BRUXELLES])
+def test_un_souvenir_valide_jusqu_au_jour_meme_rend_trois_inchange(
+    monde, capfd, monkeypatch, date
+):
+    _horloge(monkeypatch)
+    _poser_valide(monde.memoire, date)
+    _modele_interdit(monde)
+    avant = _etat_memoire(monde.memoire)
+    refus(monde.lancer(capfd), 3, "session deja resumee")
+    assert monde.faux.appels == []
+    assert _etat_memoire(monde.memoire) == avant
+    assert monde.octets() == monde.attendu
+
+
+@pytest.mark.parametrize("cas", ["schema", "fifo", "doublon", "futur_nom", "mode"])
+def test_session_oubliee_avec_souvenir_ecarte_rend_quatre(
+    monde, capfd, monkeypatch, cas
+):
+    # Contrat (c) : la liste d'oubli est lue avant la memoire ; un souvenir ecarte
+    # ne change rien a la session oubliee.
+    _horloge(monkeypatch)
+    _ecart(monde, cas)
+    monde.oublier()
+    _modele_interdit(monde)
+    avant = _etat_memoire(monde.memoire)
+    with echeance(30):
+        refus(monde.lancer(capfd), 4, "session oubliee")
+    assert monde.faux.appels == []
+    assert _etat_memoire(monde.memoire) == avant
+    assert monde.octets() == monde.attendu
+
+
+class _OsRetirant:
+    """Remplace `os` dans `sophia.souvenirs` : retire `memoire/nom` au premier
+    `stat` ou `open` de `nom` (selon `moment`), puis delegue tout. Disparition
+    injectee entre listage et lecture, sans course temporisee."""
+
+    def __init__(self, memoire: Path, nom: str, moment: str):
+        self.memoire = memoire
+        self.nom = nom
+        self.moment = moment
+        self.retraits = 0
+
+    def _peut_etre_retirer(self, nom):
+        if nom == self.nom and self.retraits == 0:
+            self.retraits += 1
+            os.unlink(self.memoire / nom)
+
+    def stat(self, nom, *a, **k):
+        if self.moment == "stat":
+            self._peut_etre_retirer(nom)
+        return os.stat(nom, *a, **k)
+
+    def open(self, nom, *a, **k):
+        if self.moment == "open":
+            self._peut_etre_retirer(nom)
+        return os.open(nom, *a, **k)
+
+    def __getattr__(self, nom):
+        return getattr(os, nom)
+
+
+@pytest.mark.parametrize("moment", ["stat", "open"])
+def test_souvenir_retire_avant_sa_lecture_la_sequence_continue_jusqu_a_l_ecriture(
+    monde, capfd, monkeypatch, moment
+):
+    # D4 : retire entre listage et lecture -> absent. Le fichier est invalide : lu,
+    # il rendrait le refus `ecarte schema`.
+    nom = f"{VEILLE}_{SESSION}.json"
+    _poser(monde, nom, b"{}")
+    faux_os = _OsRetirant(monde.memoire, nom, moment)
+    monkeypatch.setattr(souvenirs, "os", faux_os)
+    code, out, err = monde.lancer(capfd)
+    assert (code, out, err) == (0, f"ecrit {DATE}_{SESSION}.json\n", "")
+    assert faux_os.retraits == 1
+    assert len(monde.faux.appels) == 1
+    assert len(monde.ecriture.appels) == 1
+    assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
+
+
+# --- Correctifs apres passe hostile 1 (registre sophia-souvenir-invalide) --------
+
+
+class _Hors:
+    """Objet quelconque : ni bool, ni CodeIllisible."""
+
+
+@pytest.mark.parametrize("valeur", [None, 0, 1, "x", "schema", _Hors()], ids=repr)
+def test_f2_predicat_hors_contrat_est_refus_valeur_inattendue_sans_appel(
+    monde, capfd, monkeypatch, valeur
+):
+    # F2 : `souvenir_present` ne rend que True, False ou un CodeIllisible. Toute
+    # autre valeur (meme 0/1, egales a False/True) est un echec ferme explicite :
+    # code 1, avant l'appel paye, jamais « interrompu, relancer ».
+    _horloge(monkeypatch)
+    appels = []
+
+    def predicat(*a, **k):
+        appels.append(1)
+        return valeur
+
+    monkeypatch.setattr(cmd, "souvenir_present", predicat)
+    _modele_interdit(monde)
+    avant = _etat_memoire(monde.memoire)
+    with echeance(30):
+        resultat = monde.lancer(capfd)
+    refus(resultat, 1, "memoire valeur inattendue, rien n'est resume")
+    assert appels == [1]
+    assert monde.faux.appels == []
+    assert monde.verrou.appels == []
+    assert monde.ecriture.appels == []
+    assert _etat_memoire(monde.memoire) == avant
+    assert monde.octets() == monde.attendu
+
+
+class _OsRemplacant:
+    """Remplace `os` dans `sophia.souvenirs` : au premier `open` de `nom`, renomme
+    `loin/nom` par-dessus `memoire/nom` (meme contenu valide, autre inode), puis
+    delegue tout. Substitution entre stat et open, injectee sans course."""
+
+    def __init__(self, memoire: Path, loin: Path, nom: str):
+        self.memoire = memoire
+        self.loin = loin
+        self.nom = nom
+        self.remplacements = 0
+
+    def open(self, nom, *a, **k):
+        if nom == self.nom and self.remplacements == 0:
+            self.remplacements += 1
+            os.rename(self.loin / nom, self.memoire / nom)
+        return os.open(nom, *a, **k)
+
+    def __getattr__(self, nom):
+        return getattr(os, nom)
+
+
+def test_souvenir_remplace_pendant_son_ouverture_est_ecarte_remplace_puis_trois(
+    monde, capfd, monkeypatch
+):
+    # H1 : `remplace` est transitoire. Le premier passage refuse (code 1, sans appel
+    # ni ecriture) ; la relance, sans substitution, voit le souvenir valide -> 3.
+    _horloge(monkeypatch)
+    nom = _poser_valide(monde.memoire)
+    loin = monde.tmp / "loin"
+    loin.mkdir(mode=0o700)
+    assert _poser_valide(loin) == nom
+    faux_os = _OsRemplacant(monde.memoire, loin, nom)
+    monkeypatch.setattr(souvenirs, "os", faux_os)
+    _modele_interdit(monde)
+    with echeance(30):
+        resultat = monde.lancer(capfd)
+    refus(resultat, 1, "souvenir present mais ecarte remplace, rien n'est resume")
+    assert faux_os.remplacements == 1
+    assert monde.faux.appels == []
+    assert monde.verrou.appels == []
+    assert monde.ecriture.appels == []
+    assert monde.octets() == monde.attendu
+    avant = _etat_memoire(monde.memoire)
+    assert list(avant) == [nom]
+    with echeance(30):
+        refus(monde.lancer(capfd), 3, "session deja resumee")
+    assert faux_os.remplacements == 1
+    assert monde.faux.appels == []
+    assert _etat_memoire(monde.memoire) == avant
+
+
 # --- Etape 4 : config dir -------------------------------------------------------
 
 
@@ -1022,7 +1339,10 @@ def test_le_verrou_est_tenu_autour_de_la_relecture_et_de_l_ecriture(
     assert monde.verrou.verrou_libre == [True]
     assert monde.faux.memoire_libre == [True]
     assert monde.relire.verrou_libre == [False]
-    assert zones and set(zones) == {False}
+    # Lot souvenir-invalide : le jour se calcule a l'etape 3 (verrou libre, avant
+    # le predicat) puis de nouveau sous le verrou (etape 8, l'appel peut passer
+    # minuit). L'ancien banc exigeait le seul calcul sous verrou.
+    assert zones == [True, False]
     assert monde.ecriture.verrou_libre == [False]
     assert annonces == [True]  # libere avant stdout
 
@@ -1168,17 +1488,50 @@ def test_memoire_retiree_sous_verrou_est_refusee_rien_ecrit(monde, capfd, geste)
             assert os.listdir(rep) == []
 
 
-@pytest.mark.parametrize(
-    "erreur", [ZoneInfoNotFoundError("Europe/Brussels"), ValueError("fuseau")]
-)
-def test_fuseau_introuvable_est_refuse_rien_ecrit(monde, capfd, monkeypatch, erreur):
+def _zone_cassee(monkeypatch, erreur, appel: int) -> list[str]:
+    """`ZoneInfo` leve `erreur` a partir de son `appel`-ieme appel (1 : le jour de
+    l'etape 3 ; 2 : le jour sous verrou, etape 8) ; rend la liste des appels."""
+    appels = []
+
     def zone(nom):
-        raise erreur
+        appels.append(nom)
+        if len(appels) >= appel:
+            raise erreur
+        return ZoneInfo(nom)
 
     monkeypatch.setattr(cmd, "ZoneInfo", zone)
+    return appels
+
+
+ERREURS_FUSEAU = [ZoneInfoNotFoundError("Europe/Brussels"), ValueError("fuseau")]
+
+
+@pytest.mark.parametrize("erreur", ERREURS_FUSEAU)
+def test_fuseau_introuvable_sous_verrou_est_refuse_resume_perdu_rien_ecrit(
+    monde, capfd, monkeypatch, erreur
+):
+    # Lot souvenir-invalide : le jour est aussi calcule a l'etape 3 ; casser le
+    # fuseau partout rendrait desormais le refus de l'etape 3. Ce banc garde le
+    # refus de l'etape 8 en ne cassant que le second appel.
+    _zone_cassee(monkeypatch, erreur, 2)
     refus(monde.lancer(capfd), 1, "fuseau, resume perdu")
+    assert len(monde.faux.appels) == 1  # le resume etait paye
     assert monde.ecriture.appels == []
     assert monde.souvenirs() == []
+
+
+@pytest.mark.parametrize("erreur", ERREURS_FUSEAU)
+def test_fuseau_introuvable_a_l_etape_3_est_refuse_sans_appel_au_modele(
+    monde, capfd, monkeypatch, erreur
+):
+    appels = _zone_cassee(monkeypatch, erreur, 1)
+    refus(monde.lancer(capfd), 1, "fuseau")
+    assert appels == ["Europe/Brussels"]
+    assert monde.faux.appels == []
+    assert monde.verrou.appels == []
+    assert monde.ecriture.appels == []
+    assert monde.souvenirs() == []
+    assert monde.octets() == monde.attendu
 
 
 @pytest.mark.parametrize(
@@ -1194,17 +1547,20 @@ def test_fuseau_introuvable_est_refuse_rien_ecrit(monde, capfd, monkeypatch, err
     ],
     ids=["eacces", "eio", "eisdir", "sans-errno"],
 )
-def test_fuseau_illisible_est_refuse_resume_perdu_rien_ecrit(
-    monde, capfd, monkeypatch, erreur, nom
+@pytest.mark.parametrize(
+    ("appel", "suite"), [(1, ""), (2, ", resume perdu")], ids=["etape3", "etape8"]
+)
+def test_fuseau_illisible_est_refuse_rien_ecrit(
+    monde, capfd, monkeypatch, erreur, nom, appel, suite
 ):
-    # tzdata illisible (R1, C3) : refus nomme sous verrou, pas `interrompu`.
-    def zone(fuseau):
-        raise erreur
-
-    monkeypatch.setattr(cmd, "ZoneInfo", zone)
+    # tzdata illisible (R1, C3) : refus nomme, pas `interrompu`. Lot
+    # souvenir-invalide : au premier calcul (etape 3) sans `, resume perdu` et sans
+    # appel au modele ; au second (sous verrou) le resume etait paye.
+    _zone_cassee(monkeypatch, erreur, appel)
     # `lancer` exige aussi le verrou de la memoire libre et aucun fd laisse ouvert.
-    refus(monde.lancer(capfd), 1, f"fuseau {nom}, resume perdu")
-    assert len(monde.faux.appels) == 1  # le resume etait paye
+    refus(monde.lancer(capfd), 1, f"fuseau {nom}{suite}")
+    assert len(monde.faux.appels) == appel - 1
+    assert len(monde.verrou.appels) == appel - 1
     assert monde.ecriture.appels == []
     assert monde.souvenirs() == []
     assert monde.octets() == monde.attendu
@@ -1347,12 +1703,17 @@ def _casser(monde, monkeypatch, etape):
         monde.oublier()
     elif etape == "journal":
         monde.fichier_journal.unlink()
+    elif etape == "fuseau":
+        _zone_cassee(monkeypatch, ZoneInfoNotFoundError("Europe/Brussels"), 1)
 
 
 ETAPES = [
     ("arguments", 2, "arguments invalides"),
     ("journal", 1, "journal indisponible"),
     ("oubliee", 4, "session oubliee"),
+    # Lot souvenir-invalide : le jour precede le predicat (il en est l'argument) et
+    # suit la liste d'oubli (4 garde la priorite, DOMAINE).
+    ("fuseau", 1, "fuseau"),
     ("deja", 3, "session deja resumee"),
     ("config", 1, "config"),
     ("transcription", 1, "transcription absente"),
@@ -1404,11 +1765,9 @@ def test_sous_verrou_l_ordre_est_oubli_memoire_fuseau_ecriture(
 
     monde.relire.avant = avant_relecture
     if "fuseau" in casse:
-
-        def zone(nom):
-            raise ZoneInfoNotFoundError(nom)
-
-        monkeypatch.setattr(cmd, "ZoneInfo", zone)
+        # Lot souvenir-invalide : le second calcul seulement (etape 8) ; le premier,
+        # a l'etape 3, refuserait avant l'appel au modele.
+        _zone_cassee(monkeypatch, ZoneInfoNotFoundError("Europe/Brussels"), 2)
     if "futur" in casse:
         monde.faux.date = "2999-01-01"
     _, code, message = ETAPES_8[rang]

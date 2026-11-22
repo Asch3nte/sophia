@@ -1734,7 +1734,10 @@ SURFACE = {
     # n'agrege rien ; ajout decide au registre (Implementation V0-3f2).
     "oublier_souvenir",
     # V0-3d1 : refus « deja resumee » avant tout appel au modele (cadrage V0-3d,
-    # contrat sophia-resumer, code 3). Ne lit que des noms, n'agrege rien.
+    # contrat sophia-resumer, code 3). Lot « souvenir invalide au nom valide »
+    # (registre sophia-souvenir-invalide, option (b)) : relit le seul souvenir de
+    # la session par la regle de la relecture (`_lire`) et rend absent / valide /
+    # code d'ecart ; ne rend aucun contenu, n'agrege rien. Nom inchange.
     "souvenir_present",
     # V0-3d2a : verrou du repertoire de memoire entre oubli et ecriture (cadrage
     # expert V0-3d2 §4, `souvenirs.verrouiller_memoire`). Ne lit ni n'agrege rien.
@@ -2675,19 +2678,34 @@ def test_une_entree_retiree_avant_son_stat_est_retire(memoire, espion):
 # CONTRAT OBSERVABLE) -----------------------------------------------------------
 
 
-def present(rep: Path, session: str) -> bool:
+def present(rep: Path, session: str, aujourd_hui: Date = JOUR):
     with echeance(10):
-        return mod.souvenir_present(rep, session)
+        return mod.souvenir_present(rep, session, aujourd_hui=aujourd_hui)
 
 
 def test_souvenir_present_faux_sur_une_memoire_vide(memoire):
     assert present(memoire, sess(1)) is False
 
 
-@pytest.mark.parametrize("date", ["2026-11-15", "2000-01-01", "9999-12-31"])
-def test_souvenir_present_vrai_a_toute_date(memoire, date):
-    deposer(memoire, f"{date}_{sess(1)}.json", b"{}")
+@pytest.mark.parametrize("date", ["2026-11-15", "2000-01-01", "2026-12-31"])
+def test_souvenir_present_vrai_pour_un_souvenir_valide_a_toute_date_passee(
+    memoire, date
+):
+    # Lot souvenir-invalide (option (b), D3) : l'ancien banc deposait `{}` au nom
+    # valide et attendait True « a toute date » ; c'est exactement le defaut corrige.
+    # Vrai seulement si la relecture au meme jour le rendrait (borne du jour admise).
+    deposer(memoire, f"{date}_{sess(1)}.json", canonique_souvenir(souvenir(1, date)))
     assert present(memoire, sess(1)) is True
+
+
+def test_souvenir_present_un_contenu_invalide_au_nom_valide_est_schema(memoire):
+    deposer(memoire, _nom(), b"{}")
+    assert present(memoire, sess(1)) == C.SCHEMA
+
+
+def test_souvenir_present_un_nom_date_apres_le_jour_est_futur(memoire):
+    deposer(memoire, f"9999-12-31_{sess(1)}.json", b"{}")
+    assert present(memoire, sess(1)) == C.FUTUR
 
 
 def test_souvenir_present_vrai_pour_un_souvenir_ecrit_par_ecrire_souvenir(memoire):
@@ -2699,11 +2717,13 @@ def test_souvenir_present_vrai_pour_un_souvenir_ecrit_par_ecrire_souvenir(memoir
 @pytest.mark.parametrize(
     "genre", ["lien", "lien_casse", "repertoire", "fifo", "socket"]
 )
-def test_souvenir_present_vrai_quel_que_soit_le_type_de_l_entree(
-    memoire, tmp_path, monkeypatch, genre
+def test_souvenir_present_une_entree_d_un_autre_type_est_lien_ou_type_sans_l_ouvrir(
+    memoire, tmp_path, monkeypatch, espion, genre
 ):
-    """N'ouvre aucune entree : un FIFO sans ecrivain au nom du souvenir ne bloque pas
-    (echeance), un lien casse compte."""
+    """Lot souvenir-invalide (D3) : l'ancien banc attendait True pour tout type
+    d'entree ; desormais le code d'ecart de la relecture (`LIEN` pour un lien, meme
+    casse ; `TYPE` sinon). Toujours sans ouvrir l'entree : un FIFO sans ecrivain ne
+    bloque pas (echeance) et n'apparait pas dans les ouvertures."""
     nom = memoire / f"2026-11-15_{sess(1)}.json"
     if genre == "lien":
         cible = tmp_path / "cible"
@@ -2718,9 +2738,18 @@ def test_souvenir_present_vrai_quel_que_soit_le_type_de_l_entree(
     else:
         # Chemin relatif : le chemin absolu sous tmp_path depasse sun_path.
         monkeypatch.chdir(memoire)
-        with socket.socket(socket.AF_UNIX) as s:
-            s.bind(nom.name)
-    assert present(memoire, sess(1)) is True
+        prise = socket.socket(socket.AF_UNIX)
+        prise.bind(nom.name)
+    espion.ouvertures.clear()
+    try:
+        resultat = present(memoire, sess(1))
+    finally:
+        if genre == "socket":
+            prise.close()
+    attendu = C.LIEN if genre.startswith("lien") else C.TYPE
+    assert resultat == attendu
+    assert type(resultat) is CodeIllisible
+    assert nom.name not in espion.ouvertures
 
 
 @pytest.mark.parametrize(
@@ -2823,10 +2852,19 @@ def test_souvenir_present_a_max_entrees_exactement_est_refuse(memoire):
         assert info.value.args == (C.TROP_ENTREES,)
 
 
-def test_souvenir_present_a_max_entrees_moins_un_est_lu(memoire):
-    deposer(memoire, f"2026-11-15_{sess(1)}.json", b"{}")
+@pytest.mark.parametrize(
+    ("octets", "attendu"),
+    [(None, True), (b"{}", C.SCHEMA)],
+    ids=["valide", "invalide"],
+)
+def test_souvenir_present_a_max_entrees_moins_un_est_lu(memoire, octets, attendu):
+    # Lot souvenir-invalide : l'ancien banc deposait `{}` et attendait True ; sous la
+    # borne, le souvenir est desormais relu (valide -> True, `{}` -> SCHEMA).
+    if octets is None:
+        octets = canonique_souvenir(souvenir(1))
+    deposer(memoire, _nom(), octets)
     peupler(memoire, MAX_ENTREES - 2)  # MAX_ENTREES - 1 entrees
-    assert present(memoire, sess(1)) is True
+    assert present(memoire, sess(1)) == attendu
     assert present(memoire, sess(2)) is False
 
 
@@ -2836,6 +2874,379 @@ def test_souvenir_present_n_ecrit_rien(memoire):
     present(memoire, sess(1))
     present(memoire, sess(2))
     assert instantane(memoire) == avant
+
+
+# --- Lot « souvenir invalide au nom valide » (registre sophia-souvenir-invalide,
+# cadrage option (b), decisions D1-D4) : `souvenir_present` rend ce que la relecture
+# ferait du souvenir de la session au meme jour -- False absent, True valide, sinon
+# le `CodeIllisible` de l'ecart. ------------------------------------------------------
+
+
+def _ailleurs(tmp_path: Path, nom: str) -> Path:
+    rep = tmp_path / nom
+    rep.mkdir(mode=0o700)
+    return rep
+
+
+def _cas_present(memoire: Path, tmp_path: Path, cas: str) -> None:
+    """Pose sous `memoire` l'etat `cas` pour la session `sess(1)` (et rien d'autre
+    qu'un voisin valide d'une autre session, pose par l'appelant)."""
+    s = souvenir(1)
+    if cas == "absent":
+        return
+    if cas == "valide":
+        ecrire(memoire, s)
+    elif cas == "json_tronque":
+        deposer(memoire, _nom(), canonique_souvenir(s)[:-7])
+    elif cas == "schema":
+        deposer(memoire, _nom(), b"{}")
+    elif cas == "coherence":
+        deposer(memoire, _nom(1, "2026-11-14"), canonique_souvenir(s))
+    elif cas == "canonique":
+        deposer(memoire, _nom(), _octets_non_canoniques()["espaces"])
+    elif cas == "mode_0600":
+        deposer(memoire, _nom(), canonique_souvenir(s), 0o600)
+    elif cas == "lien_symbolique":
+        loin = _ailleurs(tmp_path, f"loin-{memoire.name}")
+        os.symlink(loin / ecrire(loin, s), memoire / _nom())
+    elif cas == "lien_casse":
+        os.symlink(tmp_path / "absent", memoire / _nom())
+    elif cas == "lien_dur":
+        os.link(memoire / ecrire(memoire, s), tmp_path / f"copie-{memoire.name}")
+    elif cas == "fifo":
+        os.mkfifo(memoire / _nom(), 0o400)
+    elif cas == "repertoire":
+        (memoire / _nom()).mkdir()
+    elif cas == "doublon":
+        # `ecrire_souvenir` refuserait la seconde copie (PRESENT) : posee a la main.
+        ecrire(memoire, s)
+        autre = souvenir(1, "2026-11-14")
+        deposer(memoire, nom_souvenir(autre), canonique_souvenir(autre))
+    elif cas == "doublon_futur":
+        ecrire(memoire, s)
+        deposer(memoire, _nom(1, DEMAIN), canonique_souvenir(souvenir(1, DEMAIN)))
+    elif cas == "nom_futur":
+        deposer(memoire, _nom(1, DEMAIN), canonique_souvenir(souvenir(1, DEMAIN)))
+    elif cas == "affirmation_future":
+        f = _futur_d_une_affirmation()
+        deposer(memoire, nom_souvenir(f), canonique_souvenir(f))
+    elif cas == "taille":
+        deposer(memoire, _nom(), b" " * (TAILLE_MAX_SOUVENIR + 1))
+    elif cas == "taille_max":
+        deposer(memoire, _nom(), b" " * TAILLE_MAX_SOUVENIR)
+    elif cas == "autre_session_en_doublon":
+        ecrire(memoire, s)
+        for jour in ("2026-11-14", "2026-11-15"):
+            autre = souvenir(7, jour)
+            deposer(memoire, nom_souvenir(autre), canonique_souvenir(autre))
+    else:
+        raise AssertionError(cas)
+
+
+# Ce que le contrat attend au jour AUJ (2026-11-15) : la regle de la relecture.
+ATTENDU_AU_15 = {
+    "absent": False,
+    "valide": True,
+    "autre_session_en_doublon": True,
+    "json_tronque": C.JSON,
+    "taille_max": C.JSON,
+    "schema": C.SCHEMA,
+    "coherence": C.COHERENCE,
+    "canonique": C.CANONIQUE,
+    "mode_0600": C.MODE,
+    "lien_symbolique": C.LIEN,
+    "lien_casse": C.LIEN,
+    "lien_dur": C.LIEN,
+    "fifo": C.TYPE,
+    "repertoire": C.TYPE,
+    "doublon": C.DOUBLON,
+    "doublon_futur": C.DOUBLON,
+    "nom_futur": C.FUTUR,
+    "affirmation_future": C.FUTUR,
+    "taille": C.TAILLE,
+}
+
+
+@pytest.mark.parametrize("cas", sorted(ATTENDU_AU_15))
+def test_souvenir_present_rend_absent_valide_ou_le_code_de_l_ecart(
+    memoire, tmp_path, cas
+):
+    _voisin(memoire)
+    _cas_present(memoire, tmp_path, cas)
+    avant = instantane(memoire)
+    fd_avant = descripteurs()
+    resultat = present(memoire, sess(1), AUJ)
+    assert descripteurs() == fd_avant  # descripteurs fermes
+    attendu = ATTENDU_AU_15[cas]
+    if isinstance(attendu, bool):
+        assert resultat is attendu
+    else:
+        assert type(resultat) is CodeIllisible
+        assert resultat == attendu
+    assert instantane(memoire) == avant  # rien ecrit, rien retire
+
+
+@pytest.mark.parametrize("cas", sorted(ATTENDU_AU_15))
+def test_souvenir_present_vaut_la_relecture_au_meme_jour(memoire, tmp_path, cas):
+    """Propriete du contrat (b) : `True` ssi `relire_souvenirs` rend le souvenir de
+    la session au meme jour ; `False` ssi la relecture n'en dit rien ; sinon le code
+    rendu est celui de ses ecarts (unique). Trois jours : la veille du lendemain
+    (AUJ), le lendemain, et JOUR -- un nom ou une affirmation `DEMAIN` change de
+    classe entre eux, le predicat doit suivre."""
+    _voisin(memoire)
+    _cas_present(memoire, tmp_path, cas)
+    for jour in (AUJ, Date(2026, 11, 16), JOUR):
+        resultat = present(memoire, sess(1), jour)
+        releve = relire(memoire, aujourd_hui=jour)
+        rendus = [x for x in releve.souvenirs if x.session == sess(1)]
+        codes = {e.code for e in releve.ecartes if e.nom and sess(1) in e.nom}
+        if rendus:
+            assert resultat is True, (jour, cas)
+        elif not codes:
+            assert resultat is False, (jour, cas)
+        else:
+            assert len(codes) == 1, (jour, cas)
+            assert type(resultat) is CodeIllisible, (jour, cas)
+            assert {resultat} == codes, (jour, cas)
+
+
+@pytest.mark.parametrize("genre", ["fifo", "repertoire"])
+def test_souvenir_present_n_ouvre_ni_fifo_ni_repertoire(memoire, espion, genre):
+    chemin = memoire / _nom()
+    if genre == "fifo":
+        os.mkfifo(chemin, 0o400)  # sans ecrivain : l'ouvrir bloquerait sans O_NONBLOCK
+    else:
+        chemin.mkdir()
+    espion.ouvertures.clear()
+    assert present(memoire, sess(1)) == C.TYPE
+    assert _nom() not in espion.ouvertures
+
+
+def test_souvenir_present_doublon_n_ouvre_aucune_copie(memoire, espion):
+    deposer(memoire, _nom(1, "2026-11-14"), b"{}")
+    deposer(memoire, _nom(), canonique_souvenir(souvenir(1)))
+    espion.ouvertures.clear()
+    assert present(memoire, sess(1)) == C.DOUBLON
+    assert not any(sess(1) in str(nom) for nom in espion.ouvertures)
+
+
+def test_souvenir_present_nom_futur_n_est_pas_ouvert(memoire, espion):
+    deposer(memoire, _nom(1, DEMAIN), canonique_souvenir(souvenir(1, DEMAIN)))
+    espion.ouvertures.clear()
+    assert present(memoire, sess(1), AUJ) == C.FUTUR
+    assert _nom(1, DEMAIN) not in espion.ouvertures
+    # le meme fichier, le lendemain, est valide
+    assert present(memoire, sess(1), Date(2026, 11, 16)) is True
+
+
+def test_souvenir_present_affirmation_future_est_futur_puis_valide_le_lendemain(
+    memoire,
+):
+    f = _futur_d_une_affirmation()
+    deposer(memoire, nom_souvenir(f), canonique_souvenir(f))
+    assert present(memoire, sess(1), AUJ) == C.FUTUR
+    assert present(memoire, sess(1), Date(2026, 11, 16)) is True
+
+
+def test_souvenir_present_un_fichier_enorme_est_taille_et_la_lecture_est_bornee(
+    memoire, espion
+):
+    # Fichier creux de 64 Mio : rien n'occupe le disque, une lecture non bornee
+    # le lirait en entier.
+    chemin = memoire / _nom()
+    fd = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.ftruncate(fd, 64 * 1024 * 1024)
+        os.fchmod(fd, 0o400)
+    finally:
+        os.close(fd)
+    lus = []
+    vrai_read = os.read
+
+    def read_(fd, n):
+        morceau = vrai_read(fd, n)
+        lus.append(len(morceau))
+        return morceau
+
+    espion.read = read_
+    assert present(memoire, sess(1)) == C.TAILLE
+    assert sum(lus) <= TAILLE_MAX_SOUVENIR + 1
+
+
+@pytest.mark.parametrize("moment", ["stat", "open"])
+def test_souvenir_present_entree_retiree_entre_listage_et_lecture_est_absent(
+    memoire, espion, moment
+):
+    # D4 : retiree apres le listage -> absent, la sequence continue. Le fichier est
+    # invalide (`{}`) : s'il etait lu, le predicat rendrait SCHEMA.
+    deposer(memoire, _nom(), b"{}")
+    retraits = []
+
+    def retirer(nom):
+        if nom == _nom() and not retraits:
+            retraits.append(nom)
+            os.unlink(memoire / nom)
+
+    if moment == "open":
+        _avant_ouverture(espion, retirer)
+    else:
+        vrai_stat = os.stat
+
+        def stat_(nom, *a, **k):
+            retirer(nom)
+            return vrai_stat(nom, *a, **k)
+
+        espion.stat = stat_
+    fd_avant = descripteurs()
+    assert present(memoire, sess(1)) is False
+    assert descripteurs() == fd_avant
+
+
+@pytest.mark.parametrize("numero", [errno.EACCES, errno.EAGAIN, errno.EIO])
+def test_souvenir_present_panne_a_l_ouverture_est_memoire_panne_errno_sans_chainage(
+    memoire, tmp_path, espion, numero
+):
+    ecrire(memoire, souvenir(1))
+
+    def lever(nom):
+        if nom == _nom():
+            raise OSError(numero, os.strerror(numero), nom)
+
+    _avant_ouverture(espion, lever)
+    fd_avant = descripteurs()
+    with pytest.raises(SouvenirIllisible) as info:
+        present(memoire, sess(1))
+    assert descripteurs() == fd_avant
+    assert info.value.args == (C.MEMOIRE_PANNE,)
+    assert info.value.errno == numero
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    texte = texte_exc(info.value)
+    assert str(tmp_path) not in texte
+    assert sess(1) not in texte and "2026-11-15" not in texte
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ouvre malgre le mode")
+def test_souvenir_present_vraie_eacces_a_l_ouverture_est_memoire_panne(
+    memoire, tmp_path, espion
+):
+    ecrire(memoire, souvenir(1))
+
+    def fermer_droits(nom):
+        if nom == _nom():
+            os.chmod(memoire / nom, 0)
+
+    _avant_ouverture(espion, fermer_droits)
+    with pytest.raises(SouvenirIllisible) as info:
+        present(memoire, sess(1))
+    assert info.value.args == (C.MEMOIRE_PANNE,)
+    assert info.value.errno == errno.EACCES
+    assert info.value.__cause__ is None and info.value.__context__ is None
+    assert sess(1) not in texte_exc(info.value)
+
+
+def _armer_remplacement(espion, memoire: Path, tmp_path: Path):
+    """Arme l'espion : au prochain `open` de `_nom()`, une copie valide de meme nom
+    est renommee par-dessus `memoire/_nom()` (autre inode). Rend `armer()`, a
+    rappeler avant chaque passage ; chaque armement sert une seule fois."""
+    loin = _ailleurs(tmp_path, f"remplacant-{memoire.name}")
+    armes = []
+
+    def remplacer(nom):
+        if nom == _nom() and armes:
+            armes.clear()
+            os.rename(loin / nom, memoire / nom)
+
+    _avant_ouverture(espion, remplacer)
+
+    def armer():
+        assert ecrire(loin, souvenir(1)) == _nom()
+        armes.append(1)
+
+    return armer, armes
+
+
+def test_souvenir_present_remplace_pendant_l_ouverture_est_remplace_puis_vrai(
+    memoire, tmp_path, espion
+):
+    # H1 : rename par-dessus le nom entre stat et open -> REMPLACE ; transitoire :
+    # la relance, sans substitution, rend True.
+    _voisin(memoire)
+    ecrire(memoire, souvenir(1))
+    armer, armes = _armer_remplacement(espion, memoire, tmp_path)
+    armer()
+    fd_avant = descripteurs()
+    resultat = present(memoire, sess(1))
+    assert descripteurs() == fd_avant
+    assert armes == []  # la substitution a bien eu lieu
+    assert type(resultat) is CodeIllisible
+    assert resultat == C.REMPLACE
+    assert present(memoire, sess(1)) is True
+
+
+@pytest.mark.parametrize("jour", [AUJ, Date(2026, 11, 16), JOUR], ids=str)
+def test_souvenir_present_remplace_vaut_la_relecture_au_meme_jour(
+    memoire, tmp_path, espion, jour
+):
+    # Propriete « predicat == relecture » etendue a REMPLACE : meme substitution
+    # injectee de chaque cote, puis sans substitution de chaque cote.
+    _voisin(memoire)
+    ecrire(memoire, souvenir(1))
+    armer, armes = _armer_remplacement(espion, memoire, tmp_path)
+    armer()
+    resultat = present(memoire, sess(1), jour)
+    armer()
+    releve = relire(memoire, aujourd_hui=jour)
+    assert armes == []
+    rendus = [x for x in releve.souvenirs if x.session == sess(1)]
+    codes = {e.code for e in releve.ecartes if e.nom and sess(1) in e.nom}
+    assert rendus == [] and codes == {C.REMPLACE}
+    assert type(resultat) is CodeIllisible and {resultat} == codes
+    # sans substitution : les deux rendent le souvenir
+    releve = relire(memoire, aujourd_hui=jour)
+    assert [x for x in releve.souvenirs if x.session == sess(1)] == [souvenir(1)]
+    assert present(memoire, sess(1), jour) is True
+
+
+def test_souvenir_present_a_max_entrees_avec_la_session_valide_est_trop_entrees(
+    memoire, espion
+):
+    ecrire(memoire, souvenir(1))
+    peupler(memoire, MAX_ENTREES - 1)  # MAX_ENTREES entrees
+    espion.ouvertures.clear()
+    with pytest.raises(SouvenirIllisible) as info:
+        present(memoire, sess(1))
+    assert info.value.args == (C.TROP_ENTREES,)
+    assert _nom() not in espion.ouvertures  # rien n'est lu
+
+
+@pytest.mark.parametrize(
+    "mauvais",
+    [datetime(2026, 11, 15), "2026-11-15", 20261115],
+    ids=["datetime", "str", "int"],
+)
+def test_souvenir_present_aujourd_hui_d_un_autre_type_est_type_error_sans_rien_ouvrir(
+    memoire, espion, mauvais
+):
+    ecrire(memoire, souvenir(1))
+    espion.ouvertures.clear()
+    with pytest.raises(TypeError):
+        mod.souvenir_present(memoire, sess(1), aujourd_hui=mauvais)
+    assert espion.ouvertures == []
+    # avant toute ouverture : un repertoire absent n'est pas MEMOIRE_ABSENTE
+    with pytest.raises(TypeError):
+        mod.souvenir_present(memoire.parent / "absente", sess(1), aujourd_hui=mauvais)
+
+
+def test_souvenir_present_sans_aujourd_hui_borne_par_la_date_locale(memoire):
+    """Horloge reelle, comme le banc de la relecture : l'an 9999 (futur pour
+    toujours) et l'an 2000 (passe pour toujours)."""
+    deposer(
+        memoire, _nom(1, "9999-12-31"), canonique_souvenir(souvenir(1, "9999-12-31"))
+    )
+    ecrire(memoire, souvenir(2, "2000-01-01"))
+    with echeance(10):
+        assert mod.souvenir_present(memoire, sess(1)) == C.FUTUR
+        assert mod.souvenir_present(memoire, sess(2)) is True
 
 
 # --- V0-3e1 correctifs, decision K1 : borne du rendu (contrat B1-B8) -------------------
