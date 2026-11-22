@@ -33,6 +33,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -49,8 +50,13 @@ from sophia.lanceur import (
     CONTENU_EXECUTION_SOPHIA,
     FS_APPEND_FL,
     FS_IOC_GETFLAGS,
+    PREFIXE_SETTINGS,
+    Balayage,
     LancementRefuse,
     RepertoireRemplace,
+    VerrouTenu,
+    avertir_balayage,
+    balayer_settings_orphelins,
     commande_crochet,
     construire_commande,
     construire_environnement,
@@ -65,6 +71,7 @@ from sophia.lanceur import (
     verifier_journal,
     verifier_repertoire_execution,
     verifier_version_moteur,
+    verrouiller_config_dir,
 )
 from sophia.rendu_claude_code import ProfilRendu
 from sophia.rendu_claude_code import rendre_profil as rendre_profil_pour
@@ -10646,3 +10653,1071 @@ def test_ecrire_settings_echec_a_l_ecriture_ferme_une_fois_sans_fuite(
     assert fds_ouverts() == avant
     _exiger_ferme(rendus[0])
     _exiger_au_plus_une_fermeture(rendus, appels)
+
+
+# --- balayage des .settings-* orphelins et verrou du config dir ---------------
+# Registre `sophia-balayage-settings`, « Contrat retenu » 1-7. Bancs ecrits contre le
+# contrat : nom exact, filtre lstat, echec non bloquant, verrou propre au config dir.
+
+_BS_RETIRES = (
+    ".sophia-settings-abcdefgh",
+    ".sophia-settings-0123_xyz",
+    ".sophia-settings-________",
+)
+
+
+def _bs_poser(repertoire: Path, nom: str, mode: int = 0o600) -> Path:
+    chemin = repertoire / nom
+    os.close(os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    os.chmod(chemin, mode)
+    return chemin
+
+
+def _bs_noms(repertoire: Path) -> set[str]:
+    return set(os.listdir(repertoire))
+
+
+@contextlib.contextmanager
+def _bs_fd(repertoire: Path):
+    fd = os.open(repertoire, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _bs_balayer(repertoire: Path) -> Balayage:
+    with _bs_fd(repertoire) as fd:
+        return balayer_settings_orphelins(fd)
+
+
+def _bs_fds() -> set[str]:
+    return set(os.listdir("/proc/self/fd"))
+
+
+@pytest.fixture
+def config_bs(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir(mode=0o700)
+    yield config
+    with contextlib.suppress(OSError):
+        os.chmod(config, 0o700)
+
+
+def test_bs_le_balayage_retire_exactement_les_temporaires_du_motif(config_bs):
+    for nom in _BS_RETIRES:
+        _bs_poser(config_bs, nom)
+    voisins = {
+        ".sophia-settings-abcdefg",  # 7
+        ".sophia-settings-abcdefghi",  # 9
+        ".sophia-settings-ABCDEFGH",
+        ".sophia-settings-abcdefG1",
+        ".sophia-settings-abc-defg",
+        ".sophia-settings-abcdefg.",
+        ".sophia-settings-abcdefgé",  # 8 caracteres, hors ASCII
+        ".sophia-settings-abcdefgh\n",  # `$` de re accepterait ce nom
+        ".sophia-settings-abcdefgh~",
+        "x.sophia-settings-abcdefgh",
+        ".sophia-settings-",
+        ".settings-abcdefgh",  # ancien prefixe : jamais balaye (D2)
+        ".settings.json.tmp",
+        "settings.json",
+    }
+    for nom in voisins:
+        _bs_poser(config_bs, nom)
+    bilan = _bs_balayer(config_bs)
+    assert bilan == Balayage(retires=len(_BS_RETIRES), echecs=0, premier_errno=None)
+    assert _bs_noms(config_bs) == voisins
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o400, 0o700, 0o640, 0o4600, 0o601])
+def test_bs_un_temporaire_d_un_autre_mode_reste_en_place(config_bs, mode):
+    _bs_poser(config_bs, ".sophia-settings-abcdefgh", mode)
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+    assert _bs_noms(config_bs) == {".sophia-settings-abcdefgh"}
+
+
+def test_bs_un_lien_symbolique_du_motif_reste_et_sa_cible_survit(config_bs):
+    cible = _bs_poser(config_bs, "cible", 0o600)
+    cible.write_text("temoin")
+    os.symlink("cible", config_bs / ".sophia-settings-lienlien")
+    os.symlink("/inexistant", config_bs / ".sophia-settings-pendant1")
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+    assert (config_bs / ".sophia-settings-lienlien").is_symlink()
+    assert (config_bs / ".sophia-settings-pendant1").is_symlink()
+    assert cible.read_text() == "temoin"
+    assert stat.S_IMODE(cible.stat().st_mode) == 0o600
+
+
+def test_bs_un_lien_dur_reste_en_place(config_bs):
+    _bs_poser(config_bs, ".sophia-settings-durdur12")
+    os.link(
+        config_bs / ".sophia-settings-durdur12", config_bs / ".sophia-settings-durdur34"
+    )
+    os.link(config_bs / ".sophia-settings-durdur12", config_bs / "autre")
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+    assert _bs_noms(config_bs) == {
+        ".sophia-settings-durdur12",
+        ".sophia-settings-durdur34",
+        "autre",
+    }
+
+
+def test_bs_un_repertoire_du_motif_et_un_sous_repertoire_ne_sont_pas_balayes(
+    config_bs,
+):
+    (config_bs / ".sophia-settings-repertoi").mkdir(mode=0o700)
+    _bs_poser(config_bs / ".sophia-settings-repertoi", ".sophia-settings-abcdefgh")
+    (config_bs / "sous").mkdir(mode=0o700)
+    _bs_poser(config_bs / "sous", ".sophia-settings-abcdefgh")
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+    assert (
+        config_bs / ".sophia-settings-repertoi" / ".sophia-settings-abcdefgh"
+    ).is_file()
+    assert (config_bs / "sous" / ".sophia-settings-abcdefgh").is_file()
+
+
+def test_bs_les_noms_de_mkstemp_sont_reconnus_et_l_alphabet_est_fige(config_bs):
+    # Detail interne de CPython (contrat 3) : si l'alphabet ou la longueur du
+    # suffixe de `tempfile` change, le motif du balayage est a revoir et ce banc
+    # doit tomber.
+    assert tempfile._RandomNameSequence.characters == (
+        "abcdefghijklmnopqrstuvwxyz0123456789_"
+    )
+    assert len(next(tempfile._RandomNameSequence())) == 8
+    for _ in range(200):
+        fd, _nom = tempfile.mkstemp(prefix=PREFIXE_SETTINGS, dir=config_bs)
+        os.close(fd)
+    assert PREFIXE_SETTINGS == ".sophia-settings-"
+    assert _bs_balayer(config_bs) == Balayage(200, 0, None)
+    assert _bs_noms(config_bs) == set()
+
+
+def test_bs_un_repertoire_vide_rend_un_bilan_nul(config_bs):
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+
+
+@pytest.mark.parametrize("etape", ["stat", "unlink"])
+def test_bs_un_temporaire_disparu_en_course_est_ignore_en_silence(
+    config_bs, monkeypatch, capsys, etape
+):
+    _bs_poser(config_bs, ".sophia-settings-course12")
+    reel = getattr(os, etape)
+
+    def course(nom, *a, **kw):
+        if os.fspath(nom) == ".sophia-settings-course12":
+            os.unlink(config_bs / ".sophia-settings-course12")
+        return reel(nom, *a, **kw)
+
+    monkeypatch.setattr(os, etape, course)
+    with _bs_fd(config_bs) as fd:
+        bilan = balayer_settings_orphelins(fd)
+    monkeypatch.undo()
+    assert bilan == Balayage(0, 0, None)
+    avertir_balayage(bilan)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passe outre les droits")
+def test_bs_un_repertoire_non_inscriptible_compte_les_echecs(config_bs):
+    for nom in _BS_RETIRES:
+        _bs_poser(config_bs, nom)
+    os.chmod(config_bs, 0o500)
+    bilan = _bs_balayer(config_bs)
+    assert bilan == Balayage(0, len(_BS_RETIRES), errno.EACCES)
+    os.chmod(config_bs, 0o700)
+    assert _bs_noms(config_bs) == set(_BS_RETIRES)
+
+
+def test_bs_le_premier_errno_est_garde_et_les_autres_retires(config_bs, monkeypatch):
+    for nom in _BS_RETIRES:
+        _bs_poser(config_bs, nom)
+    reel = os.unlink
+    pannes = [errno.EPERM, errno.EACCES]
+
+    def unlink(nom, *a, **kw):
+        if pannes:
+            raise OSError(pannes.pop(0), "panne injectee")
+        return reel(nom, *a, **kw)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    bilan = _bs_balayer(config_bs)
+    monkeypatch.undo()
+    assert bilan == Balayage(retires=1, echecs=2, premier_errno=errno.EPERM)
+    assert len(_bs_noms(config_bs)) == 2
+
+
+def test_bs_une_liste_en_echec_est_comptee_sans_lever(config_bs, monkeypatch):
+    _bs_poser(config_bs, ".sophia-settings-abcdefgh")
+
+    def scandir(*a, **kw):
+        raise OSError(errno.EIO, "panne injectee")
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    bilan = _bs_balayer(config_bs)
+    monkeypatch.undo()
+    # K4 : une liste en echec compte un echec, exactement (decision de
+    # l'orchestrateur), et se distingue d'un echec de retrait.
+    assert bilan == Balayage(0, 1, errno.EIO, liste_en_echec=True)
+    assert _bs_noms(config_bs) == {".sophia-settings-abcdefgh"}
+
+
+@pytest.mark.parametrize("etape", ["stat", "unlink", "scandir"])
+def test_bs_keyboardinterrupt_pendant_le_balayage_remonte(
+    config_bs, monkeypatch, etape
+):
+    _bs_poser(config_bs, ".sophia-settings-abcdefgh")
+    interruption = KeyboardInterrupt()
+
+    def interrompre(*a, **kw):
+        raise interruption
+
+    # Le patch est defait par le contexte meme si le banc rougit : un `os.stat`
+    # laisse en KeyboardInterrupt avorterait toute la session.
+    with _bs_fd(config_bs) as fd, monkeypatch.context() as m:
+        m.setattr(os, etape, interrompre)
+        with pytest.raises(KeyboardInterrupt) as info:
+            balayer_settings_orphelins(fd)
+    assert info.value is interruption
+
+
+@pytest.mark.parametrize(
+    "code, nom", [(errno.EACCES, "EACCES"), (errno.EPERM, "EPERM"), (99999, "99999")]
+)
+def test_bs_avertir_ecrit_une_seule_ligne_exacte(capsys, code, nom):
+    avertir_balayage(Balayage(retires=0, echecs=3, premier_errno=code))
+    sortie = capsys.readouterr()
+    assert sortie.out == ""
+    assert sortie.err == (
+        "sophia : avertissement : config dir : 3 echec(s) au retrait des"
+        f" .sophia-settings-* orphelins, premier errno {nom}\n"
+    )
+
+
+def test_bs_avertir_est_muet_sans_retrait_ni_echec(capsys):
+    avertir_balayage(Balayage(retires=0, echecs=0, premier_errno=None))
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("retires", [1, 5])
+def test_bs_avertir_dit_le_compte_retire_en_une_ligne_exacte(capsys, retires):
+    avertir_balayage(Balayage(retires=retires, echecs=0, premier_errno=None))
+    sortie = capsys.readouterr()
+    assert sortie.out == ""
+    assert sortie.err == (
+        f"sophia : avertissement : config dir : {retires}"
+        " .sophia-settings-* orphelin(s) retire(s)\n"
+    )
+
+
+def test_bs_avertir_dit_le_retrait_puis_les_echecs(capsys):
+    avertir_balayage(Balayage(retires=2, echecs=3, premier_errno=errno.EPERM))
+    assert capsys.readouterr().err.splitlines() == [
+        (
+            "sophia : avertissement : config dir : 2"
+            " .sophia-settings-* orphelin(s) retire(s)"
+        ),
+        (
+            "sophia : avertissement : config dir : 3 echec(s) au retrait des"
+            " .sophia-settings-* orphelins, premier errno EPERM"
+        ),
+    ]
+
+
+def test_bs_avertir_un_echec_seul_ne_dit_pas_de_retrait(capsys):
+    avertir_balayage(Balayage(retires=0, echecs=1, premier_errno=errno.EIO))
+    err = capsys.readouterr().err
+    assert "retire(s)" not in err and len(err.splitlines()) == 1
+
+
+# D2 / PA1-1 : les copies que le compte nomme `.settings-*` ne sont jamais
+# touchees, ni par le balayage ni par `ecrire_profil`, et rien ne les mentionne.
+_BS_COPIES_DU_COMPTE = (
+    ".settings-original",
+    ".settings-20261122",
+    ".settings-backup_1",
+    ".settings-abcdefgh",  # un vrai nom de l'ancien mkstemp
+)
+
+
+def _bs_copie(chemin: Path) -> tuple[int, int, int, bytes]:
+    etat = os.lstat(chemin)
+    return etat.st_ino, stat.S_IMODE(etat.st_mode), etat.st_nlink, chemin.read_bytes()
+
+
+def _bs_poser_copies(repertoire: Path) -> dict[str, tuple[int, int, int, bytes]]:
+    for nom in _BS_COPIES_DU_COMPTE:
+        chemin = _bs_poser(repertoire, nom, 0o600)
+        chemin.write_bytes(("copie " + nom).encode())
+    return {nom: _bs_copie(repertoire / nom) for nom in _BS_COPIES_DU_COMPTE}
+
+
+def test_bs_les_copies_du_compte_survivent_au_balayage(config_bs, capsys):
+    avant = _bs_poser_copies(config_bs)
+    assert all(v[1:3] == (0o600, 1) for v in avant.values())
+    assert _bs_balayer(config_bs) == Balayage(0, 0, None)
+    assert {n: _bs_copie(config_bs / n) for n in _BS_COPIES_DU_COMPTE} == avant
+    assert _bs_noms(config_bs) == set(_BS_COPIES_DU_COMPTE)
+    assert capsys.readouterr() == ("", "")
+
+
+def test_bs_les_copies_du_compte_survivent_a_ecrire_profil_sans_ligne(monde, capsys):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    avant = _bs_poser_copies(monde.config)
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    assert {n: _bs_copie(monde.config / n) for n in _BS_COPIES_DU_COMPTE} == avant
+    assert _bs_noms(monde.config) == set(_BS_COPIES_DU_COMPTE) | {"settings.json"}
+    sortie = capsys.readouterr()
+    assert sortie.out == ""
+    assert ".settings-" not in sortie.err and "orphelin" not in sortie.err
+
+
+def test_bs_avertir_ne_fait_pas_echouer_sans_stderr(monkeypatch):
+    monkeypatch.setattr(sys, "stderr", None)
+    avertir_balayage(Balayage(0, 1, errno.EACCES))
+
+
+def test_bs_avertir_ne_fait_pas_echouer_sur_stderr_ferme(monkeypatch):
+    import io
+
+    ferme = io.StringIO()
+    ferme.close()
+    monkeypatch.setattr(sys, "stderr", ferme)
+    avertir_balayage(Balayage(0, 1, errno.EACCES))
+
+
+# Verrou du config dir. `flock` est par description de fichier ouvert : une seconde
+# ouverture du repertoire dans ce processus est un porteur distinct.
+
+
+def _bs_tenir_ici(config: Path) -> int:
+    fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+class _BsTemps:
+    def __init__(self, avance=True):
+        self.t = 0.0
+        self.avance = avance
+        self.sommeils: list[float] = []
+
+    def horloge(self) -> float:
+        return self.t
+
+    def sommeil(self, pas: float) -> None:
+        self.sommeils.append(pas)
+        if self.avance:
+            self.t += pas
+
+
+def _bs_message_tenu(config: Path) -> str:
+    return (
+        f"verrou du config dir tenu : {config} : un autre lancement y ecrit, reessayer"
+    )
+
+
+def test_bs_verrou_pris_rend_un_fd_exclusif_libere_a_la_fermeture(config_bs):
+    fd = verrouiller_config_dir(config_bs, attente=0)
+    try:
+        autre = os.open(config_bs, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(autre, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(autre)
+    finally:
+        os.close(fd)
+    os.close(verrouiller_config_dir(config_bs, attente=0))
+
+
+@pytest.mark.parametrize("avance", [True, False], ids=["horloge", "horloge_figee"])
+def test_bs_verrou_tenu_refuse_apres_une_attente_bornee(config_bs, avance):
+    porteur = _bs_tenir_ici(config_bs)
+    temps = _BsTemps(avance)
+    gc.collect()  # voir le commentaire de tete
+    avant = _bs_fds()
+    try:
+        with pytest.raises(VerrouTenu) as info:
+            verrouiller_config_dir(
+                config_bs, attente=1.0, horloge=temps.horloge, sommeil=temps.sommeil
+            )
+    finally:
+        apres = _bs_fds()
+        os.close(porteur)
+    assert str(info.value) == _bs_message_tenu(config_bs)
+    assert isinstance(info.value, LancementRefuse)
+    assert temps.sommeils, "aucune nouvelle tentative pendant l'attente"
+    assert sum(temps.sommeils) <= 1.0 + 1e-9
+    assert apres == avant
+
+
+def test_bs_verrou_tenu_sans_attente_refuse_sans_dormir(config_bs):
+    porteur = _bs_tenir_ici(config_bs)
+    temps = _BsTemps()
+    try:
+        with pytest.raises(VerrouTenu):
+            verrouiller_config_dir(
+                config_bs, attente=0, horloge=temps.horloge, sommeil=temps.sommeil
+            )
+    finally:
+        os.close(porteur)
+    assert temps.sommeils == []
+
+
+def test_bs_verrou_libere_pendant_l_attente_est_pris(config_bs):
+    porteur = [_bs_tenir_ici(config_bs)]
+    temps = _BsTemps()
+
+    def sommeil(pas):
+        temps.sommeil(pas)
+        if porteur:
+            os.close(porteur.pop())
+
+    fd = verrouiller_config_dir(
+        config_bs, attente=1.0, horloge=temps.horloge, sommeil=sommeil
+    )
+    os.close(fd)
+    assert porteur == []
+
+
+@pytest.mark.parametrize(
+    "attente, attendue",
+    [
+        (-1, ValueError),
+        (math.nan, ValueError),
+        (math.inf, ValueError),
+        (10**400, ValueError),
+        ("1", TypeError),
+        (None, TypeError),
+    ],
+)
+def test_bs_attente_invalide_refusee_avant_toute_ouverture(tmp_path, attente, attendue):
+    # Repertoire absent : une ouverture tentee leverait `LancementRefuse`.
+    gc.collect()
+    avant = _bs_fds()
+    with pytest.raises(attendue):
+        verrouiller_config_dir(tmp_path / "absent", attente=attente)
+    assert _bs_fds() == avant
+
+
+def test_bs_config_dir_absent_refuse_avec_la_cause(tmp_path):
+    absent = tmp_path / "absent"
+    gc.collect()
+    avant = _bs_fds()
+    with pytest.raises(LancementRefuse) as info:
+        verrouiller_config_dir(absent, attente=0)
+    assert not isinstance(info.value, VerrouTenu)
+    assert str(info.value) == (
+        f"verrou du config dir inutilisable : {absent} ({os.strerror(errno.ENOENT)})"
+    )
+    assert _bs_fds() == avant
+
+
+def test_bs_config_dir_en_lien_symbolique_refuse(config_bs, tmp_path):
+    lien = tmp_path / "lien"
+    lien.symlink_to(config_bs)
+    with pytest.raises(LancementRefuse) as info:
+        verrouiller_config_dir(lien, attente=0)
+    assert not isinstance(info.value, VerrouTenu)
+    assert str(info.value).startswith(f"verrou du config dir inutilisable : {lien} (")
+
+
+def test_bs_flock_en_echec_refuse_sans_fuite(config_bs, monkeypatch):
+    # `strerror` porte par l'erreur, comme le noyau le donnerait.
+    def flock(*a):
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    gc.collect()
+    avant = _bs_fds()
+    monkeypatch.setattr(fcntl, "flock", flock)
+    with pytest.raises(LancementRefuse) as info:
+        verrouiller_config_dir(config_bs, attente=1.0)
+    monkeypatch.undo()
+    assert not isinstance(info.value, VerrouTenu)
+    assert str(info.value) == (
+        f"verrou du config dir inutilisable : {config_bs} ({os.strerror(errno.ENOLCK)})"
+    )
+    assert _bs_fds() == avant
+
+
+def test_bs_keyboardinterrupt_pendant_l_attente_remonte_sans_fuite(config_bs):
+    porteur = _bs_tenir_ici(config_bs)
+    interruption = KeyboardInterrupt()
+
+    def sommeil(_):
+        raise interruption
+
+    gc.collect()
+    avant = _bs_fds()
+    try:
+        with pytest.raises(KeyboardInterrupt) as info:
+            verrouiller_config_dir(config_bs, attente=1.0, sommeil=sommeil)
+        apres = _bs_fds()
+    finally:
+        os.close(porteur)
+    assert info.value is interruption
+    assert apres == avant
+
+
+TENIR_CONFIG = """
+import os
+import sys
+import tempfile
+from pathlib import Path
+from sophia.lanceur import verrouiller_config_dir
+fd = verrouiller_config_dir(Path(sys.argv[1]), attente=0)
+nom = ""
+if sys.argv[2:] == ["en-vol"]:
+    sortie, nom = tempfile.mkstemp(prefix=".sophia-settings-", dir=sys.argv[1])
+# Une seule ligne : `Enfant.ligne` lit par tampon, une seconde ligne deja lue
+# laisserait `select` muet.
+print(("tenu " + os.path.basename(nom)).strip(), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_bs_un_autre_processus_tient_le_verrou_puis_meurt(config_bs, enfants):
+    porteur = enfants(TENIR_CONFIG, config_bs)
+    assert porteur.ligne() == "tenu"
+    with pytest.raises(VerrouTenu) as info:
+        verrouiller_config_dir(config_bs, attente=0)
+    assert str(info.value) == _bs_message_tenu(config_bs)
+    assert porteur.tuer() == -signal.SIGKILL
+    os.close(verrouiller_config_dir(config_bs, attente=0))
+
+
+def test_bs_deux_lanceurs_s_excluent(config_bs, enfants):
+    fd = verrouiller_config_dir(config_bs, attente=0)
+    try:
+        second = enfants(TENIR_CONFIG, config_bs)
+        assert second.proc.wait(DELAI) != 0
+        assert b"verrou du config dir tenu" in second.proc.stderr.read()
+    finally:
+        os.close(fd)
+
+
+# Bout en bout : `ecrire_profil`, puis `main`.
+
+
+def test_bs_ecrire_profil_retire_les_orphelins_et_ecrit_settings(monde):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for _ in range(3):
+        fd, _nom = tempfile.mkstemp(prefix=PREFIXE_SETTINGS, dir=monde.config)
+        os.close(fd)
+    _bs_poser(monde.config, ".sophia-settings-abcdefg", 0o600)
+    _bs_poser(monde.config, ".sophia-settings-abcdefgh", 0o644)
+    profil = rendre_profil()
+    gc.collect()
+    avant = _bs_fds()
+    ecrire_profil(monde.execution, monde.config, profil)
+    assert _bs_fds() == avant
+    assert _bs_noms(monde.config) == {
+        "settings.json",
+        ".sophia-settings-abcdefg",
+        ".sophia-settings-abcdefgh",
+    }
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+    os.close(verrouiller_config_dir(monde.config, attente=0))
+
+
+def test_bs_ecrire_profil_ne_retire_pas_le_temporaire_en_vol(
+    monde, enfants, monkeypatch
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    reglage = monde.config / "settings.json"
+    reglage.write_text("ancien")
+    os.chmod(reglage, 0o600)
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    autre = enfants(TENIR_CONFIG, monde.config, "en-vol")
+    tenu, en_vol = autre.ligne().split(" ")
+    assert tenu == "tenu"
+    profil = rendre_profil()
+    gc.collect()
+    avant = _bs_fds()
+    with pytest.raises(VerrouTenu) as info:
+        ecrire_profil(monde.execution, monde.config, profil)
+    assert str(info.value) == _bs_message_tenu(monde.config)
+    assert _bs_fds() == avant
+    assert (monde.config / en_vol).is_file()
+    assert reglage.read_text() == "ancien"
+    autre.finir()
+    # L'autre est mort sans retirer son temporaire : c'est un orphelin.
+    ecrire_profil(monde.execution, monde.config, profil)
+    assert not (monde.config / en_vol).exists()
+    assert reglage.read_text() == profil.settings_utilisateur
+
+
+def test_bs_ecrire_profil_ecrit_malgre_un_balayage_en_echec(monde, monkeypatch, capsys):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for nom in _BS_RETIRES:
+        _bs_poser(monde.config, nom)
+    reel = os.unlink
+
+    def unlink(nom, *a, **kw):
+        if os.path.basename(os.fspath(nom)) in _BS_RETIRES:
+            raise OSError(errno.EPERM, "panne injectee")
+        return reel(nom, *a, **kw)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    profil = rendre_profil()
+    ecrire_profil(monde.execution, monde.config, profil)
+    monkeypatch.setattr(os, "unlink", reel)
+    sortie = capsys.readouterr()
+    ligne = (
+        f"sophia : avertissement : config dir : {len(_BS_RETIRES)} echec(s) au"
+        " retrait des .sophia-settings-* orphelins, premier errno EPERM"
+    )
+    assert sortie.err.splitlines() == [ligne]
+    assert sortie.out == ""
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+    assert set(_BS_RETIRES) <= _bs_noms(monde.config)
+
+
+def test_bs_keyboardinterrupt_pendant_le_balayage_de_ecrire_profil_libere_le_verrou(
+    monde, monkeypatch
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _bs_poser(monde.config, ".sophia-settings-abcdefgh")
+    interruption = KeyboardInterrupt()
+    reel = os.unlink
+
+    def unlink(nom, *a, **kw):
+        if os.path.basename(os.fspath(nom)) == ".sophia-settings-abcdefgh":
+            raise interruption
+        return reel(nom, *a, **kw)
+
+    gc.collect()
+    avant = _bs_fds()
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(KeyboardInterrupt) as info:
+        ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.setattr(os, "unlink", reel)
+    assert info.value is interruption
+    assert _bs_fds() == avant
+    assert not (monde.config / "settings.json").exists()
+    os.close(verrouiller_config_dir(monde.config, attente=0))
+
+
+def test_bs_main_rend_1_si_le_verrou_du_config_dir_est_tenu(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    porteur = _bs_tenir_ici(monde.config)
+    try:
+        code = main(arguments(monde))
+    finally:
+        os.close(porteur)
+    assert code == 1
+    assert faux_moteur["exec"] == []
+    err = capsys.readouterr().err
+    assert f"sophia : {_bs_message_tenu(monde.config)}" in err
+    assert "Traceback" not in err
+    assert not (monde.config / "settings.json").exists()
+
+
+# K1-K4 (registre `sophia-balayage-settings`, « Correctifs decides avant la passe
+# adverse »).
+
+
+def _bs_arbre(racine: Path) -> dict[str, tuple]:
+    """Etat octet pour octet de `racine` : type, mode, inode et contenu de chaque
+    entree, sans suivre de lien. Un profil refait de zero change les inodes meme a
+    contenu egal."""
+    etat: dict[str, tuple] = {}
+    if not racine.exists():
+        return etat
+    for chemin in sorted(racine.rglob("*")):
+        e = os.lstat(chemin)
+        contenu = chemin.read_bytes() if stat.S_ISREG(e.st_mode) else None
+        etat[str(chemin.relative_to(racine))] = (
+            stat.S_IFMT(e.st_mode),
+            stat.S_IMODE(e.st_mode),
+            e.st_ino,
+            contenu,
+        )
+    return etat
+
+
+def _bs_profil_autre() -> ProfilRendu:
+    """Les memes chemins que `rendre_profil()`, d'autres contenus."""
+    rendu = rendre_profil()
+    return ProfilRendu(
+        fichiers_execution={
+            relatif: contenu + "\nautre\n"
+            for relatif, contenu in rendu.fichiers_execution.items()
+        },
+        settings_utilisateur=rendu.settings_utilisateur + "\n",
+    )
+
+
+def _bs_libre(config: Path) -> bool:
+    """Le verrou du config dir est libre : une autre description l'obtient."""
+    fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+class _BsStderrSonde:
+    """stderr qui note, a chaque ecriture, si le verrou du config dir est libre."""
+
+    def __init__(self, config: Path):
+        self.config = config
+        self.texte = ""
+        self.libre: list[bool] = []
+
+    def write(self, texte: str) -> int:
+        self.libre.append(_bs_libre(self.config))
+        self.texte += texte
+        return len(texte)
+
+    def flush(self) -> None:
+        pass
+
+
+def _bs_balayage_en_panne(monkeypatch, config: Path):
+    """Le retrait de chaque orphelin pose echoue en EPERM."""
+    for nom in _BS_RETIRES:
+        _bs_poser(config, nom)
+    reel = os.unlink
+
+    def unlink(nom, *a, **kw):
+        if os.path.basename(os.fspath(nom)) in _BS_RETIRES:
+            raise OSError(errno.EPERM, "panne injectee")
+        return reel(nom, *a, **kw)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    return (
+        f"sophia : avertissement : config dir : {len(_BS_RETIRES)} echec(s) au"
+        " retrait des .sophia-settings-* orphelins, premier errno EPERM"
+    )
+
+
+# K4 : libelle d'une liste en echec.
+
+
+@pytest.mark.parametrize(
+    "code, nom", [(errno.EIO, "EIO"), (errno.EACCES, "EACCES"), (99999, "99999")]
+)
+def test_bs_avertir_une_liste_en_echec_a_son_libelle_exact(capsys, code, nom):
+    avertir_balayage(Balayage(0, 1, code, liste_en_echec=True))
+    sortie = capsys.readouterr()
+    assert sortie.err.splitlines() == [
+        (
+            "sophia : avertissement : config dir : liste en echec, aucun"
+            f" .sophia-settings-* orphelin retire, errno {nom}"
+        )
+    ]
+    assert sortie.out == ""
+
+
+def test_bs_ecrire_profil_une_liste_en_echec_avertit_et_ecrit(
+    monde, monkeypatch, capsys
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _bs_poser(monde.config, ".sophia-settings-abcdefgh")
+    cible = os.stat(monde.config).st_ino
+    reel = os.scandir
+
+    # Seule la liste du config dir par son descripteur tombe : `_remplacer_profil`
+    # peut lister d'autres repertoires.
+    def scandir(arg=".", *a, **kw):
+        if isinstance(arg, int) and os.fstat(arg).st_ino == cible:
+            raise OSError(errno.EIO, "panne injectee")
+        return reel(arg, *a, **kw)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    profil = rendre_profil()
+    ecrire_profil(monde.execution, monde.config, profil)
+    monkeypatch.setattr(os, "scandir", reel)
+    sortie = capsys.readouterr()
+    assert sortie.err.splitlines() == [
+        (
+            "sophia : avertissement : config dir : liste en echec, aucun"
+            " .sophia-settings-* orphelin retire, errno EIO"
+        )
+    ]
+    assert sortie.out == ""
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+    assert (monde.config / ".sophia-settings-abcdefgh").is_file()
+
+
+# K2 : refus du verrou avant toute modification.
+
+
+def test_bs_refus_du_verrou_laisse_profil_et_settings_intacts(
+    monde, enfants, monkeypatch
+):
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    avant_execution = _bs_arbre(monde.execution)
+    avant_config = _bs_arbre(monde.config)
+    assert "settings.json" in avant_config
+    assert any(cle.startswith(".claude") for cle in avant_execution)
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    porteur = enfants(TENIR_CONFIG, monde.config)
+    assert porteur.ligne() == "tenu"
+    gc.collect()
+    fds = _bs_fds()
+    with pytest.raises(VerrouTenu) as info:
+        ecrire_profil(monde.execution, monde.config, _bs_profil_autre())
+    assert str(info.value) == _bs_message_tenu(monde.config)
+    assert _bs_fds() == fds
+    assert _bs_arbre(monde.execution) == avant_execution
+    assert _bs_arbre(monde.config) == avant_config
+    porteur.finir()
+
+
+def test_bs_refus_du_verrou_ne_cree_pas_le_repertoire_d_execution(monde, monkeypatch):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    reglage = monde.config / "settings.json"
+    reglage.write_bytes(b"ancien\x00octets")
+    os.chmod(reglage, 0o600)
+    assert not monde.execution.exists()
+    srv_avant = _bs_noms(monde.srv)
+    config_avant = _bs_arbre(monde.config)
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    porteur = _bs_tenir_ici(monde.config)
+    try:
+        with pytest.raises(VerrouTenu):
+            ecrire_profil(monde.execution, monde.config, rendre_profil())
+    finally:
+        os.close(porteur)
+    assert not monde.execution.exists()
+    assert _bs_noms(monde.srv) == srv_avant
+    assert _bs_arbre(monde.config) == config_avant
+
+
+# K3 : l'avertissement s'ecrit verrou libere.
+
+
+def test_bs_l_avertissement_de_balayage_s_ecrit_verrou_libere(monde, monkeypatch):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ligne = _bs_balayage_en_panne(monkeypatch, monde.config)
+    sonde = _BsStderrSonde(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    profil = rendre_profil()
+    ecrire_profil(monde.execution, monde.config, profil)
+    monkeypatch.undo()
+    assert sonde.texte.splitlines() == [ligne]
+    assert sonde.libre and all(sonde.libre)
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+
+
+def test_bs_la_ligne_de_retrait_s_ecrit_verrou_libere(monde, monkeypatch):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for nom in _BS_RETIRES:
+        _bs_poser(monde.config, nom)
+    sonde = _BsStderrSonde(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.undo()
+    assert sonde.texte.splitlines() == [
+        (
+            f"sophia : avertissement : config dir : {len(_BS_RETIRES)}"
+            " .sophia-settings-* orphelin(s) retire(s)"
+        )
+    ]
+    assert sonde.libre and all(sonde.libre)  # print ecrit texte puis fin de ligne
+    assert _bs_noms(monde.config) == {"settings.json"}
+
+
+def test_bs_retrait_et_echecs_ensemble_disent_le_retrait_d_abord(monde, monkeypatch):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _bs_poser(monde.config, ".sophia-settings-abcdefgh")
+    _bs_poser(monde.config, ".sophia-settings-0123_xyz")
+    reel = os.unlink
+
+    def unlink(nom, *a, **kw):
+        if os.path.basename(os.fspath(nom)) == ".sophia-settings-0123_xyz":
+            raise OSError(errno.EPERM, "panne injectee")
+        return reel(nom, *a, **kw)
+
+    sonde = _BsStderrSonde(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    monkeypatch.setattr(os, "unlink", unlink)
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.undo()
+    assert sonde.texte.splitlines() == [
+        (
+            "sophia : avertissement : config dir : 1"
+            " .sophia-settings-* orphelin(s) retire(s)"
+        ),
+        (
+            "sophia : avertissement : config dir : 1 echec(s) au retrait des"
+            " .sophia-settings-* orphelins, premier errno EPERM"
+        ),
+    ]
+    assert sonde.libre and all(sonde.libre)
+    assert (monde.config / ".sophia-settings-0123_xyz").is_file()
+    assert not (monde.config / ".sophia-settings-abcdefgh").exists()
+
+
+@pytest.mark.parametrize("panne", [KeyboardInterrupt, OSError])
+def test_bs_l_avertissement_sur_le_chemin_d_exception_s_ecrit_verrou_libere(
+    monde, monkeypatch, panne
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ligne = _bs_balayage_en_panne(monkeypatch, monde.config)
+    erreur = panne() if panne is KeyboardInterrupt else OSError(errno.ENOSPC, "plein")
+
+    def ecrire_settings(*_a, **_kw):
+        raise erreur
+
+    monkeypatch.setattr(lanceur, "_ecrire_settings", ecrire_settings)
+    sonde = _BsStderrSonde(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    gc.collect()
+    fds = _bs_fds()
+    with pytest.raises(panne) as info:
+        ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.undo()
+    assert info.value is erreur
+    assert _bs_fds() == fds
+    assert sonde.texte.splitlines() == [ligne]
+    assert sonde.libre and all(sonde.libre)
+
+
+# K1 : liberation en echec, et aucune fuite sur les chemins d'exception.
+
+
+def _bs_instrumenter_verrou(monkeypatch, config: Path, panne_au_close=None):
+    """Note le descripteur sur lequel `flock` prend le verrou du config dir ; son
+    `close` le ferme reellement (Linux libere le numero meme en echec, close(2)) puis
+    leve `panne_au_close` si donnee. Rend la liste des numeros fermes sur ce
+    descripteur."""
+    cible = os.stat(config).st_ino
+    verrou: list[int] = []
+    fermetures: list[int] = []
+    reel_flock = fcntl.flock
+    reel_close = os.close
+
+    def flock(fd, operation):
+        reel_flock(fd, operation)
+        if not verrou and operation & fcntl.LOCK_EX and os.fstat(fd).st_ino == cible:
+            verrou.append(fd)
+
+    def close(fd):
+        if verrou and fd == verrou[0]:
+            fermetures.append(fd)
+            verrou.clear()
+            reel_close(fd)
+            if panne_au_close is not None:
+                raise panne_au_close
+            return None
+        return reel_close(fd)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(os, "close", close)
+    return fermetures
+
+
+def test_bs_liberation_en_echec_apres_ecriture_avertit_sans_lever(
+    monde, monkeypatch, capsys
+):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fermetures = _bs_instrumenter_verrou(
+        monkeypatch, monde.config, OSError(errno.EIO, "Input/output error")
+    )
+    profil = rendre_profil()
+    gc.collect()
+    fds = _bs_fds()
+    ecrire_profil(monde.execution, monde.config, profil)
+    monkeypatch.undo()
+    assert len(fermetures) == 1
+    assert _bs_fds() == fds
+    sortie = capsys.readouterr()
+    assert sortie.err.splitlines() == [
+        (
+            "sophia : avertissement : config dir : liberation du verrou en echec"
+            " (Input/output error)"
+        )
+    ]
+    assert sortie.out == ""
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+    assert _bs_libre(monde.config)
+
+
+def test_bs_interruption_au_close_du_verrou_ne_le_referme_pas(monde, monkeypatch):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    interruption = KeyboardInterrupt()
+    fermetures = _bs_instrumenter_verrou(monkeypatch, monde.config, interruption)
+    instrumente = os.close
+    apres: list[int] = []
+
+    # Toute fermeture apres celle du verrou : aucune ne doit viser son numero, qui
+    # a pu etre redonne.
+    def close(fd):
+        if fermetures:
+            apres.append(fd)
+        return instrumente(fd)
+
+    monkeypatch.setattr(os, "close", close)
+    profil = rendre_profil()
+    gc.collect()
+    fds = _bs_fds()
+    with pytest.raises(KeyboardInterrupt) as info:
+        ecrire_profil(monde.execution, monde.config, profil)
+    monkeypatch.undo()
+    assert info.value is interruption
+    assert len(fermetures) == 1
+    assert fermetures[0] not in apres
+    assert _bs_fds() == fds
+    assert (monde.config / "settings.json").read_text() == profil.settings_utilisateur
+    assert _bs_libre(monde.config)
+
+
+@pytest.mark.parametrize(
+    "etape", ["_attendre_flock", "_remplacer_profil", "_ecrire_settings"]
+)
+def test_bs_interruption_dans_ecrire_profil_ne_fuit_aucun_fd(monde, monkeypatch, etape):
+    monde.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    reglage = monde.config / "settings.json"
+    reglage.write_text("ancien")
+    os.chmod(reglage, 0o600)
+    interruption = KeyboardInterrupt()
+
+    def interrompre(*_a, **_kw):
+        raise interruption
+
+    monkeypatch.setattr(lanceur, etape, interrompre)
+    gc.collect()
+    fds = _bs_fds()
+    with pytest.raises(KeyboardInterrupt) as info:
+        ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.undo()
+    assert info.value is interruption
+    assert _bs_fds() == fds
+    assert _bs_libre(monde.config)
+    assert reglage.read_text() == "ancien"
+    assert {
+        n for n in _bs_noms(monde.config) if n.startswith(PREFIXE_SETTINGS)
+    } == set()
+
+
+def test_bs_interruption_juste_apres_l_ouverture_du_verrou_ne_fuit_pas(
+    config_bs, monkeypatch
+):
+    # Le premier appel apres l'affectation de `ouvrir_repertoire` : la fenetre que
+    # K1/SF2 ferme. L'interruption dans `ouvrir_repertoire` apres son `os.open` est
+    # la fenetre residuelle documentee (contrat 6) : un banc y fuirait par
+    # construction.
+    interruption = KeyboardInterrupt()
+
+    def interrompre(*_a, **_kw):
+        raise interruption
+
+    monkeypatch.setattr(lanceur, "_attendre_flock", interrompre)
+    gc.collect()
+    fds = _bs_fds()
+    with pytest.raises(KeyboardInterrupt) as info:
+        verrouiller_config_dir(config_bs, attente=0)
+    monkeypatch.undo()
+    assert info.value is interruption
+    assert _bs_fds() == fds
+    assert _bs_libre(config_bs)
