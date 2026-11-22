@@ -1,11 +1,9 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-22. **Etat present** : main@7827f42 (PR #84) ; **la VM porte main@6ba5dac** (deploye le
-> 2026-11-22 10:06 CET ; roue sha256 918994d6... ; roues de retour 3729e3f, 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
-> **Lots fusionnes NON deployes : PR #81, #82, #83 et #84** (#81 et #82 modifient `src/sophia/lanceur.py`).
-> **Prochaine etape, decidee par la personne (2026-11-22)** : deploiement UNIQUE sur la VM de ces quatre PR, avec le
-> geste root `memoire-ecartee`. Aucun lot de code en cours.
-> **Sont deployes** : tout V0-2 et tout V0-3 fusionne (jusqu'a la PR #79) ; les hooks portent `--memoire`.
+> Mis a jour le 2026-11-22. **Etat present** : main@7827f42 (PR #84) ; **la VM porte main@7827f42** (deploye le
+> 2026-11-22 23:20 CET, apres main@5eecd90 15:54 ; roue sha256 cf9d92ba... ; roues de retour 5eecd90, 6ba5dac, 3729e3f, 6f1b210 et 05d2e67 sous `/opt/sophia-roues/`).
+> **Plus aucun lot fusionne non deploye** (PR #81 a #84 deployes ; geste root `memoire-ecartee` fait le 2026-11-22). Aucun lot de code en cours.
+> **Sont deployes** : tout V0-2 et tout V0-3 fusionne (jusqu'a la PR #84) ; les hooks portent `--memoire`.
 > **Retour a a0b042d impossible sans journal neuf**. V0-3 reste EN COURS (mesures et restes). Lot en cours : « mesures VM
 > post-deploiement » (voir « En cours »). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
@@ -159,7 +157,7 @@
       suppose et non mesure).
     - Grammaire du `session_id` source a confirmer sur la VM.
 
-- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@6ba5dac depuis le 2026-11-22, qui inclut les lots #76, #78, #79 ; PR #81, #82, #83 et #84 (Miroir C4) : fusion faite, deploiement a faire ; decision de la personne du 2026-11-22 : deploiement unique de #81, #82, #83 et #84, avec le geste root `memoire-ecartee`). Rien
+- **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20 ; la VM porte main@7827f42 depuis le 2026-11-22 23:20, qui inclut les lots #76, #78, #79 et #81 a #84 (Miroir C4) : deploiement unique fait avec le geste root `memoire-ecartee`). Rien
   mesure encore sauf mention. Composantes :
   - V0-3d2b (a) : passe 1 faite le 2026-11-21 ; A2 et A4a MESURES conformes ; A3 non discriminant (pas de repli, decision
     de la personne) ; A1 refait et conforme (voir plus bas) ; A4b geste de la
@@ -712,9 +710,6 @@ V0-4 apres V0-3 ; le lot infra I-1 s'insere juste apres V0-3 (decision Q6 du 202
 V0-11, V0-12 se suivent et ne conditionnent pas V0-9 : l'usage quotidien peut
 commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1c8) ; V0-2a est livre (PR #1, 0468f8a) ; V0-2b1 est livre (PR #2, 2d4b80b) ; V0-2b2a est livre (PR #3, 35e70dd) ; V0-2b2b (SL1 livre, PR #4, 9f81ec8 ; SL2a livre, PR #5, 3fecf2d ; SL2b et SL2c livres, PR #6 et PR #7 ; SL3 livre, PR #8, f53ac33 ; SL4a1 livre, PR #9, 58ba3f7 ; SL4a2 livre, PR #10, 5841117 ; SL4b1 a SL5b2 livres, PR #11 a #34 ; V0-2c c1..c3 livres, PR #37, #38, #40) sont FUSIONNES ; reste leur deploiement et leurs mesures (voir « V0-2 : deploiement et mesures »), avec les restes de V0-1.
 
-- [ ] **Geste root (deploiement) : creer `/srv/sophia/memoire-ecartee`** sophia:sophia 0700 — NON FAIT. `sudo install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire-ecartee`
-  (EXPLOITATION §3 / §3.14). Prealable au geste de liberation D2 (`mv` d'un souvenir ecarte). A faire au deploiement unique
-  (decision du 2026-11-22) de #81, #82, #83 (lot « Souvenir invalide au nom valide », fusionne) et #84 (lot Miroir C4, fusionne ; rattache au lot « mesures VM post-deploiement »).
 - [ ] **C3 anterieur au lot** (passe hostile 1, refutation de F3) : memoire renommee alors qu'elle n'est pas vide, entre son
   ouverture et le listage, dans `souvenir_present` ; non corrige.
 - [ ] **Dettes de testabilite du lot « Souvenir invalide »** : jour du resumer injectable seulement par `cmd.datetime` /

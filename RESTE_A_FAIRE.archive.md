@@ -502,3 +502,7 @@
 - ~~**Miroir C4 sur `_verifier`** — EN COURS (2026-11-22, branche `miroir-c4-verifier`, non fusionne, bancs seuls, niveau 0 ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`). (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
   `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
   l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.~~ ✅ **fait** (2026-11-22) — PR #84, merge 7827f42 sur main (bancs seuls : `test_un_element_trop_long_est_refuse_a_tout_rang_et_la_borne_exacte_admise`, 4 mutants tues) ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`
+
+### v0 — lots (`docs/cadrage.md` §7) — archive le 2026-11-22
+
+- ~~**Geste root (deploiement) : creer `/srv/sophia/memoire-ecartee`** sophia:sophia 0700 (EXPLOITATION §3 / §3.14). Prealable au geste de liberation D2. A faire au deploiement unique de #81 a #84.~~ ✅ **fait** (2026-11-22) — `sudo install -d -o sophia -g sophia -m 0700 /srv/sophia/memoire-ecartee` a 23:20 CET, au deploiement de main@7827f42 (registre `sophia-v0-3.md`, « Deploiement main@7827f42 »).
