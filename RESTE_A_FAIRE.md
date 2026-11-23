@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-23. **Etat present** : main@7f76333 ; **la VM porte main@7827f42** (deploiement unique #81-#84 fait le
+> Mis a jour le 2026-11-23. **Etat present** : main@2a483b8 (PR #87 fusionnee) ; **la VM porte main@7827f42** (deploiement unique #81-#84 fait le
 > 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`). **Passe 2 des mesures VM faite le 2026-11-23** (agent seul,
-> 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »). Aucun lot de code en cours.
+> 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »). Un lot en cours : « Lot cgroup : exiger `-i` » (branche `lot-cgroup-exiger-i`, PR non ouverte).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes ;
-> **prochain lot : « Lot cgroup : exiger `-i` »** (decide, non commence ; voir « Autres »). **Mesures restant a la personne** : voir « Lot « mesures VM
+> **lot cgroup EN COURS** (remplace « exiger -i » par le drop-in `Defaults>sophia pam_service=sudo-i` ; voir « Autres »). **Mesures restant a la personne** : voir « Lot « mesures VM
 > post-deploiement » ».
 > V0-3 reste EN COURS (mesures et restes). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
@@ -990,7 +990,8 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Lot cgroup : exiger `-i`** — DECIDE par la personne le 2026-11-23 ; a faire : n'autoriser que la forme `-i` dans la regle sudoers (geste root) et l'ecrire dans EXPLOITATION §4 ; non commence. Source : registre `sophia-v0-3`, passe 2 (C2). `sudo -u sophia sophia-deposer` **sans `-i`** (PAM `sudo`, sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure : `frozen 1`) ; avec `-i` : scope `user-1001.slice`, non atteignable. Vaut pour `sophia-deposer` et toute commande lancee sous sophia par sudo. Aucune regle sudoers n'est documentee dans EXPLOITATION (§4 donne la commande `sudo -u sophia -i` ; la prose de la frontiere dit seulement « suppose une regle limitee a `sophia-deposer` (non verifie) ») : la regle est a ecrire.
+- [ ] **Lot cgroup : fermer le gel `cgroup.freeze` sous `sudo -u sophia`** — **EN COURS, branche `lot-cgroup-exiger-i`, PR non encore ouverte** (non fusionne). « Exiger `-i` » par sudoers est IMPOSSIBLE (man sudo/sudoers.c + mesure M2 du 2026-11-23 : une regle limitee refuse `-i`). Decision de la personne (2026-11-23) : drop-in `Defaults>sophia pam_service=sudo-i` (mesure M3 : ferme le gel avec ou sans `-i`). Seul deposant : aschnt (admin) ; C2 theorique aujourd'hui. **Fait sur la branche** : EXPLOITATION §3.15 (geste) et corrections §4/§5. **Reste, apres fusion** : poser §3.15 sur la VM (geste root, A FAIRE). Source : registre `sophia-cgroup-i` ; origine : registre `sophia-v0-3`, passe 2 (C2) : sans `-i`, PAM `sudo` (sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure `frozen 1`).
+- [ ] **Idee ouverte (lot cgroup)** : option (b), garde dans le code de `sophia-deposer` (defense en profondeur) ; non retenue par la personne, possible plus tard.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`
   vers un repertoire retire rend `ENOENT` (F2 juste pour `link`), mais `O_TMPFILE` dans un repertoire retire rend `EPERM`
   (tmpfs : reussit) ; `open O_CREAT` et `mkdir` : `ENOENT`. A verser au classement F2 (expert).
