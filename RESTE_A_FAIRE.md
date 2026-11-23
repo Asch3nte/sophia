@@ -3,8 +3,8 @@
 > Mis a jour le 2026-11-23. **Etat present** : main@7f76333 ; **la VM porte main@7827f42** (deploiement unique #81-#84 fait le
 > 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`). **Passe 2 des mesures VM faite le 2026-11-23** (agent seul,
 > 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »). Aucun lot de code en cours.
-> **Decisions en attente de la personne** : P3 (`ECHEANCE_S` 2 s, pire froid 1,28 s), M-S1 en `-p` (corriger la prose ou
-> reclasser C3), lot cgroup (exiger `-i`, C2). **Mesures restant a la personne** : voir « Lot « mesures VM
+> **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes ;
+> **prochain lot : « Lot cgroup : exiger `-i` »** (decide, non commence ; voir « Autres »). **Mesures restant a la personne** : voir « Lot « mesures VM
 > post-deploiement » ».
 > V0-3 reste EN COURS (mesures et restes). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
@@ -157,7 +157,7 @@
 - **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20). **Etat** : la VM porte
   main@7827f42 depuis le 2026-11-22 23:20 (deploiement unique #81-#84 fait). **Passe 2 faite le 2026-11-23** (agent seul,
   0 appel au modele, 161 requetes toutes locales ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 ») :
-  conformes ou mesurees P3 (decision ouverte), fd 1 sous Bun, crochet tue/expire, M8, M9 en `-p`, version, `+a`,
+  conformes ou mesurees P3 (decision prise : 2 s gardee), fd 1 sous Bun, crochet tue/expire, M8, M9 en `-p`, version, `+a`,
   `AGENTS.md`/`CLAUDE.local.md`, V8, `st_nlink`, D2 (comptes releves), B5 `PushNotification` (absent des outils de la requete
   `-p`) ; ecarts : cgroup sans `-i` (C2), M-S1 en `-p` (C5), errno `O_TMPFILE` (F2) : voir « A faire ». Q-D : mesure le
   2026-11-20, OUI. **Reste a la personne** (hors portee de l'agent) :
@@ -167,7 +167,6 @@
     souvenirs.
   - A4b (`/etc/claude-code/CLAUDE.md`, A2 et A4a mesures conformes, A3 non discriminant ; detail sous V0-3d2b).
   - M9 interactif (invite) ; M-J1 avec le vrai jeton et M-J3 (forme du vrai jeton, apres §3.11) ; M-J1 faux jeton conforme.
-  - Vrai froid de P3 avec `drop_caches` (geste root).
 
 - **V0-2 : deploiement et mesures** — code entierement dans main (PR #1 a #40) ; **DEPLOYE le 2026-11-20 (main@6f1b210)** :
   SL4b2b..f (PR #20, #22, #23, #25, #26, #28), SL5a (PR #30), SL5b1 (PR #32), SL5b2 (PR #34), V0-2c c1 (PR #37), c2 (PR #38),
@@ -991,18 +990,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Decision personne P3 (classe C4 ; source : registre `sophia-v0-3`, passe 2, 2026-11-23)** : crochet `SessionStart`
-  sur 10 000 sorties, bout en bout : chaud < 1 s, pire froid 1,28 s (bande 1-2 s : decision a la personne). Garder
-  `ECHEANCE_S` = 2 s (marge 0,72 s) ? Un vrai froid (`drop_caches`, geste root) n'est pas mesure (la passe a evince les pages
-  par `posix_fadvise`, inodes et dentries restent en cache).
-- [ ] **C2 cgroup : exiger `sudo -u sophia -i` (source : registre `sophia-v0-3`, passe 2)** : `sudo -u sophia sophia-deposer`
-  **sans `-i`** (PAM `sudo`, sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans
-  `cgroup.freeze` verrou tenu (effet F1-1 ; mesure : `frozen 1`). Avec `-i` (forme documentee, §4) : scope `user-1001.slice`, non
-  atteignable. Lot a ouvrir : regle sudoers limitee a `-i` + prose EXPLOITATION §4. Decision a la personne.
-- [ ] **C5 M-S1 en `-p` (source : registre `sophia-v0-3`, passe 2)** : en `-p`, les hooks `StopFailure` sont lances puis tues
-  a la sortie du moteur (8 cas sur 8) : aucune ligne `arret_en_erreur` pour le Lecteur ; EXPLOITATION §2.2 (ligne
-  `StopFailure`) promet la ligne sur les deux profils. Corriger la prose, ou reclasser C3 si l'alerte du Lecteur est
-  requise (a la personne). Perte d'alerte seule, non atteignable par un tiers.
+- [ ] **Lot cgroup : exiger `-i`** — DECIDE par la personne le 2026-11-23 ; a faire : n'autoriser que la forme `-i` dans la regle sudoers (geste root) et l'ecrire dans EXPLOITATION §4 ; non commence. Source : registre `sophia-v0-3`, passe 2 (C2). `sudo -u sophia sophia-deposer` **sans `-i`** (PAM `sudo`, sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure : `frozen 1`) ; avec `-i` : scope `user-1001.slice`, non atteignable. Vaut pour `sophia-deposer` et toute commande lancee sous sophia par sudo. Aucune regle sudoers n'est documentee dans EXPLOITATION (§4 donne la commande `sudo -u sophia -i` ; la prose de la frontiere dit seulement « suppose une regle limitee a `sophia-deposer` (non verifie) ») : la regle est a ecrire.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`
   vers un repertoire retire rend `ENOENT` (F2 juste pour `link`), mais `O_TMPFILE` dans un repertoire retire rend `EPERM`
   (tmpfs : reussit) ; `open O_CREAT` et `mkdir` : `ENOENT`. A verser au classement F2 (expert).

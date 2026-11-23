@@ -507,3 +507,14 @@
 
 - ~~Mesures « Avant deploiement SL5b2 » : P3, fd 1 du crochet sous Bun, crochet tue ou expire ; M-S1 (cles de l'entree) ; cgroup, V8, D2 (comptes), `st_nlink` apres `rmdir` ; Q-D~~ ✅ **fait** (2026-11-23, passe 2 ; Q-D 2026-11-20) — registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 » ; ecarts reportes en « A faire » (P3, C2, C5, F2 errno, P-1 b).
 - ~~Non mesure sur le FS de la VM : `st_nlink` d'un fd de repertoire apres `rmdir`~~ ✅ **fait** (2026-11-23) — ext4 : 0 apres `rmdir`, conforme.
+
+### Autres — archive le 2026-11-23
+
+- ~~**Decision personne P3 (classe C4 ; source : registre `sophia-v0-3`, passe 2, 2026-11-23)** : crochet `SessionStart`
+  sur 10 000 sorties, bout en bout : chaud < 1 s, pire froid 1,28 s (bande 1-2 s : decision a la personne). Garder
+  `ECHEANCE_S` = 2 s (marge 0,72 s) ? Un vrai froid (`drop_caches`, geste root) n'est pas mesure (la passe a evince les pages
+  par `posix_fadvise`, inodes et dentries restent en cache).~~ ✅ **fait** (2026-11-23) — Decision : `ECHEANCE_S` = 2 s gardee (pire froid 1,28 s, marge 0,72 s), pas de mesure `drop_caches`.
+- ~~**C5 M-S1 en `-p` (source : registre `sophia-v0-3`, passe 2)** : en `-p`, les hooks `StopFailure` sont lances puis tues
+  a la sortie du moteur (8 cas sur 8) : aucune ligne `arret_en_erreur` pour le Lecteur ; EXPLOITATION §2.2 (ligne
+  `StopFailure`) promet la ligne sur les deux profils. Corriger la prose, ou reclasser C3 si l'alerte du Lecteur est
+  requise (a la personne). Perte d'alerte seule, non atteignable par un tiers.~~ ✅ **fait** (2026-11-23) — Decision : doc corrigee (EXPLOITATION §2.2), pas le code.
