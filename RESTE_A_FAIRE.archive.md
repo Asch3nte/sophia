@@ -502,3 +502,8 @@
 - ~~**Miroir C4 sur `_verifier`** — EN COURS (2026-11-22, branche `miroir-c4-verifier`, non fusionne, bancs seuls, niveau 0 ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`). (souvenirs.py, relecture d'un texte tiers ; hors lot, passe 3) : mutants
   `affirmations[:1]`, `positions[:2]`, `affirmations[:4]` survivent (1141 verts). A faire : bancs de revalidation avec
   l'element fautif au dernier rang, comme F8 cote resumeur. Source : registre, F8.~~ ✅ **fait** (2026-11-22) — PR #84, merge 7827f42 sur main (bancs seuls : `test_un_element_trop_long_est_refuse_a_tout_rang_et_la_borne_exacte_admise`, 4 mutants tues) ; registre `/home/aschnt/projets/registres/sophia-miroir-c4.md`
+
+### En cours / Lot « mesures VM post-deploiement » — archive le 2026-11-23
+
+- ~~Mesures « Avant deploiement SL5b2 » : P3, fd 1 du crochet sous Bun, crochet tue ou expire ; M-S1 (cles de l'entree) ; cgroup, V8, D2 (comptes), `st_nlink` apres `rmdir` ; Q-D~~ ✅ **fait** (2026-11-23, passe 2 ; Q-D 2026-11-20) — registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 » ; ecarts reportes en « A faire » (P3, C2, C5, F2 errno, P-1 b).
+- ~~Non mesure sur le FS de la VM : `st_nlink` d'un fd de repertoire apres `rmdir`~~ ✅ **fait** (2026-11-23) — ext4 : 0 apres `rmdir`, conforme.
