@@ -1632,11 +1632,16 @@ def _exiger_transmis_utf8(
 
     Le Lecteur ne passe que son repertoire, `(moteur,)` et l'environnement sans
     jeton : l'argv de son `-p` (`_argv`, `PROMPT.format(chemin=...)`) et le profil
-    rendu pour le document `nom` restent hors de ce controle, garantis en amont
-    (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS` (ASCII) avant, `nom` doit
-    satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension, ASCII), et le
-    jeton, lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le resumeur passe
-    son argv complet (`argv_resumeur`, prompt compris), sans le jeton.
+    rendu pour le document `nom` restent hors de ce controle. Le profil porte la
+    commande du crochet (`commande_crochet`, `sys.executable`), rendue sous verrou :
+    le Lecteur juge l'encodage de `sys.executable` a cote de cet appel, avant son
+    verrou (`lecteur_claude_code.preparer_lecteur`, H1-1, passe hostile 1). Le
+    journal du profil s'encode deja (`_verifier_chemins`, `_exiger_encodable`) ; le
+    reste est ASCII par construction (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS`
+    avant, `nom` doit satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension),
+    et le jeton, lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le resumeur
+    passe son argv complet (`argv_resumeur`, prompt compris), sans le jeton, et juge
+    a part le chemin reel de son repertoire (`resumeur_claude_code`, H1-2).
 
     Le moteur decode en UTF-8 avec remplacement : `CLAUDE_CONFIG_DIR` a l'octet
     `\\xff` lui fait ouvrir, et creer en 0755, un `config\\ufffd` que le lanceur

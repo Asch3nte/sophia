@@ -6191,6 +6191,31 @@ def test_les_locales_utf8_ou_neutres_ne_sont_pas_refusees(monde, locale):
     assert prep is not None
 
 
+def _fichiers(racine: Path) -> set[Path]:
+    return set(racine.rglob("*"))
+
+
+def test_un_interpreteur_non_utf8_est_encodage_avant_verrou_ni_moteur_ni_essai(
+    monde, monkeypatch
+):
+    """H1-1 : `sys.executable` entre dans le profil de chaque document (crochet) ;
+    non UTF-8, il se refuse a la preparation, pas sous verrou en `profil`."""
+    monde.deposer()
+    avant = _fichiers(monde.racine)
+    monkeypatch.setattr(sys, "executable", "/opt/venv\udcff/bin/python")
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer()
+    assert refus.value.code == Code.ENCODAGE
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []  # ni --version ni -p
+    assert _fichiers(monde.racine) == avant  # aucun compteur d'essai ecrit
+
+
+def test_un_interpreteur_utf8_accentue_est_accepte(monde, monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/opt/venv-\u00e9/bin/python")
+    assert monde.preparer() is not None
+
+
 def test_un_config_dir_non_utf8_au_lecteur_est_refuse_chemins(monde):
     config = monde.srv / "conf\udcff"
     config.mkdir(mode=0o700)

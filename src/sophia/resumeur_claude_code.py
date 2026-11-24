@@ -64,6 +64,7 @@ from sophia.jeton import (
 )
 from sophia.lanceur import (
     LancementRefuse,
+    _encodable,
     _exiger_transmis_utf8,
     construire_commande,
     construire_environnement,
@@ -211,8 +212,10 @@ class CodeResume(enum.Enum):
     # Moteur introuvable dans le PATH, ou non lance (`_lancer`).
     MOTEUR_NON_LANCE = "moteur_non_lance"
     # Ce qui serait transmis au moteur ne s'encode pas en UTF-8 strict
-    # (`lanceur._exiger_transmis_utf8` : repertoire courant, environnement, locale
-    # transmise, arguments du `-p`) ; avant `--version`, aucun moteur lance.
+    # (`lanceur._exiger_transmis_utf8` : `repertoire` tel que passe, environnement,
+    # locale transmise, arguments du `-p` ; `_exiger_reel_encodable` : le chemin reel
+    # de `repertoire`, que le moteur voit) ; avant `--version`, aucun moteur lance,
+    # et une seconde fois juste avant le `-p`.
     ENCODAGE = "encodage"
     # Config dir illisible a la prise de son identite.
     CONFIG = "config"
@@ -402,16 +405,18 @@ def resumer(
     lexical et reel, sain (`_exiger_ancetres` ; `ANCETRES`) ; prompt de la definition `resumeur` (`PROMPT`) ; entree ecrite dans un fichier
     anonyme scelle (`ENTREE_MOTEUR`) ; environnement en liste blanche de `base`
     avec `CLAUDE_CONFIG_DIR` = `config_dir` (`lanceur.construire_environnement`)
-    et `ENVIRONNEMENT_RESUMEUR`, moteur trouve par son PATH (`MOTEUR_NON_LANCE`) ; `repertoire`,
-    environnement et arguments du `-p` encodables en UTF-8 strict
-    (`lanceur._exiger_transmis_utf8` ; `ENCODAGE`, l'encodage des fichiers etant
-    exige par `sophia-resumer`, pas ici) ; identite de `config_dir`
+    et `ENVIRONNEMENT_RESUMEUR`, moteur trouve par son PATH (`MOTEUR_NON_LANCE`) ;
+    `repertoire` tel que passe et son chemin reel, environnement et arguments du `-p`
+    encodables en UTF-8 strict (`lanceur._exiger_transmis_utf8`,
+    `_exiger_reel_encodable` ; `ENCODAGE`, l'encodage des fichiers etant exige par
+    `sophia-resumer`, pas ici) ; identite de `config_dir`
     (`CONFIG`) ; SIGCHLD non ignore (`SIGCHLD_IGNORE`) ; version du moteur par
     `version_moteur` (`VERSION`, `detail` `None`), sur un environnement SANS le
     jeton ; puis le jeton, lu par `lecture_jeton` dans `config_dir` (`JETON`) et
     ajoute sous `VARIABLE_JETON` s'il est present ; enfin `repertoire` verifie vide
-    une seconde fois (`REPERTOIRE`), puis ses ancetres (`ANCETRES`), apres la
-    version, juste avant le `-p` : la version tourne dans `repertoire`.
+    une seconde fois (`REPERTOIRE`), puis ses ancetres (`ANCETRES`) et l'encodage de
+    son chemin reel (`ENCODAGE`), apres la version, juste avant le `-p` : la version
+    tourne dans `repertoire`.
 
     Puis un `-p` (`argv_resumeur`), stdin sur le fichier anonyme, dans
     `repertoire`, sous `delai_s` secondes et `sortie_max` octets de stdout
@@ -621,6 +626,22 @@ def _exiger_ancetres(repertoire: Path) -> None:
         raise ResumeRefuse(CodeResume.ANCETRES)
 
 
+def _exiger_reel_encodable(repertoire: Path) -> None:
+    """`ENCODAGE` si le chemin reel de `repertoire` (`os.path.realpath`) ne s'encode
+    pas en UTF-8 strict. Leve hors de tout `except`, sans cause.
+
+    `_exiger_transmis_utf8` juge `repertoire` tel que passe ; le moteur, lance par
+    `chdir`, voit le chemin reel : un lien vers `x\\xff` y apparait en `x\\udcff`
+    (H1-2, passe hostile 1, `test_h2.py` du relecteur, rejoue). Appele avant
+    `--version`, puis juste avant le `-p` avec `_exiger_repertoire_vide` et
+    `_exiger_ancetres` : sans verrou, un lien retourne entre ce controle et le
+    `chdir` n'est pas vu (residu, au compte qui peut ecrire un parent sain : root ou
+    l'euid). `ValueError` (octet nul) ne se leve pas ici : `_exiger_repertoire_vide`
+    a deja refuse ce chemin (`ouvrir_repertoire`)."""
+    if not _encodable(os.path.realpath(repertoire)):
+        raise ResumeRefuse(CodeResume.ENCODAGE)
+
+
 def _prompt() -> str:
     """Le prompt de la definition `resumeur` (`agents.charger_agents`)."""
     prompt = None
@@ -686,7 +707,7 @@ def _lancer_resumeur(
     sortie_max: int,
 ) -> tuple[bytes, int]:
     """Environnement, frontiere UTF-8 (`ENCODAGE`), version (sans jeton), jeton,
-    repertoire reverifie, puis le `-p` ;
+    repertoire reverifie (vide, ancetres, chemin reel encodable), puis le `-p` ;
     rend stdout et le code de sortie. Le jeton ne vit que dans `environnement`,
     delie avant le retour ; `--version` ne le recoit jamais (comme le Lecteur, dont
     la preparation n'en porte pas : `lecteur_claude_code.preparer_lecteur`)."""
@@ -713,6 +734,7 @@ def _lancer_resumeur(
         pass
     if not transmissible:
         raise ResumeRefuse(CodeResume.ENCODAGE)
+    _exiger_reel_encodable(repertoire)
     identite = None
     try:
         identite = identite_repertoire(config_dir)
@@ -748,6 +770,7 @@ def _lancer_resumeur(
         # le `-p`.
         _exiger_repertoire_vide(repertoire)
         _exiger_ancetres(repertoire)
+        _exiger_reel_encodable(repertoire)
         refus = None
         code_lecture = None
         try:

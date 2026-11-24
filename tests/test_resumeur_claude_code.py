@@ -2415,6 +2415,58 @@ def test_un_config_dir_non_utf8_est_non_utf8_sans_cause_ni_moteur(monde):
     assert monde.lances() == [] and monde.versions_demandees == []
 
 
+def _lien_vers(monde, nom_reel: bytes):
+    """`racine/lien -> racine/<nom_reel>` ; le reel porte un sous-repertoire `r` vide.
+    Rend (lien, repertoire passe a `--resumeur` : `lien/r`, ASCII)."""
+    reel = os.fsencode(str(monde.racine)) + b"/" + nom_reel
+    os.mkdir(reel, 0o700)
+    os.mkdir(reel + b"/r", 0o700)
+    lien = monde.racine / "lien"
+    os.symlink(reel, lien)
+    return lien, lien / "r"
+
+
+def test_un_repertoire_lexical_ascii_mais_reel_non_utf8_est_encodage_sans_moteur(
+    monde,
+):
+    """H1-2 : le moteur voit le chemin reel (`getcwd`), pas le lexical."""
+    _, repertoire = _lien_vers(monde, b"x\xff")
+    assert str(repertoire).isascii()
+    e = monde.refus(conversation(), repertoire=repertoire)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.__cause__ is None and e.__context__ is None
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_un_lien_retourne_vers_un_reel_non_utf8_pendant_la_version_est_encodage_sans_p(
+    monde,
+):
+    """Second controle : le lien est ASCII-sain au premier, retourne pendant
+    `--version`."""
+    _, repertoire = _lien_vers(monde, b"ok")
+    lien = monde.racine / "lien"
+    reel = os.fsencode(str(monde.racine)) + b"/x\xff"
+    os.mkdir(reel, 0o700)
+    os.mkdir(reel + b"/r", 0o700)
+
+    def version(moteur, env, rep):
+        monde.versions_demandees.append((moteur, dict(env), rep))
+        lien.unlink()
+        os.symlink(reel, lien)
+        return VERSION_OK
+
+    e = monde.refus(conversation(), repertoire=repertoire, version_moteur=version)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.__cause__ is None and e.__context__ is None
+    assert len(monde.versions_demandees) == 1
+    assert monde.lances() == []
+
+
+def test_un_lien_vers_un_repertoire_ascii_est_accepte(monde):
+    _, repertoire = _lien_vers(monde, b"ok")
+    monde.resumer(conversation(), repertoire=repertoire)
+
+
 @pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
 def test_les_locales_utf8_ou_neutres_ne_sont_pas_encodage(monde, locale):
     monde.resumer(conversation(), base={**monde.base, "LC_ALL": locale})
