@@ -2257,7 +2257,7 @@ def test_non_utf8_transmis_au_resumeur_refuse_avant_tout_appel(
     assert monde.octets() == monde.attendu
 
 
-def test_une_config_non_utf8_est_refusee_resume_non_utf8(monde, capfd, monkeypatch):
+def test_une_config_non_utf8_est_refusee_resume_encodage(monde, capfd, monkeypatch):
     appels = monde.tmp / "appels.txt"
     _moteur_reel(monde, monkeypatch, appels=appels)
     config = monde.tmp / "conf\udcff"
@@ -2268,7 +2268,7 @@ def test_une_config_non_utf8_est_refusee_resume_non_utf8(monde, capfd, monkeypat
     assert monde.souvenirs() == avant
 
 
-def test_la_transcription_absente_precede_le_refus_non_utf8(monde, capfd, monkeypatch):
+def test_la_transcription_absente_precede_le_refus_encodage(monde, capfd, monkeypatch):
     appels = monde.tmp / "appels.txt"
     _moteur_reel(monde, monkeypatch, appels=appels)
     monkeypatch.setenv("LC_TIME", "fr_BE")
@@ -2286,6 +2286,23 @@ def test_les_locales_utf8_ou_neutres_ne_sont_pas_refusees_par_le_resumeur(
     monkeypatch.setenv("LC_ALL", locale)
     _, _, err = monde.lancer(capfd)
     assert "encodage" not in err
+
+
+@pytest.mark.parametrize(
+    "valides", [False, True], ids=["args-invalides", "args-valides"]
+)
+def test_encodage_ascii_sans_locale_installee_est_refuse_un_par_le_resumeur(
+    monde, valides
+):
+    import test_reprise as tr
+
+    args = monde.argv() if valides else ["--option-inconnue"]
+    avant = monde.octets()
+    fini = tr._sous_locale_iso(monde.tmp, "sophia.resumer", args, tr.ENV_ENCODAGE_ASCII)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-resumer : encodage des fichiers non UTF-8 (locale)\n"
+    assert monde.octets() == avant
+    assert monde.souvenirs() == []
 
 
 @pytest.mark.parametrize(

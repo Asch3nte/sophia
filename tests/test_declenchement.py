@@ -1043,6 +1043,19 @@ def test_non_utf8_transmis_au_moteur_depose_puis_refuse_sans_moteur(
 @pytest.mark.parametrize(
     "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
 )
+def test_encodage_ascii_sans_locale_installee_ne_depose_rien_et_rend_un(banc, args):
+    avant = banc.m.arbre(banc.m.racine)
+    fini = tr._sous_locale_iso(
+        banc.m.racine, "sophia.declenchement", args, tr.ENV_ENCODAGE_ASCII
+    )
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-deposer : encodage des fichiers non UTF-8 (locale)\n"
+    assert banc.m.arbre(banc.m.racine) == avant
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
+)
 def test_encodage_des_fichiers_non_utf8_ne_depose_rien_et_rend_un(banc, args):
     if not tr._locale_iso_presente():
         pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")

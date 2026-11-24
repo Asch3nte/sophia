@@ -6163,7 +6163,7 @@ def test_lancer_avec_verrou_le_transmet_seul(tmp_path):
 # ---------------------------------------------------------------------------------
 
 
-def test_le_code_non_utf8_existe_et_est_systemique():
+def test_le_code_encodage_existe_et_est_systemique():
     """`classer_refus` ne leve pas `KeyError` : un refus de frontiere est une panne du
     poste, pas un defaut du document (il se rejouerait a l'identique sur le suivant)."""
     assert Code.ENCODAGE.value == "encodage"

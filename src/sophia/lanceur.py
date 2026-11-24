@@ -1619,14 +1619,24 @@ def _exiger_transmis_utf8(
     profils: Iterable[tuple[str, ProfilRendu]] = (),
     settings: str | None = None,
 ) -> None:
-    """La frontiere : tout ce que le lancement transmet au moteur s'encode en UTF-8
-    strict, sinon `LancementRefuse`, jamais la valeur. N'ecrit rien ; appelee une
-    fois, tout rendu, avant le premier verrou (`preparer_lancement`). Le Lecteur
+    """La frontiere : ce que l'appelant lui passe s'encode en UTF-8 strict, sinon
+    `LancementRefuse`, jamais la valeur. Elle ne controle que cela : chaque appelant
+    doit lui passer tout ce que son lancement transmet, ou garantir le reste
+    ailleurs. N'ecrit rien ; appelee une fois, tout rendu, avant le premier verrou
+    (`preparer_lancement`, qui passe tout). Le Lecteur
     (`lecteur_claude_code.preparer_lecteur`) et le resumeur
     (`resumeur_claude_code._lancer_resumeur`) l'appellent aussi, avant leur premier
     lancement du moteur, sans profils ni reglages : `profils` vide et `settings`
     `None` n'ont rien a controler. Ils ne lisent pas son texte : leur refus est le
     code `encodage`.
+
+    Le Lecteur ne passe que son repertoire, `(moteur,)` et l'environnement sans
+    jeton : l'argv de son `-p` (`_argv`, `PROMPT.format(chemin=...)`) et le profil
+    rendu pour le document `nom` restent hors de ce controle, garantis en amont
+    (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS` (ASCII) avant, `nom` doit
+    satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension, ASCII), et le
+    jeton, lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le resumeur passe
+    son argv complet (`argv_resumeur`, prompt compris), sans le jeton.
 
     Le moteur decode en UTF-8 avec remplacement : `CLAUDE_CONFIG_DIR` a l'octet
     `\\xff` lui fait ouvrir, et creer en 0755, un `config\\ufffd` que le lanceur

@@ -689,7 +689,7 @@ def _lancer_resumeur(
     repertoire reverifie, puis le `-p` ;
     rend stdout et le code de sortie. Le jeton ne vit que dans `environnement`,
     delie avant le retour ; `--version` ne le recoit jamais (comme le Lecteur, dont
-    la preparation n'en porte pas : lecteur_claude_code.py:509-526)."""
+    la preparation n'en porte pas : `lecteur_claude_code.preparer_lecteur`)."""
     environnement = {
         **construire_environnement(base, config_dir),
         **ENVIRONNEMENT_RESUMEUR,

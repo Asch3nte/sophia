@@ -1531,8 +1531,11 @@ def _sous_locale_iso(tmp_path, module: str, args: list, env_extra: dict | None =
     l'encodage des fichiers se decide au demarrage de l'interpreteur."""
     env = {"PATH": "/nonexistent", "HOME": str(tmp_path), "LC_ALL": "fr_BE.iso88591"}
     env.update(env_extra or {})
+    # `-I` ignore PYTHON* (donc `PYTHONUTF8=0`) : avec `env_extra`, `-s -P` isole
+    # autant (ni site utilisateur, ni repertoire courant sur le chemin) sans l'ignorer.
+    isolement = ["-s", "-P"] if env_extra else ["-I"]
     return subprocess.run(
-        [sys.executable, "-I", "-m", module, *args],
+        [sys.executable, *isolement, "-m", module, *args],
         capture_output=True,
         timeout=DELAI,
         cwd=tmp_path,
@@ -1543,10 +1546,34 @@ def _sous_locale_iso(tmp_path, module: str, args: list, env_extra: dict | None =
 
 def _locale_iso_presente() -> bool:
     # Chemin absolu : le banc remplace PATH par le dossier du faux moteur.
-    fini = subprocess.run(
-        ["/usr/bin/locale", "-a"], capture_output=True, text=True, check=False
-    )
+    try:
+        fini = subprocess.run(
+            ["/usr/bin/locale", "-a"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return False
     return "fr_BE.iso88591" in fini.stdout.split()
+
+
+# Sans aucune locale installee (CI ubuntu-latest) : encodage des fichiers ascii.
+ENV_ENCODAGE_ASCII = {
+    "LC_ALL": "C",
+    "PYTHONUTF8": "0",
+    "PYTHONCOERCECLOCALE": "0",
+}
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
+)
+def test_encodage_ascii_sans_locale_installee_est_refuse_un_par_reprendre(banc, args):
+    avant = banc.m.arbre(banc.m.racine)
+    fini = _sous_locale_iso(banc.m.racine, "sophia.reprise", args, ENV_ENCODAGE_ASCII)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert (
+        fini.stderr == b"sophia-reprendre : encodage des fichiers non UTF-8 (locale)\n"
+    )
+    assert banc.m.arbre(banc.m.racine) == avant
 
 
 @pytest.mark.parametrize(

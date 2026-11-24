@@ -2416,6 +2416,6 @@ def test_un_config_dir_non_utf8_est_non_utf8_sans_cause_ni_moteur(monde):
 
 
 @pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
-def test_les_locales_utf8_ou_neutres_ne_sont_pas_non_utf8(monde, locale):
+def test_les_locales_utf8_ou_neutres_ne_sont_pas_encodage(monde, locale):
     monde.resumer(conversation(), base={**monde.base, "LC_ALL": locale})
     assert len(monde.lances()) == 1
