@@ -374,8 +374,10 @@ def preparer_lecteur(
     `VERROU_TENU`, un verrou inutilisable `VERROU`. Avant le verrou, le repertoire
     du Lecteur, `commande`, l'environnement (`_exiger_transmis_utf8`) et
     l'interpreteur du crochet (`sys.executable`) doivent s'encoder en UTF-8 strict,
-    sinon `ENCODAGE` ; le reste du profil et l'argv du `-p` sont ASCII par
-    construction (voir `_exiger_transmis_utf8`) ; l'encodage des fichiers, lui, est exige par les commandes
+    sinon `ENCODAGE` ; le reste du profil s'encode parce que `lecture.lire_regulier`
+    decode les prompts en UTF-8 strict (un decodage assoupli rouvrirait H1-1), le
+    premier element de l'argv du `-p` (le moteur) passant par `commande`
+    (voir `_exiger_transmis_utf8`) ; l'encodage des fichiers, lui, est exige par les commandes
     (`reprise`, `declenchement`), pas ici. L'identite du config dir est
     prise verrou tenu, avant la revalidation qui le reverifie (`config_identite`,
     illisible : `CHEMINS`) ; le jeton n'est pas lu ici.

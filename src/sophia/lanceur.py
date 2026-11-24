@@ -1636,10 +1636,13 @@ def _exiger_transmis_utf8(
     commande du crochet (`commande_crochet`, `sys.executable`), rendue sous verrou :
     le Lecteur juge l'encodage de `sys.executable` a cote de cet appel, avant son
     verrou (`lecteur_claude_code.preparer_lecteur`, H1-1, passe hostile 1). Le
-    journal du profil s'encode deja (`_verifier_chemins`, `_exiger_encodable`) ; le
-    reste est ASCII par construction (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS`
-    avant, `nom` doit satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension),
-    et le jeton, lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le resumeur
+    journal du profil s'encode deja (`_verifier_chemins`, `_exiger_encodable`) ; la
+    definition d'agent du Lecteur s'encode parce que `lecture.lire_regulier` decode
+    en UTF-8 strict (`lecture.py:31` ; un decodage assoupli rouvrirait H1-1) ; le
+    reste est ASCII (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS` avant, `nom`
+    doit satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension), et le jeton,
+    lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le moteur, premier element
+    de l'argv, passe par `commande`. Le resumeur
     passe son argv complet (`argv_resumeur`, prompt compris), sans le jeton, et juge
     a part le chemin reel de son repertoire (`resumeur_claude_code`, H1-2).
 
@@ -2211,7 +2214,8 @@ def _exiger_courant_designe(repertoire: Path) -> None:
     (`verifier_repertoire_execution` rend le chemin resolu, lu). Un repertoire supprime
     apres `fchdir` (`rmdir` du cwd : `getcwd` en `FileNotFoundError`, errno 2,
     attrape ; mesure de la passe hostile 4, non refaite ici) est refuse de meme. Ce qui
-    renomme entre ce controle et `exec` n'est pas vu.
+    renomme entre ce controle et le premier `getcwd` du moteur, apres `exec`, n'est
+    pas vu (mesure de la passe hostile 2 V0-3e2 : <= 0,05 s apres `exec`).
     """
     try:
         courant = os.getcwdb()
@@ -2404,7 +2408,8 @@ def executer(lancement: Lancement) -> NoReturn:
     Apres `fchdir`, le repertoire courant doit encore avoir `lancement.repertoire`
     pour chemin (`_exiger_courant_designe`) : sinon refus, ancre et verrou fermes,
     profils deja ecrits laisses tels quels. Ce qui renomme le repertoire ou un
-    ancetre entre ce controle et `exec` n'est pas vu.
+    ancetre entre ce controle et le premier `getcwd` du moteur,
+    apres `exec`, n'est pas vu.
 
     `os.open` rend un descripteur ferme par `exec` : sans `os.set_inheritable`, le
     verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python : le

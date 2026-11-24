@@ -634,9 +634,11 @@ def _exiger_reel_encodable(repertoire: Path) -> None:
     `chdir`, voit le chemin reel : un lien vers `x\\xff` y apparait en `x\\udcff`
     (H1-2, passe hostile 1, `test_h2.py` du relecteur, rejoue). Appele avant
     `--version`, puis juste avant le `-p` avec `_exiger_repertoire_vide` et
-    `_exiger_ancetres` : sans verrou, un lien retourne entre ce controle et le
-    `chdir` n'est pas vu (residu, au compte qui peut ecrire un parent sain : root ou
-    l'euid). `ValueError` (octet nul) ne se leve pas ici : `_exiger_repertoire_vide`
+    `_exiger_ancetres` : sans verrou, un renommage ou un lien retourne d'un composant
+    entre ce controle et le premier `getcwd` du moteur, apres son `exec`, n'est pas
+    vu (residu, au compte qui peut ecrire un parent sain : root ou l'euid ; mesure
+    de la passe hostile 2 : <= 0,05 s, moteur 2.1.331 ; un `fchdir` ne le fermerait
+    pas). `ValueError` (octet nul) ne se leve pas ici : `_exiger_repertoire_vide`
     a deja refuse ce chemin (`ouvrir_repertoire`)."""
     if not _encodable(os.path.realpath(repertoire)):
         raise ResumeRefuse(CodeResume.ENCODAGE)
