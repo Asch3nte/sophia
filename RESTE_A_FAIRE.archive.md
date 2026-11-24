@@ -518,3 +518,7 @@
   a la sortie du moteur (8 cas sur 8) : aucune ligne `arret_en_erreur` pour le Lecteur ; EXPLOITATION §2.2 (ligne
   `StopFailure`) promet la ligne sur les deux profils. Corriger la prose, ou reclasser C3 si l'alerte du Lecteur est
   requise (a la personne). Perte d'alerte seule, non atteignable par un tiers.~~ ✅ **fait** (2026-11-23) — Decision : doc corrigee (EXPLOITATION §2.2), pas le code.
+
+### Autres — archive le 2026-11-24
+
+- ~~**Lot cgroup : fermer le gel `cgroup.freeze` sous `sudo -u sophia`** — **EN COURS, branche `lot-cgroup-exiger-i`, PR non encore ouverte** (non fusionne). « Exiger `-i` » par sudoers est IMPOSSIBLE (man sudo/sudoers.c + mesure M2 du 2026-11-23 : une regle limitee refuse `-i`). Decision de la personne (2026-11-23) : drop-in `Defaults>sophia pam_service=sudo-i` (mesure M3 : ferme le gel avec ou sans `-i`). Seul deposant : aschnt (admin) ; C2 theorique aujourd'hui. **Fait sur la branche** : EXPLOITATION §3.15 (geste) et corrections §4/§5. **Reste, apres fusion** : poser §3.15 sur la VM (geste root, A FAIRE). Source : registre `sophia-cgroup-i` ; origine : registre `sophia-v0-3`, passe 2 (C2) : sans `-i`, PAM `sudo` (sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure `frozen 1`).~~ ✅ **fait** (2026-11-23) — PR #88 fusionnee, 078521c (merge de 84f7c9b) : doc EXPLOITATION §3.15 ; le geste root reste a poser sur la VM (entree ouverte).
