@@ -1012,3 +1012,53 @@ def test_codes_reels_stderr_indisponible_ne_change_pas_le_code(banc, issue, etat
     }[issue]
     assert fini.stdout == sortie.encode()
     assert tr._rl_libre(banc)
+
+
+# --- Frontiere UTF-8 (lot « restes V0-3e2 », bancs boite noire 3, 4) -----------------
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"},
+        {"HOME": "/h\udcff"},
+    ],
+    ids=["locale-sans-utf8", "home-octet-invalide"],
+)
+def test_non_utf8_transmis_au_moteur_depose_puis_refuse_sans_moteur(
+    banc, capfd, monkeypatch, variables
+):
+    for cle, valeur in variables.items():
+        monkeypatch.setenv(cle, valeur)
+    nom = _nom(DOC)
+    code, out, err = _deposer(banc, capfd, _argv(banc, _source(banc)))
+    assert (code, out) == (1, f"{nom}\n")
+    assert err == PREFIXE + DEPOSE + "preparation refusee (encodage)\n"
+    assert nom in os.listdir(banc.m.boite)
+    assert not list(banc.m.racine.rglob(FICHIER_VERROU))
+    assert banc.m.appels() == []
+    assert banc.lus == [] and banc.vidages == []
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
+)
+def test_encodage_des_fichiers_non_utf8_ne_depose_rien_et_rend_un(banc, args):
+    if not tr._locale_iso_presente():
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    avant = banc.m.arbre(banc.m.racine)
+    fini = tr._sous_locale_iso(banc.m.racine, "sophia.declenchement", args)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-deposer : encodage des fichiers non UTF-8 (locale)\n"
+    assert banc.m.arbre(banc.m.racine) == avant
+
+
+def test_encodage_des_fichiers_non_utf8_avec_arguments_valides_ne_depose_rien(banc):
+    if not tr._locale_iso_presente():
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    argv = _argv(banc, _source(banc))
+    avant = banc.m.arbre(banc.m.racine)
+    fini = tr._sous_locale_iso(banc.m.racine, "sophia.declenchement", argv)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-deposer : encodage des fichiers non UTF-8 (locale)\n"
+    assert banc.m.arbre(banc.m.racine) == avant

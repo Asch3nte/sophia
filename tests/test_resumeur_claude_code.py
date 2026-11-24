@@ -349,7 +349,7 @@ def test_les_codes_de_refus_forment_l_ensemble_ferme_du_contrat():
     assert {c.name for c in CodeResume} == {
         "ENTREE", "VIDE", "TEXTE", "FUSEAU", "REPERTOIRE", "ANCETRES", "PROMPT",
         "ENTREE_MOTEUR",
-        "MOTEUR_NON_LANCE", "CONFIG", "JETON", "VERSION", "SIGCHLD_IGNORE",
+        "MOTEUR_NON_LANCE", "ENCODAGE", "CONFIG", "JETON", "VERSION", "SIGCHLD_IGNORE",
         "MOTEUR_ARRETE", "ECHEANCE", "SORTIE_DEPASSEE", "ENVELOPPE", "MOTEUR_CODE",
         "SORTIE", "FORME", "TOUR", "SOUVENIR",
     }  # fmt: skip
@@ -2389,3 +2389,33 @@ def test_lot_resume_une_sortie_hors_des_bornes_du_resumeur_est_refusee_sans_souv
     assert e.chemin == chemin
     if detail is not None:
         assert e.detail is detail
+
+
+# --- Frontiere UTF-8 transmise au moteur (lot « restes V0-3e2 », banc boite noire 6) --
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"LC_TIME": "fr_BE"}, {"HOME": "/h\udcff"}, {"LANG": "fr_BE"}],
+    ids=["locale", "home", "lang"],
+)
+def test_une_valeur_non_utf8_est_non_utf8_sans_cause_ni_moteur(monde, extra):
+    e = monde.refus(conversation(), base={**monde.base, **extra})
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.__cause__ is None and e.__context__ is None
+    assert monde.lances() == []
+    assert monde.versions_demandees == []
+
+
+def test_un_config_dir_non_utf8_est_non_utf8_sans_cause_ni_moteur(monde):
+    config = monde.racine / "conf\udcff"
+    config.mkdir(mode=0o700)
+    e = monde.refus(conversation(), config_dir=config)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+@pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
+def test_les_locales_utf8_ou_neutres_ne_sont_pas_non_utf8(monde, locale):
+    monde.resumer(conversation(), base={**monde.base, "LC_ALL": locale})
+    assert len(monde.lances()) == 1

@@ -70,7 +70,11 @@ l'interruption tombe apres le lien (controle final compris), sauf pendant la
 synchronisation du repertoire, ou il est retire au mieux (publie si ce retrait
 echoue) ; sinon la relance resume de nouveau. Quand le souvenir est dans
 `memoire`, la relance rend 3
-(1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ; 2,
+(1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ;
+encodage des fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`,
+controle avant les arguments : des arguments invalides rendent alors 1, pas 2),
+rien lu ; ce qui serait transmis au moteur non UTF-8 (`resume encodage`), apres la
+lecture de la transcription et avant tout appel au modele, rien ecrit ; 2,
 arguments invalides, rien lu ; 3, session deja resumee (un souvenir que la relecture
 rendrait ; present mais ecarte, c'est 1) ; 4, session oubliee, meme si un souvenir
 de la session est present, ecarte ou non (la liste d'oubli est lue avant).
@@ -100,6 +104,7 @@ from sophia.depot import (
     _terminer,
     _UneFois,
 )
+from sophia.disjonction import LancementRefuse
 from sophia.journal import (
     Entree,
     Evenement,
@@ -109,7 +114,7 @@ from sophia.journal import (
     relire_depuis,
     sessions_oubliees,
 )
-from sophia.lanceur import CONTEXTE_INTERDIT
+from sophia.lanceur import CONTEXTE_INTERDIT, _exiger_encodage_utf8
 from sophia.magasin import _fermer
 from sophia.repertoires import ECRITURE_TIERCE, ouvrir_repertoire
 from sophia.resumeur_claude_code import FUSEAU, ResumeRefuse, resumer
@@ -135,6 +140,7 @@ from sophia.transcription_claude_code import (
 
 _PROG = "sophia-resumer"
 _OPTIONS = ("--config", "--execution", "--memoire", "--journal", "--resumeur")
+_ENCODAGE = "encodage des fichiers non UTF-8 (locale)"
 
 # Octets du journal relus sous le verrou de la memoire, apres le resume : les lignes
 # ecrites pendant l'appel au modele (decision P3 de la personne, 2026-11-17). Au-dela,
@@ -397,6 +403,13 @@ def _sequence(options: argparse.Namespace) -> str:
 
 
 def _executer(arguments: Sequence[str] | None) -> int:
+    # Avant l'analyse d'argv, comme `lanceur.main` : sous un autre encodage, les
+    # refus « non UTF-8 » ne voient rien (`lanceur._exiger_encodage_utf8`). Message
+    # fixe, en ASCII : jamais le texte de l'exception.
+    try:
+        _exiger_encodage_utf8()
+    except LancementRefuse:
+        return _sortir(f"{_PROG} : {_ENCODAGE}", Sortie.REFUS)
     analyseur = _Analyseur(prog=_PROG, description="Resume une session en souvenir.")
     for option in _OPTIONS:
         analyseur.add_argument(option, required=True, action=_UneFois)

@@ -64,6 +64,7 @@ from sophia.jeton import (
 )
 from sophia.lanceur import (
     LancementRefuse,
+    _exiger_transmis_utf8,
     construire_commande,
     construire_environnement,
     lire_version_moteur,
@@ -209,6 +210,10 @@ class CodeResume(enum.Enum):
     ENTREE_MOTEUR = "entree_moteur"
     # Moteur introuvable dans le PATH, ou non lance (`_lancer`).
     MOTEUR_NON_LANCE = "moteur_non_lance"
+    # Ce qui serait transmis au moteur ne s'encode pas en UTF-8 strict
+    # (`lanceur._exiger_transmis_utf8` : repertoire courant, environnement, locale
+    # transmise, arguments du `-p`) ; avant `--version`, aucun moteur lance.
+    ENCODAGE = "encodage"
     # Config dir illisible a la prise de son identite.
     CONFIG = "config"
     # `detail` : le `CodeJeton`.
@@ -397,7 +402,10 @@ def resumer(
     lexical et reel, sain (`_exiger_ancetres` ; `ANCETRES`) ; prompt de la definition `resumeur` (`PROMPT`) ; entree ecrite dans un fichier
     anonyme scelle (`ENTREE_MOTEUR`) ; environnement en liste blanche de `base`
     avec `CLAUDE_CONFIG_DIR` = `config_dir` (`lanceur.construire_environnement`)
-    et `ENVIRONNEMENT_RESUMEUR`, moteur trouve par son PATH (`MOTEUR_NON_LANCE`) ; identite de `config_dir`
+    et `ENVIRONNEMENT_RESUMEUR`, moteur trouve par son PATH (`MOTEUR_NON_LANCE`) ; `repertoire`,
+    environnement et arguments du `-p` encodables en UTF-8 strict
+    (`lanceur._exiger_transmis_utf8` ; `ENCODAGE`, l'encodage des fichiers etant
+    exige par `sophia-resumer`, pas ici) ; identite de `config_dir`
     (`CONFIG`) ; SIGCHLD non ignore (`SIGCHLD_IGNORE`) ; version du moteur par
     `version_moteur` (`VERSION`, `detail` `None`), sur un environnement SANS le
     jeton ; puis le jeton, lu par `lecture_jeton` dans `config_dir` (`JETON`) et
@@ -677,7 +685,8 @@ def _lancer_resumeur(
     delai_s: float,
     sortie_max: int,
 ) -> tuple[bytes, int]:
-    """Environnement, version (sans jeton), jeton, repertoire reverifie, puis le `-p` ;
+    """Environnement, frontiere UTF-8 (`ENCODAGE`), version (sans jeton), jeton,
+    repertoire reverifie, puis le `-p` ;
     rend stdout et le code de sortie. Le jeton ne vit que dans `environnement`,
     delie avant le retour ; `--version` ne le recoit jamais (comme le Lecteur, dont
     la preparation n'en porte pas : lecteur_claude_code.py:509-526)."""
@@ -692,6 +701,18 @@ def _lancer_resumeur(
         pass
     if moteur is None:
         raise ResumeRefuse(CodeResume.MOTEUR_NON_LANCE)
+    # Le texte de `LancementRefuse` n'est pas lu : un seul code, quelle que soit la
+    # valeur refusee.
+    transmissible = False
+    try:
+        _exiger_transmis_utf8(
+            repertoire, argv_resumeur(moteur, prompt, tours), environnement
+        )
+        transmissible = True
+    except LancementRefuse:
+        pass
+    if not transmissible:
+        raise ResumeRefuse(CodeResume.ENCODAGE)
     identite = None
     try:
         identite = identite_repertoire(config_dir)

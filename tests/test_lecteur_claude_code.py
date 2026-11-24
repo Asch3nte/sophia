@@ -6156,3 +6156,45 @@ def test_lancer_avec_verrou_le_transmet_seul(tmp_path):
     autres = set(vu["fds"]) - {"0", "1", "2"}
     assert len(autres) == 1
     assert vu["fds"][autres.pop()] == str(verrou)
+
+
+# ---------------------------------------------------------------------------------
+# Frontiere UTF-8 transmise au moteur (lot « restes V0-3e2 », bancs boite noire 1, 2, 5, 7)
+# ---------------------------------------------------------------------------------
+
+
+def test_le_code_non_utf8_existe_et_est_systemique():
+    """`classer_refus` ne leve pas `KeyError` : un refus de frontiere est une panne du
+    poste, pas un defaut du document (il se rejouerait a l'identique sur le suivant)."""
+    assert Code.ENCODAGE.value == "encodage"
+    assert lc.classer_refus(lc.LectureRefusee(Code.ENCODAGE)) == "systemique"
+
+
+@pytest.mark.parametrize(
+    "base_extra",
+    [{"LC_TIME": "fr_BE"}, {"HOME": "/h\udcff"}, {"LANG": "fr_BE"}],
+    ids=["locale-sans-utf8", "home-octet-invalide", "lang-sans-utf8"],
+)
+def test_une_valeur_non_utf8_transmise_au_moteur_est_refusee_sans_verrou_ni_moteur(
+    monde, base_extra
+):
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(base={**monde.base, **base_extra})
+    assert refus.value.code == Code.ENCODAGE
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []
+
+
+@pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
+def test_les_locales_utf8_ou_neutres_ne_sont_pas_refusees(monde, locale):
+    prep = monde.preparer(base={**monde.base, "LC_ALL": locale})
+    assert prep is not None
+
+
+def test_un_config_dir_non_utf8_au_lecteur_est_refuse_chemins(monde):
+    config = monde.srv / "conf\udcff"
+    config.mkdir(mode=0o700)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(config=config)
+    assert refus.value.code == Code.CHEMINS
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
