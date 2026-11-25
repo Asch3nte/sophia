@@ -70,7 +70,7 @@ from sophia.journal import (
     sessions_oubliees_archive,
 )
 from sophia.magasin import _fermer
-from sophia.oubli import _cause, _entree
+from sophia.oubli import _cause, _entree, _LigneNonConstruite
 from sophia.souvenirs import (
     CodeOubli,
     CodeVerrou,
@@ -153,6 +153,17 @@ def _jamais(session: str) -> bool:
     return False
 
 
+def _journaliser(journal: Path, session: str, horodater: Horodateur) -> None:
+    """La ligne d'oubli de `session`, construite avant toute ecriture, comme
+    `oubli._journaliser` : une construction qui echoue (`horodater` compris) leve
+    `_LigneNonConstruite`, rien n'etant ecrit ; `ecrire` est celui de ce module."""
+    try:
+        entree = _entree(session, horodater)
+    except Exception as erreur:  # Rien d'ecrit, quelle que soit la cause.
+        raise _LigneNonConstruite from erreur
+    ecrire(journal, entree)
+
+
 def _reporter(
     memoire: Path,
     journal: Path,
@@ -175,10 +186,16 @@ def _reporter(
         oubli = oublier_souvenir(
             memoire,
             session,
-            journaliser=lambda: ecrire(journal, _entree(session, horodater)),
+            journaliser=lambda: _journaliser(journal, session, horodater),
             prevenir=_prevenir,
             anticipable=_jamais if presente else None,
         )
+    except _LigneNonConstruite:
+        # Rien d'ecrit (`oubli._journaliser`), rien de retire : `oublier_souvenir`
+        # appelle `journaliser` avant `_retirer` et laisse traverser ce qu'il leve
+        # (souvenirs.py, `oublier_souvenir`, lu). Pas de relance de ce seul fait,
+        # comme `sophia-oublier` (`oubli._executer`, lu).
+        raise _Arret("ligne d'oubli non construite") from None
     except JournalIndisponible:
         raise _Arret(
             "journal indisponible, la ligne d'oubli en cours peut etre ecrite",
@@ -300,9 +317,11 @@ def main(
     par `_sortir`. Ne touche ni aux descripteurs ni aux signaux : un banc l'appelle en
     processus sans perdre ses flux. La sortie du processus est `point_d_entree`.
     `horodater` donne le `t` de chaque ligne d'oubli reportee, comme
-    `oubli.main` (`horodatage_courant` ; un autre ne sert qu'aux bancs). S'il leve ou
-    sort de la grammaire, la session en cours n'a ni ligne ni retrait : c'est le
-    refus d'une exception imprevue, apres les sessions deja reportees.
+    `oubli.main` (`horodatage_courant` ; un autre ne sert qu'aux bancs). S'il leve
+    (en `Exception`) ou sort de la grammaire, ou si la construction de la ligne leve
+    toute autre `Exception` (`_journaliser`), la session en cours n'a ni ligne ni
+    retrait : refus `ligne d'oubli non construite`, avec le compte des sessions deja
+    reportees, comme tout arret (`_Arret`).
     """
     try:
         return _executer(arguments, horodater)

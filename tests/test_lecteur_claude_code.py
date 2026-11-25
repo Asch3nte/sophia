@@ -6223,3 +6223,139 @@ def test_un_config_dir_non_utf8_au_lecteur_est_refuse_chemins(monde):
         monde.preparer(config=config)
     assert refus.value.code == Code.CHEMINS
     assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+
+
+# --- SF2 (lot Residus, contrat R-b) : le refus `ENCODAGE` porte son detail ferme ------
+# `lanceur.DetailEncodage` : ce qui ne s'encode pas, jamais la valeur ni le nom de la
+# variable. Membres atteignables au Lecteur : nom, valeur, locale, moteur,
+# interpreteur (le repertoire passe `_CHEMIN_ADMIS` avant, le config dir est
+# `CHEMINS`, l'argv du `-p` n'est pas transmis a la frontiere).
+
+D = lanceur.DetailEncodage
+
+
+def _moteur_au_chemin_reel_non_utf8(monde) -> Path:
+    """Un PATH valide dont `claude` mene, par lien, a un moteur au nom non UTF-8."""
+    outils = monde.racine / "outils_lien"
+    outils.mkdir()
+    vrai = monde.versions / "m\udcffoteur"
+    vrai.write_bytes(monde.moteur_versionne.read_bytes())
+    vrai.chmod(0o755)
+    (outils / "claude").symlink_to(vrai)
+    return outils
+
+
+def _exiger_encodage(refus, detail, *interdits):
+    assert refus.code == Code.ENCODAGE
+    assert refus.detail is detail
+    assert str(refus) == "encodage"
+    # Chainage inchange : la cause est le refus de la frontiere, de meme detail.
+    assert isinstance(refus.__cause__, lanceur.EncodageRefuse)
+    assert refus.__cause__.detail is detail
+    texte = str(refus) + repr(refus) + repr(refus.detail)
+    for interdit in ("\udcff", "udcff", *interdits):
+        assert interdit not in texte
+
+
+@pytest.mark.parametrize(
+    ("extra", "detail", "interdits"),
+    [
+        ({"LC_TIME": "fr_BE"}, D.LOCALE, ("LC_TIME", "fr_BE")),
+        ({"LANG": "fr_BE.ISO-8859-1"}, D.LOCALE, ("LANG", "8859")),
+        ({"HOME": "/h\udcff"}, D.VALEUR, ("HOME", "/h")),
+        ({"LC_\udcff": "fr"}, D.NOM, ("LC_",)),
+    ],
+    ids=["locale", "lang", "valeur", "nom"],
+)
+def test_sf2_lecteur_encodage_porte_le_detail_de_l_environnement_avant_verrou(
+    monde, extra, detail, interdits
+):
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(base={**monde.base, **extra})
+    _exiger_encodage(refus.value, detail, *interdits)
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []
+
+
+def test_sf2_lecteur_moteur_au_chemin_reel_non_utf8_est_encodage_moteur(monde):
+    outils = _moteur_au_chemin_reel_non_utf8(monde)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(base={**monde.base, "PATH": str(outils)})
+    _exiger_encodage(refus.value, D.MOTEUR, "outils_lien", "m\udcff")
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []
+
+
+def test_sf2_lecteur_interpreteur_non_utf8_est_encodage_interpreteur(
+    monde, monkeypatch
+):
+    monkeypatch.setattr(sys, "executable", "/opt/venv\udcff/bin/python")
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer()
+    _exiger_encodage(refus.value, D.INTERPRETEUR, "venv")
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "interpreteur", "detail"),
+    [
+        # Pour une meme variable : son nom avant sa valeur, sa valeur avant sa
+        # locale. L'ordre entre variables differentes n'est pas au contrat.
+        ({"LC_\udcff": "/h\udcff"}, False, D.NOM),
+        ({"LC_TIME": "fr_BE\udcff"}, False, D.VALEUR),
+        # L'environnement passe avant l'interpreteur (jugé apres la frontiere).
+        ({"HOME": "/h\udcff"}, True, D.VALEUR),
+        ({"PATH": None}, True, D.MOTEUR),
+    ],
+    ids=[
+        "nom-avant-valeur",
+        "valeur-avant-locale",
+        "env-avant-interp",
+        "moteur-avant-interp",
+    ],
+)
+def test_sf2_lecteur_le_premier_element_refuse_decide_seul(
+    monde, monkeypatch, extra, interpreteur, detail
+):
+    base = {**monde.base, **extra}
+    if base["PATH"] is None:
+        base["PATH"] = str(_moteur_au_chemin_reel_non_utf8(monde))
+    if interpreteur:
+        monkeypatch.setattr(sys, "executable", "/opt/venv\udcff/bin/python")
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(base=base)
+    assert refus.value.code == Code.ENCODAGE
+    assert refus.value.detail is detail
+
+
+def test_sf2_lecteur_les_autres_refus_de_preparation_gardent_detail_none(monde):
+    config = monde.srv / "conf\udcff"
+    config.mkdir(mode=0o700)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer(config=config)
+    assert refus.value.code == Code.CHEMINS
+    assert refus.value.detail is None
+
+
+# --- RN-6/EF-5 (lot Residus) : tout `LancementRefuse` de la frontiere est `ENCODAGE` --
+
+
+def test_ef5_lecteur_un_refus_de_frontiere_non_encodage_est_encodage_sans_detail(
+    monde, monkeypatch
+):
+    refus_frontiere = lanceur.LancementRefuse("autre refus de la frontiere")
+    assert not isinstance(refus_frontiere, lanceur.EncodageRefuse)
+
+    def refuse(*_args, **_kw):
+        raise refus_frontiere
+
+    monkeypatch.setattr(lc, "_exiger_transmis_utf8", refuse)
+    with pytest.raises(lc.LectureRefusee) as refus:
+        monde.preparer()
+    assert refus.value.code == Code.ENCODAGE
+    assert refus.value.detail is None
+    assert str(refus.value) == "encodage"
+    assert refus.value.__cause__ is refus_frontiere
+    assert not list(monde.racine.rglob(lanceur.FICHIER_VERROU))
+    assert monde.appels() == []

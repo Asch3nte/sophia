@@ -212,23 +212,109 @@ def test_horloge_chaque_ligne_reportee_porte_une_valeur_de_horodater_dans_l_ordr
     assert temps == [f"2001-02-03T04:05:0{n}Z" for n in range(4)]
 
 
-@pytest.mark.parametrize(
-    "valeur", ["hier", "", "2001-02-03T04:05:06", "2001-02-03T04:05:06Z\n"]
-)
+# Contrat R-b5 (lot Residus, horloge c) : la ligne d'oubli se construit avant toute
+# ecriture ; une horloge qui leve (en `Exception`) ou sort de la grammaire arrete le
+# report sur `ligne d'oubli non construite`, avec le suffixe de tout arret. La session
+# en cours n'a ni ligne ni retrait, le verrou de la memoire est rendu.
+NON_CONSTRUITE = PREFIXE + "ligne d'oubli non construite"
+
+
+def _horloge(*valeurs):
+    """Rend `valeurs` dans l'ordre ; une valeur exception est levee."""
+    suite = iter(valeurs)
+
+    def horodater():
+        valeur = next(suite)
+        if isinstance(valeur, BaseException):
+            raise valeur
+        return valeur
+
+    return horodater
+
+
+HORLOGES_CASSEES = {
+    "hier": "hier",
+    "vide": "",
+    "sans_z": "2001-02-03T04:05:06",
+    "fin_de_ligne": "2001-02-03T04:05:06Z\n",
+    "leve_oserror": OSError(5, "horloge du banc"),
+    "leve_valueerror": ValueError("horloge du banc"),
+    "leve_runtimeerror": RuntimeError("horloge du banc"),
+}
+
+
+@pytest.mark.parametrize("panne", HORLOGES_CASSEES)
 def test_horloge_une_valeur_hors_grammaire_ne_reporte_rien_et_est_interrompue(
-    archive, journal, memoire, ajout_seul, capfd, valeur
+    archive, journal, memoire, ajout_seul, capfd, panne
 ):
     oublis_dans(archive, U1)
     poser_souvenir(memoire, U1)
     avant = os.listdir(memoire)
     code, out, err = lancer(
-        capfd, argv(archive / FICHIER, journal, memoire), horodater=lambda: valeur
+        capfd,
+        argv(archive / FICHIER, journal, memoire),
+        horodater=_horloge(HORLOGES_CASSEES[panne]),
     )
+    assert (code, out, err) == (1, "", NON_CONSTRUITE + ", rien n'est reporte\n")
     assert code == rep.Sortie.REFUS
-    assert out == ""
-    assert "interrompu" in err
     assert os.listdir(memoire) == avant
     assert (journal / FICHIER).read_bytes() == b""
+    assert _libre(memoire)
+
+
+@pytest.mark.parametrize("panne", ["hier", "leve_oserror"])
+def test_horloge_c_apres_une_session_reportee_le_compte_est_dit_et_relancer(
+    archive, journal, memoire, ajout_seul, capfd, panne
+):
+    oublis_dans(archive, U1, U2)
+    copie = poser_souvenir(memoire, U2)
+    code, out, err = lancer(
+        capfd,
+        argv(archive / FICHIER, journal, memoire),
+        horodater=_horloge("2001-02-03T04:05:06Z", HORLOGES_CASSEES[panne]),
+    )
+    attendu = NON_CONSTRUITE + ", 1 oubli(s) reporte(s), relancer\n"
+    assert (code, out, err) == (1, "", attendu)
+    # U1 reportee, U2 (en cours) sans ligne ni retrait.
+    assert sessions_des_lignes(journal) == [U1]
+    assert os.listdir(memoire) == [copie]
+    assert _libre(memoire)
+
+
+@pytest.mark.parametrize("panne", ["hier", "leve_oserror"])
+def test_horloge_c_apres_la_seule_ligne_d_une_session_presente_relancer(
+    archive, journal, memoire, ajout_seul, capfd, panne
+):
+    # U1 deja au neuf, une copie en memoire : sa ligne s'ecrit, la copie part, rien
+    # n'est « reporte ». U2 ensuite : l'horloge casse.
+    oublis_dans(archive, U1, U2)
+    oublis_dans(journal, U1)
+    poser_souvenir(memoire, U1)
+    copie = poser_souvenir(memoire, U2)
+    avant = sessions_des_lignes(journal)
+    code, out, err = lancer(
+        capfd,
+        argv(archive / FICHIER, journal, memoire),
+        horodater=_horloge("2001-02-03T04:05:06Z", HORLOGES_CASSEES[panne]),
+    )
+    assert (code, out, err) == (1, "", NON_CONSTRUITE + ", relancer\n")
+    # La seule ligne ecrite par ce passage est celle de U1 (presente) ; U2 n'en a pas.
+    assert sessions_des_lignes(journal) == [*avant, U1]
+    assert os.listdir(memoire) == [copie]
+    assert _libre(memoire)
+
+
+def test_horloge_c_une_interruption_de_l_horloge_garde_le_message_d_interruption(
+    archive, journal, memoire, ajout_seul, capfd
+):
+    oublis_dans(archive, U1)
+    poser_souvenir(memoire, U1)
+    code, out, err = lancer(
+        capfd,
+        argv(archive / FICHIER, journal, memoire),
+        horodater=_horloge(KeyboardInterrupt()),
+    )
+    assert (code, out, err) == (1, "", INTERROMPU)
 
 
 def test_ancien_sans_oubli_rend_zero_et_n_ecrit_rien(

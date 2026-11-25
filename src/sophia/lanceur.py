@@ -30,6 +30,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, TextIO
 
@@ -1002,12 +1003,16 @@ def commande_crochet() -> tuple[str, ...]:
     `sophia/` pose la entre deux lancements. Sous `-I -m`, un paquet du repertoire
     courant n'est pas importe (mesure le 2026-11-08).
     """
-    if not sys.executable or not os.path.isabs(sys.executable):
-        raise LancementRefuse(f"interpreteur introuvable : {sys.executable!r}")
+    # Aucun refus ne cite le chemin : il peut porter des octets que stderr ne
+    # rendrait pas tels quels (comme `construire_commande` pour le PATH).
+    if not sys.executable:
+        raise LancementRefuse("interpreteur : introuvable")
+    if not os.path.isabs(sys.executable):
+        raise LancementRefuse("interpreteur : chemin absolu attendu")
     # `command` du hook : meme refus que `_exiger_sans_dollar`, sans la valeur.
     if "$" in sys.executable:
         raise LancementRefuse("interpreteur : `$` interdit dans le chemin")
-    _exiger_utf8("interpreteur", sys.executable)
+    _exiger_utf8("interpreteur", sys.executable, DetailEncodage.INTERPRETEUR)
     return (sys.executable, "-I", "-m", MODULE_CROCHET)
 
 
@@ -1538,9 +1543,48 @@ def _exiger_sans_dollar(chemins: Iterable[tuple[str, Path]]) -> None:
             raise LancementRefuse(f"{argument} : `$` interdit dans le chemin")
 
 
-def _exiger_utf8(argument: str, texte: str) -> None:
-    """`LancementRefuse` nommant `argument`, jamais la valeur, si `texte` n'a pas
-    d'encodage UTF-8 strict (un octet invalide du nom, rendu par `os.fsdecode` en
+class DetailEncodage(StrEnum):
+    """Ce qui ne s'encode pas en UTF-8 strict : un ensemble ferme, jamais la valeur
+    ni le nom d'une variable. Le Lecteur et le resumeur, qui ne lisent pas le texte
+    du refus, le portent en `detail` de leur code `encodage` : l'operateur
+    apprend la categorie a corriger, pas laquelle des variables ou arguments de cette
+    categorie (SF2, relecture echecs silencieux du lot Restes de V0-3e2)."""
+
+    # Le chemin d'une option, hors frontiere (`_exiger_encodable`, `--memoire`) :
+    # le message nomme l'option.
+    CHEMIN = "chemin"
+    # Le repertoire ou tourne le moteur (`cwd`), tel que passe ou reel.
+    REPERTOIRE = "repertoire"
+    # `CLAUDE_CONFIG_DIR`, pose d'apres `--config-dir` (`_OPTION_DE_VARIABLE`).
+    CONFIG_DIR = "config_dir"
+    # Le nom d'une variable d'environnement transmise.
+    NOM = "nom"
+    # La valeur d'une variable d'environnement transmise, hors config dir.
+    VALEUR = "valeur"
+    # Une variable de locale transmise (`_VARIABLES_DE_LOCALE`) au jeu non UTF-8,
+    # sa valeur s'encodant.
+    LOCALE = "locale"
+    MOTEUR = "moteur"
+    # Un argument du moteur apres le premier (l'argv du resumeur, prompt compris).
+    ARGUMENT = "argument"
+    # L'interpreteur du crochet (`sys.executable`, `commande_crochet`).
+    INTERPRETEUR = "interpreteur"
+    PROFIL = "profil"
+    SETTINGS = "settings"
+
+
+class EncodageRefuse(LancementRefuse):
+    """Un refus d'encodage UTF-8 strict. `str()` est le message, sans la valeur ;
+    `detail`, ce qui ne s'encode pas (`DetailEncodage`)."""
+
+    def __init__(self, message: str, detail: DetailEncodage) -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
+def _exiger_utf8(argument: str, texte: str, detail: DetailEncodage) -> None:
+    """`EncodageRefuse` nommant `argument`, jamais la valeur, de `detail`, si `texte`
+    n'a pas d'encodage UTF-8 strict (un octet invalide du nom, rendu par `os.fsdecode` en
     substitut `\\udcXX`). N'ecrit rien.
 
     Ne vaut que si l'encodage des fichiers de Python est UTF-8 : sous une locale
@@ -1556,7 +1600,7 @@ def _exiger_utf8(argument: str, texte: str) -> None:
     qui ne nomme aucune option (mesure H1 de la passe hostile 1 V0-3e2).
     """
     if not _encodable(texte):
-        raise LancementRefuse(f"{argument} : chemin non UTF-8")
+        raise EncodageRefuse(f"{argument} : chemin non UTF-8", detail)
 
 
 def _encodable(texte: str) -> bool:
@@ -1620,7 +1664,7 @@ def _exiger_transmis_utf8(
     settings: str | None = None,
 ) -> None:
     """La frontiere : ce que l'appelant lui passe s'encode en UTF-8 strict, sinon
-    `LancementRefuse`, jamais la valeur. Elle ne controle que cela : chaque appelant
+    `EncodageRefuse`, jamais la valeur. Elle ne controle que cela : chaque appelant
     doit lui passer tout ce que son lancement transmet, ou garantir le reste
     ailleurs. N'ecrit rien ; appelee une fois, tout rendu, avant le premier verrou
     (`preparer_lancement`, qui passe tout). Le Lecteur
@@ -1628,7 +1672,7 @@ def _exiger_transmis_utf8(
     (`resumeur_claude_code._lancer_resumeur`) l'appellent aussi, avant leur premier
     lancement du moteur, sans profils ni reglages : `profils` vide et `settings`
     `None` n'ont rien a controler. Ils ne lisent pas son texte : leur refus est le
-    code `encodage`.
+    code `encodage`, son `detail` en detail (`DetailEncodage`).
 
     Le Lecteur ne passe que son repertoire, `(moteur,)` et l'environnement sans
     jeton : l'argv de son `-p` (`_argv`, `PROMPT.format(chemin=...)`) et le profil
@@ -1664,7 +1708,11 @@ def _exiger_transmis_utf8(
     `settings.json : non UTF-8`. Une variable de locale transmise
     (`_VARIABLES_DE_LOCALE`) dont le jeu n'est pas UTF-8 est refusee
     `environnement <NOM> : locale non UTF-8`, apres le controle de sa valeur : le
-    moteur et le crochet en heriteraient (H3-1, passe hostile 3 V0-3e2).
+    moteur et le crochet en heriteraient (H3-1, passe hostile 3 V0-3e2). Chaque
+    refus porte son `detail` (`DetailEncodage`) ; le premier element refuse decide
+    seul, dans l'ordre du code : le repertoire, l'environnement (`CLAUDE_CONFIG_DIR`
+    d'abord, puis chaque variable, son nom avant sa valeur, sa valeur avant sa
+    locale), la commande, les profils, les reglages.
 
     Le controle porte sur la chaine Python, pas sur les octets transmis : il ne vaut
     que sous un encodage des fichiers UTF-8, qu'exige `main`
@@ -1674,24 +1722,35 @@ def _exiger_transmis_utf8(
     de ces chemins et servent aussi au Lecteur ; ce refus-ci en est le filet, et la
     seule garde de ce qui n'est pas une option.
     """
-    _exiger_utf8("--repertoire-execution", str(repertoire))
+    _exiger_utf8("--repertoire-execution", str(repertoire), DetailEncodage.REPERTOIRE)
     for nom in sorted(environnement, key=lambda nom: nom not in _OPTION_DE_VARIABLE):
         if not _encodable(nom):
-            raise LancementRefuse("environnement : nom non UTF-8")
+            raise EncodageRefuse("environnement : nom non UTF-8", DetailEncodage.NOM)
         if nom in _OPTION_DE_VARIABLE:
-            _exiger_utf8(_OPTION_DE_VARIABLE[nom], environnement[nom])
+            _exiger_utf8(
+                _OPTION_DE_VARIABLE[nom], environnement[nom], DetailEncodage.CONFIG_DIR
+            )
         elif not _encodable(environnement[nom]):
-            raise LancementRefuse(f"environnement {nom} : non UTF-8")
+            raise EncodageRefuse(
+                f"environnement {nom} : non UTF-8", DetailEncodage.VALEUR
+            )
         elif nom in _VARIABLES_DE_LOCALE and not _locale_utf8(environnement[nom]):
-            raise LancementRefuse(f"environnement {nom} : locale non UTF-8")
+            raise EncodageRefuse(
+                f"environnement {nom} : locale non UTF-8", DetailEncodage.LOCALE
+            )
     for rang, argument in enumerate(commande):
-        _exiger_utf8("moteur" if rang == 0 else "argument du moteur", argument)
+        if rang == 0:
+            _exiger_utf8("moteur", argument, DetailEncodage.MOTEUR)
+        else:
+            _exiger_utf8("argument du moteur", argument, DetailEncodage.ARGUMENT)
     for libelle, profil in profils:
         for relatif, contenu in profil.fichiers_execution.items():
             if not (_encodable(relatif) and _encodable(contenu)):
-                raise LancementRefuse(f"{libelle} : non UTF-8")
+                raise EncodageRefuse(f"{libelle} : non UTF-8", DetailEncodage.PROFIL)
     if settings is not None and not _encodable(settings):
-        raise LancementRefuse(f"{SETTINGS_UTILISATEUR} : non UTF-8")
+        raise EncodageRefuse(
+            f"{SETTINGS_UTILISATEUR} : non UTF-8", DetailEncodage.SETTINGS
+        )
 
 
 def _exiger_encodable(chemins: Iterable[tuple[str, Path]]) -> None:
@@ -1699,7 +1758,7 @@ def _exiger_encodable(chemins: Iterable[tuple[str, Path]]) -> None:
     (`_verifier_chemins`) : refus `_exiger_utf8` de chacun, resolu comme
     `rendre_hooks` le recoit. N'ecrit rien."""
     for argument, chemin in chemins:
-        _exiger_utf8(argument, str(_resoudre(chemin)))
+        _exiger_utf8(argument, str(_resoudre(chemin)), DetailEncodage.CHEMIN)
 
 
 def _verifier_chemins(
@@ -1937,7 +1996,7 @@ def sonder_memoire(
         raise LancementRefuse(f"{OPTION_MEMOIRE} : chemin irresolvable") from erreur
     if "$" in str(chemin):
         raise LancementRefuse(f"{OPTION_MEMOIRE} : `$` interdit dans le chemin")
-    _exiger_utf8(OPTION_MEMOIRE, str(chemin))
+    _exiger_utf8(OPTION_MEMOIRE, str(chemin), DetailEncodage.CHEMIN)
     try:
         est_lien = stat.S_ISLNK(os.lstat(chemin).st_mode)
     except OSError:

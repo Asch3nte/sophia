@@ -522,3 +522,11 @@
 ### Autres — archive le 2026-11-24
 
 - ~~**Lot cgroup : fermer le gel `cgroup.freeze` sous `sudo -u sophia`** — **EN COURS, branche `lot-cgroup-exiger-i`, PR non encore ouverte** (non fusionne). « Exiger `-i` » par sudoers est IMPOSSIBLE (man sudo/sudoers.c + mesure M2 du 2026-11-23 : une regle limitee refuse `-i`). Decision de la personne (2026-11-23) : drop-in `Defaults>sophia pam_service=sudo-i` (mesure M3 : ferme le gel avec ou sans `-i`). Seul deposant : aschnt (admin) ; C2 theorique aujourd'hui. **Fait sur la branche** : EXPLOITATION §3.15 (geste) et corrections §4/§5. **Reste, apres fusion** : poser §3.15 sur la VM (geste root, A FAIRE). Source : registre `sophia-cgroup-i` ; origine : registre `sophia-v0-3`, passe 2 (C2) : sans `-i`, PAM `sudo` (sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure `frozen 1`).~~ ✅ **fait** (2026-11-23) — PR #88 fusionnee, 078521c (merge de 84f7c9b) : doc EXPLOITATION §3.15 ; le geste root reste a poser sur la VM (entree ouverte).
+
+### Autres — archivé le 2026-11-25
+
+- ~~**Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** (remise du mode au teardown pour ce fichier ; les onze autres fichiers : entree SF6)~~ ✅ **fait** (2026-11-24) — lot « Restes de V0-3e2 », PR #90 fusionnee (854b1a2)
+- ~~**Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** : `lecteur_claude_code` et `resumeur_claude_code` appellent la garde ; residus a part (SF2, H1-3, H2-1)~~ ✅ **fait** (2026-11-24) — PR #90 fusionnee (854b1a2)
+- ~~**Messages preexistants qui citent un chemin en clair** : resolu par le refus d'un `--config-dir` non UTF-8 et un PATH sans valeur ; textes de `verifier_confiance_dossier` / `verifier_config_dir` (D11/D15) gardes par decision ; voisin restant : `commande_crochet`~~ ✅ **fait** (2026-11-24) — PR #90 fusionnee (854b1a2)
+- ~~**Mode 0500 non documente en EXPLOITATION §2.5** : comportement documente en §2.5 ; reste ouvert a part : controle `W_OK` avant l'appel au modele~~ ✅ **fait** (2026-11-24) — PR #90 fusionnee (854b1a2)
+- ~~**Dette de testabilite : fixture autouse de locale**~~ ✅ **fait** (2026-11-24) — PR #90 fusionnee (854b1a2)

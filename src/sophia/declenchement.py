@@ -26,7 +26,9 @@ fait (le vidage a pu l'etre aussi, rapport tronque ou absent : ne pas s'y fier) 
 encodage des fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`,
 controle avant les arguments : des arguments invalides rendent alors 1, pas 2),
 rien lu, rien depose ; ce qui serait transmis au moteur non UTF-8, document depose,
-nom sur stdout, `preparation refusee (encodage)`, aucun verrou ni moteur ; 2,
+nom sur stdout, `preparation refusee (encodage <detail>)` (`lanceur.DetailEncodage`, detail absent
+pour un refus de frontiere qui n'est pas un refus d'encodage), aucun verrou ni
+moteur ; 2,
 arguments invalides, rien touche ; 3, depot fait, verrou du Lecteur encore tenu a
 l'echeance, boite non videe : relancer `sophia-reprendre` ; 4, depot fait, vidage
 arrete, rapport sur stdout. stdout : la ligne du nom, puis le rapport de

@@ -63,6 +63,8 @@ from sophia.jeton import (
     lire_jeton,
 )
 from sophia.lanceur import (
+    DetailEncodage,
+    EncodageRefuse,
     LancementRefuse,
     _encodable,
     _exiger_transmis_utf8,
@@ -215,7 +217,8 @@ class CodeResume(enum.Enum):
     # (`lanceur._exiger_transmis_utf8` : `repertoire` tel que passe, environnement,
     # locale transmise, arguments du `-p` ; `_exiger_reel_encodable` : le chemin reel
     # de `repertoire`, que le moteur voit) ; avant `--version`, aucun moteur lance,
-    # et une seconde fois juste avant le `-p`.
+    # et une seconde fois juste avant le `-p`. `detail` : ce qui ne s'encode pas
+    # (`lanceur.DetailEncodage` ; le chemin reel : `REPERTOIRE`).
     ENCODAGE = "encodage"
     # Config dir illisible a la prise de son identite.
     CONFIG = "config"
@@ -261,14 +264,18 @@ class ResumeRefuse(Exception):
     """Le resume est refuse. `args == (code,)`, `str()` rend la valeur de `code`.
 
     `detail` : le code ferme de la couche qui refuse (`CodeJeton`, `CodeEnveloppe`,
-    `CodeRejet`, `CodeSouvenir`), ou `None`. `chemin` : pour `FORME`, `TOUR`,
+    `CodeRejet`, `CodeSouvenir`), ce qui ne s'encode pas pour `ENCODAGE`
+    (`DetailEncodage`, pose, sauf pour un refus de frontiere qui n'est pas un refus
+    d'encodage : `None`, inatteignable aujourd'hui), ou `None`. `chemin` : pour `FORME`, `TOUR`,
     `SORTIE` et `SOUVENIR`, un chemin du vocabulaire du schema, jamais un contenu ;
     `None` sinon. Aucune exception n'est enchainee."""
 
     def __init__(
         self,
         code: CodeResume,
-        detail: CodeJeton | CodeEnveloppe | CodeRejet | CodeSouvenir | None = None,
+        detail: (
+            CodeJeton | CodeEnveloppe | CodeRejet | CodeSouvenir | DetailEncodage | None
+        ) = None,
         chemin: str | None = None,
     ) -> None:
         super().__init__(code)
@@ -641,7 +648,7 @@ def _exiger_reel_encodable(repertoire: Path) -> None:
     pas). `ValueError` (octet nul) ne se leve pas ici : `_exiger_repertoire_vide`
     a deja refuse ce chemin (`ouvrir_repertoire`)."""
     if not _encodable(os.path.realpath(repertoire)):
-        raise ResumeRefuse(CodeResume.ENCODAGE)
+        raise ResumeRefuse(CodeResume.ENCODAGE, DetailEncodage.REPERTOIRE)
 
 
 def _prompt() -> str:
@@ -724,18 +731,21 @@ def _lancer_resumeur(
         pass
     if moteur is None:
         raise ResumeRefuse(CodeResume.MOTEUR_NON_LANCE)
-    # Le texte de `LancementRefuse` n'est pas lu : un seul code, quelle que soit la
-    # valeur refusee.
-    transmissible = False
+    # Le texte du refus n'est pas lu : un seul code, son `detail` ferme
+    # (`DetailEncodage`), jamais la valeur refusee.
+    refuse = None
+    encodage_refuse = False
     try:
         _exiger_transmis_utf8(
             repertoire, argv_resumeur(moteur, prompt, tours), environnement
         )
-        transmissible = True
-    except LancementRefuse:
-        pass
-    if not transmissible:
-        raise ResumeRefuse(CodeResume.ENCODAGE)
+    except LancementRefuse as erreur:
+        # Un refus qui n'est pas `EncodageRefuse` n'a pas de `detail` : `None`.
+        encodage_refuse = True
+        if isinstance(erreur, EncodageRefuse):
+            refuse = erreur.detail
+    if encodage_refuse:
+        raise ResumeRefuse(CodeResume.ENCODAGE, refuse)
     _exiger_reel_encodable(repertoire)
     identite = None
     try:

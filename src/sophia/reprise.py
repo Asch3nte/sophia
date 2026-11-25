@@ -24,8 +24,11 @@ indisponible ou interrompu pendant l'ecriture : stdout peut porter un rapport
 tronque, voire entier apres une interruption, ne pas s'y fier) ; encodage des
 fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`, controle avant les
 arguments : des arguments invalides rendent alors 1, pas 2), rien lu ni ecrit ; ce
-qui serait transmis au moteur non UTF-8 (`preparation refusee (encodage)`), aucun
-verrou ni moteur ; 2, arguments invalides, rien touche ; 3, verrou du Lecteur encore tenu a l'echeance, rien fait ;
+qui serait transmis au moteur non UTF-8 (`preparation refusee (encodage <detail>)`,
+`<detail>` dans `lanceur.DetailEncodage`, absent pour un refus de frontiere qui
+n'est pas un refus d'encodage : `preparation refusee (encodage)`), aucun verrou ni
+moteur ; 2, arguments
+invalides, rien touche ; 3, verrou du Lecteur encore tenu a l'echeance, rien fait ;
 4, vidage arrete, rapport sur stdout. stderr : un message fixe
 `sophia-reprendre : ...`, jamais un chemin, ni le texte d'une exception ; un refus
 de preparation ou de vidage par son code (`CodeLecture`), une `OSError` par le nom
@@ -279,8 +282,11 @@ def _vider_sous_verrou(chemins: dict[str, Path]) -> Rapport | str | None:
     except LectureRefusee as refus:
         if refus.code is CodeLecture.VERROU_TENU:
             return None
-        # `str(refus)` est son code, ferme (`LectureRefusee.__str__`).
-        return f"preparation refusee ({refus.code})"
+        # `str(refus)` est son code, ferme (`LectureRefusee.__str__`) ; `detail`
+        # aussi, pose a la preparation pour `ENCODAGE` seul (`DetailEncodage`).
+        if refus.detail is None:
+            return f"preparation refusee ({refus.code})"
+        return f"preparation refusee ({refus.code} {refus.detail})"
     except LancementRefuse:
         # `_home` : le message porte le home du compte.
         return "compte inutilisable"

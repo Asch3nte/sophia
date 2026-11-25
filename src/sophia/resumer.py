@@ -73,7 +73,9 @@ echoue) ; sinon la relance resume de nouveau. Quand le souvenir est dans
 (1 `memoire trop_entrees` si ce souvenir a porte la memoire a 10 000 entrees) ;
 encodage des fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`,
 controle avant les arguments : des arguments invalides rendent alors 1, pas 2),
-rien lu ; ce qui serait transmis au moteur non UTF-8 (`resume encodage`), apres la
+rien lu ; ce qui serait transmis au moteur non UTF-8 (`resume encodage <detail>`,
+`<detail>` dans `lanceur.DetailEncodage`, absent pour un refus de frontiere qui
+n'est pas un refus d'encodage : `resume encodage`), apres la
 lecture de la transcription et avant tout appel au modele, rien ecrit ; 2,
 arguments invalides, rien lu ; 3, session deja resumee (un souvenir que la relecture
 rendrait ; present mais ecarte, c'est 1) ; 4, session oubliee, meme si un souvenir

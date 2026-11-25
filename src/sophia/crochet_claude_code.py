@@ -1483,8 +1483,13 @@ def _stdout_perdu() -> None:
     _flux_perdu(sys.stderr)
 
 
-def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
-    """L'issue de `argv`, sous l'echeance de `ECHEANCE_S`. Leve ce que l'alarme leve."""
+def _calculer(
+    argv: Sequence[str],
+    lire_attributs: LireAttributs,
+    horodater: Horodateur = horodatage_courant,
+) -> Issue:
+    """L'issue de `argv`, sous l'echeance de `ECHEANCE_S`. Leve ce que l'alarme leve.
+    `horodater` va a chaque ligne ecrite, comme dans `traiter`."""
     signal.signal(signal.SIGALRM, _alarme)
     signal.setitimer(signal.ITIMER_REAL, ECHEANCE_S)
     try:
@@ -1495,7 +1500,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             journal_seul = _journal_sans_principal(argv)
             if journal_seul is not None:
                 _journaliser_erreur(
-                    journal_seul, argv[0], None, lire_attributs, horodatage_courant
+                    journal_seul, argv[0], None, lire_attributs, horodater
                 )
             return _issue_en_echec(argv[0] if argv else "")
         evenement, execution, journal, principal, document, sorties, memoire = arguments
@@ -1510,6 +1515,7 @@ def _calculer(argv: Sequence[str], lire_attributs: LireAttributs) -> Issue:
             sorties=sorties,
             memoire=memoire,
             lire_attributs=lire_attributs,
+            horodater=horodater,
         )
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -1519,6 +1525,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     lire_attributs: LireAttributs = lire_attributs_fd,
+    horodater: Horodateur = horodatage_courant,
 ) -> int:
     """Lit stdin (`borne_entree(evenement)` octets, +1) et rend l'issue en `ECHEANCE_S`.
 
@@ -1547,16 +1554,17 @@ def main(
     signal et mise a mort compris (sonde ka1_atomique) ; ecriture partielle ou
     exception : le code 0, rien de plus. `lire_attributs` (lecture reelle de l'attribut append-only du
     journal) n'a ni option ni variable d'environnement : seul un
-    appel en Python le remplace, pour les bancs. L'horodatage des lignes est
-    `horodatage_courant`, sans remplacement ici : seul `traiter` prend un autre
-    `horodater`.
+    appel en Python le remplace, pour les bancs. De meme `horodater`, l'horodatage
+    des lignes (`horodatage_courant` par defaut ; un autre ne sert qu'aux bancs),
+    transmis a `traiter` et a la ligne d'erreur interne de la forme sans
+    `--principal`.
     SIGXFSZ est ignore par CPython au demarrage (mesure le 2026-11-08, Python
     3.14) : un fichier trop grand fait echouer `write`, il ne tue pas.
     """
     argv = sys.argv[1:] if argv is None else list(argv)
     evenement = argv[0] if argv else ""
     try:
-        issue = _calculer(argv, lire_attributs)
+        issue = _calculer(argv, lire_attributs, horodater)
     except _Echeance:
         issue = _issue_en_echec(evenement, Motif.ECHEANCE)
     except BaseException:  # noqa: BLE001 - echec ferme : refus, sans trace.

@@ -23,6 +23,7 @@ dort au plus 20 s et la fixture tue ce qui reste.
 # tests/test_resumer.py). Pas avant `apres` : ce serait fermer sans le voir un fd
 # que le code sous test laisserait dans un cycle.
 
+import dataclasses
 import errno
 import fcntl
 import gc
@@ -2471,3 +2472,172 @@ def test_un_lien_vers_un_repertoire_ascii_est_accepte(monde):
 def test_les_locales_utf8_ou_neutres_ne_sont_pas_encodage(monde, locale):
     monde.resumer(conversation(), base={**monde.base, "LC_ALL": locale})
     assert len(monde.lances()) == 1
+
+
+# --- SF2 (lot Residus, contrat R-b) : `ENCODAGE` porte son detail ferme -------------
+# `lanceur.DetailEncodage`, toujours pose ; ni cause ni contexte ; jamais la valeur ni
+# le nom de la variable (`exiger_refus_propre` : `str == "encodage"`, `args == (code,)`).
+
+from sophia import lanceur as _lanceur
+
+D = _lanceur.DetailEncodage
+
+
+def _sans_valeur(e, *interdits):
+    texte = texte_exc(e) + repr(e.detail)
+    for interdit in ("\udcff", "udcff", *interdits):
+        assert interdit not in texte
+
+
+def _outils_vers_moteur_non_utf8(monde) -> Path:
+    outils = monde.racine / "outils_lien"
+    outils.mkdir()
+    vrai = monde.moteur.parent / "m\udcffoteur"
+    vrai.write_bytes(monde.moteur.read_bytes())
+    vrai.chmod(0o755)
+    (outils / "claude").symlink_to(vrai)
+    return outils
+
+
+def _repertoire_non_utf8(monde) -> Path:
+    repertoire = monde.racine / "resumeur\udcff"
+    repertoire.mkdir(mode=0o700)
+    return repertoire
+
+
+def _prompt_non_utf8(monkeypatch):
+    definitions = tuple(
+        dataclasses.replace(a, prompt=a.prompt + "\udcff") if a.nom == "resumeur" else a
+        for a in charger_agents()
+    )
+    monkeypatch.setattr(rc, "charger_agents", lambda: definitions)
+
+
+@pytest.mark.parametrize(
+    ("extra", "detail", "interdits"),
+    [
+        ({"LC_TIME": "fr_BE"}, D.LOCALE, ("LC_TIME", "fr_BE")),
+        ({"HOME": "/h\udcff"}, D.VALEUR, ("HOME",)),
+        ({"LC_\udcff": "fr"}, D.NOM, ("LC_",)),
+    ],
+    ids=["locale", "valeur", "nom"],
+)
+def test_sf2_resumeur_detail_de_l_environnement(monde, extra, detail, interdits):
+    e = monde.refus(conversation(), base={**monde.base, **extra})
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is detail
+    _sans_valeur(e, *interdits)
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_sf2_resumeur_config_dir_non_utf8_est_detail_config_dir(monde):
+    config = monde.racine / "conf\udcff"
+    config.mkdir(mode=0o700)
+    e = monde.refus(conversation(), config_dir=config)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is D.CONFIG_DIR
+    _sans_valeur(e, str(monde.racine))
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_sf2_resumeur_moteur_au_chemin_reel_non_utf8_est_detail_moteur(monde):
+    base = {**monde.base, "PATH": str(_outils_vers_moteur_non_utf8(monde))}
+    e = monde.refus(conversation(), base=base)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is D.MOTEUR
+    _sans_valeur(e, str(monde.racine))
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_sf2_resumeur_prompt_non_utf8_est_detail_argument(monde, monkeypatch):
+    _prompt_non_utf8(monkeypatch)
+    e = monde.refus(conversation())
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is D.ARGUMENT
+    _sans_valeur(e)
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_sf2_resumeur_repertoire_lexical_non_utf8_est_detail_repertoire(monde):
+    e = monde.refus(conversation(), repertoire=_repertoire_non_utf8(monde))
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is D.REPERTOIRE
+    _sans_valeur(e, str(monde.racine))
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+def test_sf2_resumeur_repertoire_reel_non_utf8_est_detail_repertoire(monde):
+    _, repertoire = _lien_vers(monde, b"x\xff")
+    e = monde.refus(conversation(), repertoire=repertoire)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is D.REPERTOIRE
+    _sans_valeur(e, str(monde.racine))
+    assert monde.lances() == [] and monde.versions_demandees == []
+
+
+@pytest.mark.parametrize(
+    "cas",
+    [
+        "repertoire-avant-env",
+        "config-dir-avant-env",
+        "nom-avant-valeur",
+        "valeur-avant-locale",
+        "env-avant-moteur",
+        "moteur-avant-argument",
+        "env-avant-argument",
+    ],
+)
+def test_sf2_resumeur_le_premier_element_refuse_decide_seul(monde, monkeypatch, cas):
+    k = {}
+    base = dict(monde.base)
+    if cas == "repertoire-avant-env":
+        k["repertoire"] = _repertoire_non_utf8(monde)
+        base["HOME"] = "/h\udcff"
+        attendu = D.REPERTOIRE
+    elif cas == "config-dir-avant-env":
+        config = monde.racine / "conf\udcff"
+        config.mkdir(mode=0o700)
+        k["config_dir"] = config
+        base["HOME"] = "/h\udcff"
+        base["LC_\udcff"] = "fr"
+        attendu = D.CONFIG_DIR
+    elif cas == "nom-avant-valeur":
+        base["LC_\udcff"] = "/h\udcff"
+        attendu = D.NOM
+    elif cas == "valeur-avant-locale":
+        base["LC_TIME"] = "fr_BE\udcff"
+        attendu = D.VALEUR
+    elif cas == "env-avant-moteur":
+        base["PATH"] = str(_outils_vers_moteur_non_utf8(monde))
+        base["LC_TIME"] = "fr_BE"
+        attendu = D.LOCALE
+    elif cas == "moteur-avant-argument":
+        base["PATH"] = str(_outils_vers_moteur_non_utf8(monde))
+        _prompt_non_utf8(monkeypatch)
+        attendu = D.MOTEUR
+    else:
+        base["HOME"] = "/h\udcff"
+        _prompt_non_utf8(monkeypatch)
+        attendu = D.VALEUR
+    e = monde.refus(conversation(), base=base, **k)
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is attendu
+
+
+# --- RN-6/EF-5 (lot Residus) : tout `LancementRefuse` de la frontiere est `ENCODAGE` --
+
+
+def test_ef5_resumeur_un_refus_de_frontiere_non_encodage_est_encodage_sans_detail(
+    monde, monkeypatch
+):
+    autre = LancementRefuse("autre refus de la frontiere")
+    assert not isinstance(autre, _lanceur.EncodageRefuse)
+
+    def refuse(*_args, **_kw):
+        raise autre
+
+    monkeypatch.setattr(rc, "_exiger_transmis_utf8", refuse)
+    e = monde.refus(conversation())
+    exiger_refus_propre(e, C.ENCODAGE)
+    assert e.detail is None
+    assert monde.lances() == [] and monde.versions_demandees == []

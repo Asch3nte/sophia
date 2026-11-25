@@ -2251,19 +2251,41 @@ def test_non_utf8_transmis_au_resumeur_refuse_avant_tout_appel(
     _moteur_reel(monde, monkeypatch, appels=appels)
     monkeypatch.setenv("LC_TIME", "fr_BE")
     avant = monde.souvenirs()
-    refus(monde.lancer(capfd), 1, "resume encodage")
+    refus(monde.lancer(capfd), 1, "resume encodage locale")
     assert not appels.exists()
     assert monde.souvenirs() == avant
     assert monde.octets() == monde.attendu
 
 
 def test_une_config_non_utf8_est_refusee_resume_encodage(monde, capfd, monkeypatch):
+    # Contrat R-b (SF2) : le detail dit l'option a corriger, jamais le chemin.
     appels = monde.tmp / "appels.txt"
     _moteur_reel(monde, monkeypatch, appels=appels)
     config = monde.tmp / "conf\udcff"
     monde.config.rename(config)
     avant = monde.souvenirs()
-    refus(monde.lancer(capfd, monde.argv(config=str(config))), 1, "resume encodage")
+    refus(
+        monde.lancer(capfd, monde.argv(config=str(config))),
+        1,
+        "resume encodage config_dir",
+    )
+    assert not appels.exists()
+    assert monde.souvenirs() == avant
+
+
+@pytest.mark.parametrize(
+    ("nom", "valeur", "detail"),
+    [("HOME", "/h\udcff", "valeur"), ("LC_\udcff", "fr", "nom")],
+    ids=["valeur", "nom"],
+)
+def test_sf2_le_detail_d_encodage_est_rendu_sans_la_valeur_ni_le_nom(
+    monde, capfd, monkeypatch, nom, valeur, detail
+):
+    appels = monde.tmp / "appels.txt"
+    _moteur_reel(monde, monkeypatch, appels=appels)
+    monkeypatch.setenv(nom, valeur)
+    avant = monde.souvenirs()
+    refus(monde.lancer(capfd), 1, f"resume encodage {detail}")
     assert not appels.exists()
     assert monde.souvenirs() == avant
 

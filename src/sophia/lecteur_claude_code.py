@@ -92,6 +92,8 @@ from sophia.journal import (
 from sophia.lanceur import (
     PRINCIPAL_LECTEUR,
     SETTINGS_UTILISATEUR,
+    DetailEncodage,
+    EncodageRefuse,
     LancementRefuse,
     VerrouRemplace,
     VerrouTenu,
@@ -208,7 +210,7 @@ class CodeLecture(StrEnum):
     # Ce que la preparation transmettrait au moteur ne s'encode pas en UTF-8 strict
     # (`lanceur._exiger_transmis_utf8` : repertoire du Lecteur, environnement, locale
     # transmise, moteur ; et l'interpreteur du crochet). Avant le verrou, aucun
-    # moteur lance.
+    # moteur lance. `detail` : ce qui ne s'encode pas (`lanceur.DetailEncodage`).
     ENCODAGE = "encodage"
     # L'appelant ignore SIGCHLD : le noyau recolterait le moteur seul et son code
     # de sortie serait perdu (`wait` en ECHILD rend 0). Systemique.
@@ -273,9 +275,11 @@ class LectureRefusee(Exception):
     rendu n'est pas accepte (preuve de crochet, `accepter_sortie`).
 
     Ne porte que `code`, `detail` et `non_retires` : `str()` rend `code`, `args` ne
-    contient rien d'autre que lui. `detail`, pose par `accepter_sortie` seul, est le
+    contient rien d'autre que lui. `detail`, pose par `accepter_sortie`, est le
     code ferme de la couche qui refuse (`CodeEnveloppe`, `CodeRejet`,
-    `CodePublication`), jamais le chemin d'un `SortieRejetee` ni un texte.
+    `CodePublication`), jamais le chemin d'un `SortieRejetee` ni un texte ; pour
+    `ENCODAGE`, pose par `preparer_lecteur`, ce qui ne s'encode pas
+    (`DetailEncodage`).
     `non_retires`, pose par `accepter_sortie` seul : les references du magasin que
     cet essai a rangees et qui y restent (`MAGASIN`, et les refus de la
     publication). La cause, s'il y en a une, est chainee par `from`, jamais
@@ -284,7 +288,14 @@ class LectureRefusee(Exception):
     def __init__(
         self,
         code: CodeLecture,
-        detail: CodeEnveloppe | CodeRejet | CodePublication | CodeJeton | None = None,
+        detail: (
+            CodeEnveloppe
+            | CodeRejet
+            | CodePublication
+            | CodeJeton
+            | DetailEncodage
+            | None
+        ) = None,
         *,
         non_retires: tuple[str, ...] = (),
     ) -> None:
@@ -374,10 +385,11 @@ def preparer_lecteur(
     `VERROU_TENU`, un verrou inutilisable `VERROU`. Avant le verrou, le repertoire
     du Lecteur, `commande`, l'environnement (`_exiger_transmis_utf8`) et
     l'interpreteur du crochet (`sys.executable`) doivent s'encoder en UTF-8 strict,
-    sinon `ENCODAGE` ; le reste du profil s'encode parce que `lecture.lire_regulier`
-    decode les prompts en UTF-8 strict (un decodage assoupli rouvrirait H1-1), le
+    sinon `ENCODAGE`, ce qui ne s'encode pas en `detail` (`DetailEncodage`) ; le reste du profil
+    s'encode parce que `lecture.lire_regulier` decode les prompts en UTF-8 strict (un decodage assoupli rouvrirait H1-1), le
     premier element de l'argv du `-p` (le moteur) passant par `commande`
-    (voir `_exiger_transmis_utf8`) ; l'encodage des fichiers, lui, est exige par les commandes
+    (voir `_exiger_transmis_utf8`) ; l'encodage des fichiers, lui, est exige par les
+    commandes
     (`reprise`, `declenchement`), pas ici. L'identite du config dir est
     prise verrou tenu, avant la revalidation qui le reverifie (`config_identite`,
     illisible : `CHEMINS`) ; le jeton n'est pas lu ici.
@@ -412,9 +424,11 @@ def preparer_lecteur(
     # relatif) restent a `commande_crochet`, en `PROFIL` (H1-1, passe hostile 1).
     try:
         _exiger_transmis_utf8(chemins.lecteur, commande, environnement)
-        _exiger_utf8("interpreteur", sys.executable)
+        _exiger_utf8("interpreteur", sys.executable, DetailEncodage.INTERPRETEUR)
     except LancementRefuse as erreur:
-        raise LectureRefusee(CodeLecture.ENCODAGE) from erreur
+        # Un refus qui n'est pas `EncodageRefuse` n'a pas de `detail` : `None`.
+        detail = erreur.detail if isinstance(erreur, EncodageRefuse) else None
+        raise LectureRefusee(CodeLecture.ENCODAGE, detail) from erreur
     try:
         verrou = prendre_verrou(chemins.lecteur, attente=attente)
     except VerrouTenu as erreur:

@@ -1493,22 +1493,40 @@ def _moteur_appele(b: Banc) -> bool:
     return b.m.appels() != []
 
 
+# Contrat R-b (lot Residus, SF2) : le refus dit ce qui ne s'encode pas
+# (`lanceur.DetailEncodage`), jamais la valeur ni le nom de la variable.
 @pytest.mark.parametrize(
-    "variables",
+    ("variables", "detail"),
     [
-        {"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"},
-        {"HOME": "/h\udcff"},
+        ({"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"}, "locale"),
+        ({"HOME": "/h\udcff"}, "valeur"),
+        ({"LC_\udcff": "fr"}, "nom"),
     ],
-    ids=["locale-sans-utf8", "home-octet-invalide"],
+    ids=["locale-sans-utf8", "home-octet-invalide", "nom-octet-invalide"],
 )
 def test_non_utf8_transmis_au_moteur_est_refuse_un_sans_verrou_ni_moteur(
-    banc, capfd, monkeypatch, variables
+    banc, capfd, monkeypatch, variables, detail
 ):
     (nom,) = banc.deposer(1)
     for cle, valeur in variables.items():
         monkeypatch.setenv(cle, valeur)
     code, out, err = banc.reprendre(capfd)
-    assert (code, out, err) == (1, "", PREFIXE + "preparation refusee (encodage)\n")
+    attendu = PREFIXE + f"preparation refusee (encodage {detail})\n"
+    assert (code, out, err) == (1, "", attendu)
+    assert not list(banc.m.racine.rglob(FICHIER_VERROU))
+    assert not _moteur_appele(banc)
+    assert banc.vidages == [] and banc.lus == []
+    assert banc.rang(nom) is None
+
+
+def test_sf2_un_interpreteur_non_utf8_est_refuse_encodage_interpreteur_sans_verrou(
+    banc, capfd, monkeypatch
+):
+    (nom,) = banc.deposer(1)
+    monkeypatch.setattr(sys, "executable", "/opt/py\udcff/bin/python")
+    code, out, err = banc.reprendre(capfd)
+    attendu = PREFIXE + "preparation refusee (encodage interpreteur)\n"
+    assert (code, out, err) == (1, "", attendu)
     assert not list(banc.m.racine.rglob(FICHIER_VERROU))
     assert not _moteur_appele(banc)
     assert banc.vidages == [] and banc.lus == []

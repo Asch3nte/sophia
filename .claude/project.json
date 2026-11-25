@@ -55,13 +55,13 @@
       "src/sophia/validation.py": "tests/test_definitions_neutres.py tests/test_validation.py",
       "src/sophia/vidage.py": "tests/test_declenchement.py tests/test_definitions_neutres.py tests/test_jeton.py tests/test_lecteur_claude_code.py tests/test_reprise.py tests/test_vidage.py",
       "tests/aide_echeance.py": "tests/test_crochet_session.py tests/test_magasin.py tests/test_oubli.py tests/test_resumeur_claude_code.py tests/test_sorties.py tests/test_souvenirs.py",
-      "tests/conftest.py": "tests/test_agents.py tests/test_boite_entree.py tests/test_crochet_arret.py tests/test_crochet_claude_code.py tests/test_crochet_session.py tests/test_journal.py tests/test_journal_relecture.py tests/test_lanceur.py tests/test_liste_oubli.py tests/test_oubli.py tests/test_preuve_crochet.py tests/test_reporter_oublis.py tests/test_resumer.py",
       "tests/donnees/": "tests/test_journal.py tests/test_journal_relecture.py tests/test_rendu_claude_code.py",
       "tests/test_agents.py": "tests/test_agents.py",
       "tests/test_arrets_du_terminal.py": "tests/test_arrets_du_terminal.py",
       "tests/test_boite_entree.py": "tests/test_boite_entree.py",
       "tests/test_classement_refus.py": "tests/test_classement_refus.py",
       "tests/test_config_pytest.py": "tests/test_config_pytest.py",
+      "tests/test_conftest_arbres.py": "tests/test_conftest_arbres.py",
       "tests/test_crochet_arret.py": "tests/test_crochet_arret.py",
       "tests/test_crochet_claude_code.py": "tests/test_crochet_claude_code.py",
       "tests/test_crochet_memoire.py": "tests/test_crochet_memoire.py",
@@ -99,8 +99,8 @@
       "tests/test_validation.py": "tests/test_validation.py",
       "tests/test_vidage.py": "tests/test_vidage.py"
     },
-    "tout_si": ["pyproject.toml", "uv.lock"],
-    "ignorer": ["CLAUDE.md", "RESTE_A_FAIRE.md", "RESTE_A_FAIRE.archive.md", "docs/", "reports/", "research_notes/", ".claude/", ".githooks/", ".github/"]
+    "tout_si": ["pyproject.toml", "uv.lock", ".python-version", "tests/conftest.py"],
+    "ignorer": [".gitignore", "CLAUDE.md", "RESTE_A_FAIRE.md", "RESTE_A_FAIRE.archive.md", "docs/", "reports/", "research_notes/", ".claude/", ".githooks/", ".github/"]
   },
   "domaine": "docs/DOMAINE.md",
   "invariants": [

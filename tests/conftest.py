@@ -6,8 +6,10 @@ se modifie pas : ces bancs travaillent sur une copie, dans un sous-processus.
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,3 +88,44 @@ def locale_neutre(monkeypatch):
         monkeypatch.delenv(nom)
     monkeypatch.delenv("LANGUAGE", raising=False)
     monkeypatch.setenv("LANG", "C.UTF-8")
+
+
+def rouvrir_arbre(racine: Path, base: Path | None = None) -> None:
+    """Remet 0700 sur chaque repertoire de l'arbre, de haut en bas, sans suivre les
+    liens : un `rm -rf` ne vide pas un repertoire en 0500 ou 0300, et l'arbre
+    resterait sous /tmp/pytest-of-<usager> (fuite d'inodes).
+
+    Un sous-arbre qu'on ne peut pas juger (lstat), rouvrir (chmod) ou lister
+    (scandir) donne un avertissement et n'est pas descendu : jamais un saut muet.
+    Un chemin qui n'est pas un repertoire ou qui est un lien est ignore, sans bruit
+    (c'est le cas normal d'un fichier)."""
+    base = racine if base is None else base
+    try:
+        mode = os.lstat(racine).st_mode
+        if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+            return
+        racine.chmod(0o700)
+        enfants = list(os.scandir(racine))
+    except OSError as erreur:
+        # Un arbre non rouvert fuit des inodes sous /tmp : on le dit au lieu de le taire.
+        warnings.warn(
+            f"rouvrir_arbre : arbre non rouvert ({type(erreur).__name__}) : "
+            f"./{racine.relative_to(base)}",
+            stacklevel=2,
+        )
+        return
+    for enfant in enfants:
+        rouvrir_arbre(Path(enfant.path), base)
+
+
+@pytest.fixture(autouse=True)
+def arbres_temporaires_rouverts(request):
+    """Filet de teardown commun : un banc qui pose un `chmod` restrictif sur un
+    repertoire de `tmp_path` le laisse sinon ainsi quand son assertion echoue avant
+    la remise du mode. Ne cree rien pour un banc qui n'utilise pas `tmp_path`."""
+    if "tmp_path" not in request.fixturenames:
+        yield
+        return
+    racine = request.getfixturevalue("tmp_path")
+    yield
+    rouvrir_arbre(racine)
