@@ -1,11 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-23. **Etat present** : main@2a483b8 (PR #87 fusionnee) ; **la VM porte main@7827f42** (deploiement unique #81-#84 fait le
-> 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`). **Passe 2 des mesures VM faite le 2026-11-23** (agent seul,
-> 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »). Un lot en cours : « Lot cgroup : exiger `-i` » (branche `lot-cgroup-exiger-i`, PR non ouverte).
-> **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes ;
-> **lot cgroup EN COURS** (remplace « exiger -i » par le drop-in `Defaults>sophia pam_service=sudo-i` ; voir « Autres »). **Mesures restant a la personne** : voir « Lot « mesures VM
-> post-deploiement » ».
+> Mis a jour le 2026-11-24. **Etat present** : main@078521c (PR #88 fusionnee, lot cgroup livre ; plus aucun lot en cours) ; **la VM porte main@7827f42**
+> (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/` ; #88 n'a touche que la doc EXPLOITATION, rien a redeployer).
+> **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
+> **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
+> (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
 > V0-3 reste EN COURS (mesures et restes). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
 > du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; residus a..d de
@@ -990,7 +989,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Lot cgroup : fermer le gel `cgroup.freeze` sous `sudo -u sophia`** — **EN COURS, branche `lot-cgroup-exiger-i`, PR non encore ouverte** (non fusionne). « Exiger `-i` » par sudoers est IMPOSSIBLE (man sudo/sudoers.c + mesure M2 du 2026-11-23 : une regle limitee refuse `-i`). Decision de la personne (2026-11-23) : drop-in `Defaults>sophia pam_service=sudo-i` (mesure M3 : ferme le gel avec ou sans `-i`). Seul deposant : aschnt (admin) ; C2 theorique aujourd'hui. **Fait sur la branche** : EXPLOITATION §3.15 (geste) et corrections §4/§5. **Reste, apres fusion** : poser §3.15 sur la VM (geste root, A FAIRE). Source : registre `sophia-cgroup-i` ; origine : registre `sophia-v0-3`, passe 2 (C2) : sans `-i`, PAM `sudo` (sans `pam_systemd`) laisse le processus dans le scope du deposant, qui peut ecrire 1 dans `cgroup.freeze` verrou tenu (effet F1-1 ; mesure `frozen 1`).
+- [ ] **Geste root §3.15 a poser sur la VM** (drop-in `Defaults>sophia pam_service=sudo-i`, EXPLOITATION §3.15) — A FAIRE, geste de la personne ; ferme C2 (gel `cgroup.freeze`). Source : registre `sophia-cgroup-i`.
 - [ ] **Idee ouverte (lot cgroup)** : option (b), garde dans le code de `sophia-deposer` (defense en profondeur) ; non retenue par la personne, possible plus tard.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`
   vers un repertoire retire rend `ENOENT` (F2 juste pour `link`), mais `O_TMPFILE` dans un repertoire retire rend `EPERM`
