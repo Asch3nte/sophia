@@ -21,7 +21,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import select
 import stat
 import subprocess
@@ -1172,7 +1171,7 @@ def test_v0_3e1c_k3_sans_souvenirs_debut_memoire_rend_erreur_interne(lm, tmp_pat
 # `t` remplace par « T » : mesuree une fois par ce code-la (git archive HEAD dans un
 # repertoire temporaire, meme banc, 2026-11-18). Aucune cle `comptes`.
 LIGNE_SORTIES_AVANT = (
-    b'{"v":3,"t":"T","evenement":"debut_session",'
+    b'{"v":3,"t":"2001-02-03T04:05:06Z","evenement":"debut_session",'
     b'"session":"5e5510e0-0000-4000-8000-0000000005b1","principal":"sophia",'
     b'"appelant":"principal","outil":"-","classe":"sans_objet","verdict":"constate",'
     b'"motif":"-","erreur":"-","mode":"-",'
@@ -1192,12 +1191,11 @@ def test_v0_3e1c_c12_la_ligne_du_chemin_sorties_est_celle_d_avant_le_lot(lm):
         ns=1_700_000_000_000_000_000 + 9 * 10**9,
     )
     poser(lm["memoire"], souv(1, resume=TEMOIN))
-    issue = tcs.session(lm)
+    # Horloge fixee (lot Residus, R-b4) : la ligne entiere se compare, `t` compris.
+    issue = tcs.session(lm, horodater=lambda: "2001-02-03T04:05:06Z")
     assert (issue.code, issue.stderr) == (0, "")
     brut = tcs.octets_journal(lm)
-    assert re.fullmatch(rb'(\{"v":3,"t":")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(".*\n)', brut)
-    normalise = re.sub(rb'^\{"v":3,"t":"[^"]*"', b'{"v":3,"t":"T"', brut)
-    assert normalise == LIGNE_SORTIES_AVANT
+    assert brut == LIGNE_SORTIES_AVANT
     assert b"comptes" not in brut
 
 

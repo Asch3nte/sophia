@@ -10002,6 +10002,180 @@ def test_v0_3e2f_frontiere_directe_priorites(remplace, attendu):
     assert str(info.value) == attendu
 
 
+# --- SF2 (lot Residus, contrat R-b) : le refus d'encodage porte un detail ferme ------
+# `EncodageRefuse(LancementRefuse)`, `.detail` dans `DetailEncodage`, `str()` inchange
+# et sans la valeur. Le Lecteur et le resumeur ne lisent que ce detail.
+
+DE = lanceur.DetailEncodage
+
+DETAIL_DES_FILETS = {
+    "repertoire": DE.REPERTOIRE,
+    "config_dir": DE.CONFIG_DIR,
+    "valeur": DE.VALEUR,
+    "nom": DE.NOM,
+    "moteur": DE.MOTEUR,
+    "argument": DE.ARGUMENT,
+    "profil_sophia_chemin": DE.PROFIL,
+    "profil_sophia_contenu": DE.PROFIL,
+    "profil_lecteur_chemin": DE.PROFIL,
+    "profil_lecteur_contenu": DE.PROFIL,
+    "settings": DE.SETTINGS,
+}
+
+
+def test_sf2_detail_encodage_est_l_ensemble_ferme_du_contrat():
+    assert {d.value for d in DE} == {
+        "chemin",
+        "repertoire",
+        "config_dir",
+        "nom",
+        "valeur",
+        "locale",
+        "moteur",
+        "argument",
+        "interpreteur",
+        "profil",
+        "settings",
+    }
+    assert issubclass(lanceur.EncodageRefuse, LancementRefuse)
+
+
+def test_sf2_chaque_filet_a_son_detail():
+    assert set(DETAIL_DES_FILETS) == set(FILETS)
+
+
+@pytest.mark.parametrize("cas", FILETS)
+def test_sf2_frontiere_directe_rend_le_detail_du_cas_message_inchange(cas):
+    remplace, attendu = FILETS[cas]
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        _frontiere(**remplace)
+    assert info.value.detail is DETAIL_DES_FILETS[cas]
+    assert str(info.value) == attendu
+    assert "\udcff" not in str(info.value) and "udcff" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "nom", ["LANG", "LC_ALL", "LC_CTYPE", "LC_TIME", "LC_MESSAGES", "LC_IDENTIFICATION"]
+)
+def test_sf2_frontiere_directe_locale_non_utf8_est_detail_locale(nom):
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        _frontiere(environnement={"PATH": "/usr/bin", nom: "fr_BE.ISO-8859-1"})
+    assert info.value.detail is DE.LOCALE
+    assert str(info.value) == f"environnement {nom} : locale non UTF-8"
+    assert "8859" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("remplace", "attendu"),
+    [
+        (
+            {
+                "repertoire": Path("/r" + _MAUVAIS),
+                "environnement": {"CLAUDE_CONFIG_DIR": _MAUVAIS},
+                "commande": (_MAUVAIS,),
+            },
+            DE.REPERTOIRE,
+        ),
+        (
+            {"environnement": {"LC_" + _MAUVAIS: "x", "CLAUDE_CONFIG_DIR": _MAUVAIS}},
+            DE.CONFIG_DIR,
+        ),
+        ({"environnement": {"LC_" + _MAUVAIS: _MAUVAIS}}, DE.NOM),
+        ({"environnement": {"LC_TIME": "fr_BE" + _MAUVAIS}}, DE.VALEUR),
+        (
+            {"environnement": {"LC_TIME": "fr_BE"}, "commande": (_MAUVAIS,)},
+            DE.LOCALE,
+        ),
+        ({"commande": (_MAUVAIS, _MAUVAIS)}, DE.MOTEUR),
+        (
+            {
+                "commande": ("/usr/bin/claude", _MAUVAIS),
+                "profils": (("profil sophia", _profil(contenu=_MAUVAIS)),),
+            },
+            DE.ARGUMENT,
+        ),
+        (
+            {
+                "profils": (("profil sophia", _profil(contenu=_MAUVAIS)),),
+                "settings": _MAUVAIS,
+            },
+            DE.PROFIL,
+        ),
+    ],
+    ids=[
+        "repertoire-d-abord",
+        "config-dir-avant-les-autres",
+        "nom-avant-valeur",
+        "valeur-avant-locale",
+        "environnement-avant-commande",
+        "moteur-avant-argument",
+        "commande-avant-profils",
+        "profils-avant-settings",
+    ],
+)
+def test_sf2_frontiere_directe_le_premier_element_refuse_decide_le_detail(
+    remplace, attendu
+):
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        _frontiere(**remplace)
+    assert info.value.detail is attendu
+
+
+def test_sf2_exiger_encodable_est_detail_chemin(tmp_path):
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        lanceur._exiger_encodable([("--journal", tmp_path / ("j" + _MAUVAIS))])
+    assert info.value.detail is DE.CHEMIN
+    assert str(info.value) == "--journal : chemin non UTF-8"
+
+
+def test_sf2_sonder_memoire_non_utf8_est_detail_chemin(tmp_path):
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        lanceur.sonder_memoire(tmp_path / ("m" + _MAUVAIS), interdits=())
+    assert info.value.detail is DE.CHEMIN
+    assert str(tmp_path) not in str(info.value)
+
+
+# Voisin `commande_crochet` (contrat R-b1) : aucun refus ne cite le chemin.
+
+
+@pytest.mark.parametrize("executable", ["", None])
+def test_r_b1_commande_crochet_sans_interpreteur_dit_introuvable(
+    monkeypatch, executable
+):
+    monkeypatch.setattr(sys, "executable", executable)
+    with pytest.raises(LancementRefuse) as info:
+        commande_crochet()
+    assert str(info.value) == "interpreteur : introuvable"
+
+
+@pytest.mark.parametrize(
+    "executable", ["python3", "bin/python", "./python", "venv-secret/bin/py"]
+)
+def test_r_b1_commande_crochet_relatif_dit_chemin_absolu_attendu_sans_le_chemin(
+    monkeypatch, executable
+):
+    monkeypatch.setattr(sys, "executable", executable)
+    with pytest.raises(LancementRefuse) as info:
+        commande_crochet()
+    assert str(info.value) == "interpreteur : chemin absolu attendu"
+    assert executable not in str(info.value) and executable not in repr(info.value)
+
+
+def test_r_b1_commande_crochet_non_utf8_est_detail_interpreteur(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/usr/bin/py" + _MAUVAIS)
+    with pytest.raises(lanceur.EncodageRefuse) as info:
+        commande_crochet()
+    assert info.value.detail is DE.INTERPRETEUR
+    assert str(info.value) == "interpreteur : chemin non UTF-8"
+
+
+def test_r_b1_commande_crochet_dollar_inchange(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/opt/$HOME/bin/python")
+    with pytest.raises(LancementRefuse) as info:
+        commande_crochet()
+    assert str(info.value) == "interpreteur : `$` interdit dans le chemin"
+
+
 # H2-2 : `rouvrir_flux_standard` dans un VRAI processus enfant dont 0/1/2 sont fermes
 # avant que l'interpreteur ne demarre (redirections du shell, sans `preexec_fn`).
 

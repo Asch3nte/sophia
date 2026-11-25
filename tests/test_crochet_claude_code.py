@@ -4369,3 +4369,90 @@ def test_crochet_m_emfile_tampon_non_vide_rend_2_jamais_120(
             os.close(fd)
     assert temoin.read_bytes() == b"EMFILE ", "EMFILE jamais atteint (banc vide)"
     assert fini.returncode == attendu
+
+
+# --- Lot Residus, contrat R-b3 (horloge a) : `main` transmet `horodater` -------------
+
+
+def test_r_b3_main_pre_tool_use_porte_la_valeur_de_horodater(
+    lieux, monkeypatch, capsys
+):
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(_brut(_deleguer()))))
+    cc.main(
+        _commande(lieux, PRE)[4:], lire_attributs=avec_append, horodater=lambda: T_FIXE
+    )
+    capsys.readouterr()
+    (ligne,) = _journal(lieux)
+    assert ligne["evenement"] == "avant_outil"
+    assert ligne["motif"] != "erreur_interne"
+    assert ligne["t"] == T_FIXE
+
+
+@pytest.mark.parametrize("evenement", TOUS_EVENEMENTS)
+def test_r_b3_main_sans_principal_la_ligne_d_erreur_interne_porte_horodater(
+    lieux, monkeypatch, capsys, evenement
+):
+    monkeypatch.setattr(sys, "stdin", _StdinEspion())
+    cc.main(
+        _commande_cinq(lieux, evenement)[4:],
+        lire_attributs=avec_append,
+        horodater=lambda: T_FIXE,
+    )
+    capsys.readouterr()
+    (ligne,) = _journal(lieux)
+    assert ligne["motif"] == "erreur_interne"
+    assert ligne["t"] == T_FIXE
+
+
+# --- Lot Residus, contrat R-b6 (horloge d) : `close` du journal en echec, PreToolUse --
+
+
+def _close_du_journal_en_echec(monkeypatch):
+    """`os.close` du journal ferme le descripteur puis leve `OSError`, une fois."""
+    import errno
+
+    vrai = os.close
+    pannes = []
+
+    def close(fd):
+        try:
+            cible = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            cible = ""
+        vrai(fd)
+        if cible.endswith("/" + FICHIER) and not pannes:
+            pannes.append(fd)
+            raise OSError(errno.EIO, "close du banc")
+
+    monkeypatch.setattr(os, "close", close)
+    return pannes
+
+
+@pytest.mark.parametrize("second", ["bon", *PANNES_D_HORLOGE])
+def test_r_b6_close_du_journal_en_echec_permis_ecrit_puis_erreur_interne_et_refus(
+    lieux, monkeypatch, second
+):
+    pannes = _close_du_journal_en_echec(monkeypatch)
+    suite = (
+        (lambda: "2001-02-03T04:05:07Z")
+        if second == "bon"
+        else PANNES_D_HORLOGE[second]
+    )
+    avant = _heure_reelle()
+    issue = _appel(lieux, _deleguer(), horodater=_horloge_bonne_puis(suite))
+    apres = _heure_reelle()
+    assert len(pannes) == 1
+    assert issue == _issue_d_echec(PRE)
+    primaire, secours = _journal(lieux)
+    assert (primaire["verdict"], primaire["t"]) == ("permis", T_FIXE)
+    assert (secours["evenement"], secours["verdict"], secours["motif"]) == (
+        "avant_outil",
+        "refuse",
+        "erreur_interne",
+    )
+    if second == "bon":
+        assert secours["t"] == "2001-02-03T04:05:07Z"
+    else:
+        assert avant <= secours["t"] <= apres

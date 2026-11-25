@@ -31,6 +31,7 @@ import re
 import signal
 import socket
 import stat
+import threading
 import traceback
 import unicodedata
 from dataclasses import fields
@@ -2498,7 +2499,18 @@ def test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet(
     canonique, et la reprise rend PRESENT. Ce banc rougit si la fenetre est fermee,
     par un masque de signaux (`pthread_sigmask`) comme par un rattrapage de
     l'interruption. Il ne couvre que SIGINT : ni SIGTERM, ni une exception levee
-    de facon synchrone ne sont exercees ici."""
+    de facon synchrone ne sont exercees ici.
+
+    Determinisme (lot Residus, R-a : un echec isole « DID NOT RAISE » sous charge
+    avec `os.kill(os.getpid(), ...)`) : le signal vise le fil courant
+    (`signal.pthread_kill`), pas le processus, qui le confierait a n'importe quel fil
+    ne le masquant pas ; l'etat du signal dans ce fil (gestionnaire par defaut, non
+    masque, rien en attente) est pose par le banc et non herite des bancs precedents.
+    `signal.pthread_kill` vers le fil courant livre le signal au retour de l'appel
+    systeme et execute le gestionnaire avant de rendre (`PyErr_CheckSignals` dans
+    `signal_pthread_kill_impl`, mesure Python 3.14.10) : l'interruption part de
+    `link` elle-meme, ce que le banc exige (trace) — un masque qui la differerait
+    au-dela du lien ferait rougir le banc, meme leve avant le retour d'`ecrire`."""
     s = souvenir(1)
     vrai_link = os.link
     gc.collect()  # voir le commentaire de tete
@@ -2506,12 +2518,21 @@ def test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet(
 
     def link(*a, **k):
         vrai_link(*a, **k)
-        os.kill(os.getpid(), signal.SIGINT)  # remis a l'interprete avant la suite
+        signal.pthread_kill(threading.get_ident(), signal.SIGINT)
 
-    with monkeypatch.context() as m:
-        m.setattr(os, "link", link)
-        with pytest.raises(KeyboardInterrupt):
-            ecrire(memoire, s)
+    assert signal.SIGINT not in signal.sigpending()  # sinon : fuite d'un banc anterieur
+    ancien_gestionnaire = signal.signal(signal.SIGINT, signal.default_int_handler)
+    ancien_masque = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(os, "link", link)
+            with pytest.raises(KeyboardInterrupt) as interruption:
+                ecrire(memoire, s)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, ancien_masque)
+        signal.signal(signal.SIGINT, ancien_gestionnaire)
+    # Levee dans `link`, juste apres le vrai lien : ni differee, ni rattrapee.
+    assert interruption.traceback[-1].name == "link"
     nom = nom_souvenir(s)
     assert os.listdir(memoire) == [nom]
     etat = os.lstat(memoire / nom)

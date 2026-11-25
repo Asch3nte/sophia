@@ -1017,23 +1017,26 @@ def test_codes_reels_stderr_indisponible_ne_change_pas_le_code(banc, issue, etat
 # --- Frontiere UTF-8 (lot « restes V0-3e2 », bancs boite noire 3, 4) -----------------
 
 
+# Contrat R-b (lot Residus, SF2) : `(encodage <detail>)`, `lanceur.DetailEncodage`,
+# jamais la valeur ni le nom de la variable.
 @pytest.mark.parametrize(
-    "variables",
+    ("variables", "detail"),
     [
-        {"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"},
-        {"HOME": "/h\udcff"},
+        ({"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"}, "locale"),
+        ({"HOME": "/h\udcff"}, "valeur"),
+        ({"LC_\udcff": "fr"}, "nom"),
     ],
-    ids=["locale-sans-utf8", "home-octet-invalide"],
+    ids=["locale-sans-utf8", "home-octet-invalide", "nom-octet-invalide"],
 )
 def test_non_utf8_transmis_au_moteur_depose_puis_refuse_sans_moteur(
-    banc, capfd, monkeypatch, variables
+    banc, capfd, monkeypatch, variables, detail
 ):
     for cle, valeur in variables.items():
         monkeypatch.setenv(cle, valeur)
     nom = _nom(DOC)
     code, out, err = _deposer(banc, capfd, _argv(banc, _source(banc)))
     assert (code, out) == (1, f"{nom}\n")
-    assert err == PREFIXE + DEPOSE + "preparation refusee (encodage)\n"
+    assert err == PREFIXE + DEPOSE + f"preparation refusee (encodage {detail})\n"
     assert nom in os.listdir(banc.m.boite)
     assert not list(banc.m.racine.rglob(FICHIER_VERROU))
     assert banc.m.appels() == []

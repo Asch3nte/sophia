@@ -1952,6 +1952,19 @@ def test_sl5b1_ka1_os_write_qui_leve_rien_d_autre_n_est_ecrit_code_0(
     assert flux_out.ecrit == [] and flux_err.ecrit == []
 
 
+def _calcul_qui_rend(monkeypatch, issue):
+    """Remplace `_calculer` par un calcul qui rend `issue`, quelle que soit sa
+    signature (contrat R-b3 : `horodater` s'y ajoute) ; rend la liste des argv recus."""
+    recus = []
+
+    def calculer(argv, *_args, **_kw):
+        recus.append(list(argv))
+        return issue
+
+    monkeypatch.setattr(cc, "_calculer", calculer)
+    return recus
+
+
 @pytest.mark.parametrize("longueur", [select.PIPE_BUF + 1, 2 * select.PIPE_BUF, 10**5])
 def test_sl5b1_ka1_une_issue_hors_borne_n_ecrit_aucun_octet_code_0(
     lieux, monkeypatch, capfd, longueur
@@ -1960,13 +1973,14 @@ def test_sl5b1_ka1_une_issue_hors_borne_n_ecrit_aucun_octet_code_0(
     # passer un objet trop long, rien ne part sur le fd 1.
     ecritures = _EcrituresFd1(os.write)
     monkeypatch.setattr(os, "write", ecritures)
-    monkeypatch.setattr(
-        cc, "_calculer", lambda argv, lire: cc.Issue(0, "a" * longueur, "")
-    )
+    calcul = _calcul_qui_rend(monkeypatch, cc.Issue(0, "a" * longueur, ""))
     flux_err = _FluxMuet()
     monkeypatch.setattr(sys, "stdout", _FluxMuet())
     monkeypatch.setattr(sys, "stderr", flux_err)
     assert cc.main(argv_session(lieux), lire_attributs=avec_append) == 0
+    # Le faux calcul a bien rendu son issue : sinon `main` serait passe par l'issue
+    # XX
+    assert calcul == [argv_session(lieux)]
     assert b"".join(ecritures.appels) == b""
 
 
@@ -1976,7 +1990,7 @@ def test_sl5b1_ka1_une_issue_de_pipe_buf_octets_exactement_part_en_un_write(
     ecritures = _EcrituresFd1(os.write)
     monkeypatch.setattr(os, "write", ecritures)
     plein = "a" * (select.PIPE_BUF - 1) + "\n"
-    monkeypatch.setattr(cc, "_calculer", lambda argv, lire: cc.Issue(0, plein, ""))
+    _calcul_qui_rend(monkeypatch, cc.Issue(0, plein, ""))
     assert cc.main(argv_session(lieux), lire_attributs=avec_append) == 0
     assert ecritures.appels == [plein.encode()]
     assert capfd.readouterr().out == plein
@@ -1985,12 +1999,11 @@ def test_sl5b1_ka1_une_issue_de_pipe_buf_octets_exactement_part_en_un_write(
 def test_sl5b1_ka1_une_issue_non_ascii_n_ecrit_aucun_octet_code_0(lieux, monkeypatch):
     ecritures = _EcrituresFd1(os.write)
     monkeypatch.setattr(os, "write", ecritures)
-    monkeypatch.setattr(
-        cc, "_calculer", lambda argv, lire: cc.Issue(0, "caf\u00e9\n", "")
-    )
+    calcul = _calcul_qui_rend(monkeypatch, cc.Issue(0, "caf\u00e9\n", ""))
     monkeypatch.setattr(sys, "stdout", _FluxMuet())
     monkeypatch.setattr(sys, "stderr", _FluxMuet())
     assert cc.main(argv_session(lieux), lire_attributs=avec_append) == 0
+    assert calcul == [argv_session(lieux)]  # voir le banc hors borne
     assert b"".join(ecritures.appels) == b""
 
 
@@ -2376,3 +2389,87 @@ def test_sl5b1_kb2_balayage_borne_optimum_ou_optimum_moins_un_jamais_de_viol(
         manques += optimum - injectees
         shutil.rmtree(rep)
     assert manques <= 24 // 4  # un cas sur quatre au plus perd une sortie
+
+
+# --- Lot Residus, contrat R-b3 (horloge a) : `main` transmet `horodater` -------------
+
+
+def test_r_b3_main_session_start_porte_la_valeur_de_horodater(
+    lieux, monkeypatch, capfd
+):
+    poser_valides(lieux["sorties"], 2)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(brut(donnees()))))
+    code = cc.main(
+        argv_session(lieux), lire_attributs=avec_append, horodater=lambda: T_FIXE
+    )
+    assert code == 0
+    (ligne,) = lignes_journal(lieux)
+    assert ligne["evenement"] == "debut_session"
+    assert ligne["t"] == T_FIXE
+    assert _contexte(capfd.readouterr().out) is not None
+
+
+# --- Lot Residus, contrat R-b6 (horloge d) : `close` du journal en echec -------------
+# `journal.ecrire` ferme par `finally: os.close` : un `close` en `OSError` apres
+# `write` + `fsync` traverse hors `JournalIndisponible`. La ligne primaire est ecrite ;
+# l'issue est l'erreur interne, et sa ligne s'ajoute (heure de secours si l'horloge
+# tombe au second appel).
+
+
+def close_du_journal_en_echec(monkeypatch, fois=1):
+    """`os.close` du journal ferme vraiment le descripteur, puis leve `OSError`, les
+    `fois` premieres fois ; tout autre descripteur garde le vrai `close`."""
+    vrai = os.close
+    pannes = []
+
+    def close(fd):
+        try:
+            cible = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            cible = ""
+        vrai(fd)
+        if cible.endswith("/" + FICHIER) and len(pannes) < fois:
+            pannes.append(fd)
+            raise OSError(errno.EIO, "close du banc")
+
+    monkeypatch.setattr(os, "close", close)
+    return pannes
+
+
+def horloge_bonne_puis(suite):
+    appels = []
+
+    def horodater():
+        appels.append(1)
+        if len(appels) == 1:
+            return T_FIXE
+        return suite()
+
+    return horodater
+
+
+@pytest.mark.parametrize("mode", ["sorties", "memoire"])
+@pytest.mark.parametrize("second", ["bon", *PANNES])
+def test_r_b6_close_du_journal_en_echec_deux_lignes_la_seconde_erreur_interne(
+    lieux, monkeypatch, mode, second
+):
+    pannes = close_du_journal_en_echec(monkeypatch)
+    suite = (lambda: "2001-02-03T04:05:07Z") if second == "bon" else PANNES[second]
+    avant = _heure_reelle()
+    issue = debut_mode(lieux, mode, horodater=horloge_bonne_puis(suite))
+    apres = _heure_reelle()
+    assert len(pannes) == 1
+    assert issue.code == 0
+    assert contexte(issue) == constante_erreur_interne(mode)
+    primaire, secours = lignes_journal(lieux)
+    evenement = "debut_session" if mode == "sorties" else "debut_memoire"
+    assert (primaire["evenement"], primaire["motif"], primaire["t"]) == (
+        evenement,
+        "-",
+        T_FIXE,
+    )
+    assert (secours["evenement"], secours["motif"]) == (evenement, "erreur_interne")
+    if second == "bon":
+        assert secours["t"] == "2001-02-03T04:05:07Z"
+    else:
+        assert avant <= secours["t"] <= apres
