@@ -39,6 +39,7 @@ PAR_CODE = {
     Code.PROFIL: S,
     Code.VERSION: S,
     Code.MOTEUR_NON_LANCE: S,
+    Code.ENCODAGE: S,
     Code.SIGCHLD_IGNORE: S,
     Code.MOTEUR_ARRETE: S,
     Code.DOCUMENT_ILLISIBLE: S,

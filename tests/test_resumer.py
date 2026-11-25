@@ -2222,3 +2222,101 @@ def test_p3_memoire_renommee_avant_le_lien_est_memoire_retiree_code_un(
     assert renommee
     assert len(monde.ecriture.appels) == 1
     assert os.listdir(ailleurs) == [f"{DATE}_{SESSION}.json"]
+
+
+# --- Frontiere UTF-8 (lot « restes V0-3e2 », bancs boite noire 4, 6) -----------------
+
+
+def _moteur_reel(monde, monkeypatch, *, appels):
+    """`resumer` reel (pas le faux) avec un `claude` qui note ses appels : le refus doit
+    tomber avant, ni `--version` ni `-p`."""
+    from sophia import resumeur_claude_code as rc
+
+    outils = monde.tmp / "outils"
+    outils.mkdir()
+    claude = outils / "claude"
+    claude.write_text(f'#!/bin/sh\necho appele >> "{appels}"\nexit 0\n')
+    claude.chmod(0o755)
+    monde.resumeur.mkdir(mode=0o700)
+    monkeypatch.setattr(rc, "_ancetres", lambda r: (str(r),))
+    monkeypatch.setattr(cmd, "resumer", rc.resumer)
+    monkeypatch.setenv("PATH", str(outils))
+    monkeypatch.setenv("HOME", str(monde.tmp))
+
+
+def test_non_utf8_transmis_au_resumeur_refuse_avant_tout_appel(
+    monde, capfd, monkeypatch
+):
+    appels = monde.tmp / "appels.txt"
+    _moteur_reel(monde, monkeypatch, appels=appels)
+    monkeypatch.setenv("LC_TIME", "fr_BE")
+    avant = monde.souvenirs()
+    refus(monde.lancer(capfd), 1, "resume encodage")
+    assert not appels.exists()
+    assert monde.souvenirs() == avant
+    assert monde.octets() == monde.attendu
+
+
+def test_une_config_non_utf8_est_refusee_resume_encodage(monde, capfd, monkeypatch):
+    appels = monde.tmp / "appels.txt"
+    _moteur_reel(monde, monkeypatch, appels=appels)
+    config = monde.tmp / "conf\udcff"
+    monde.config.rename(config)
+    avant = monde.souvenirs()
+    refus(monde.lancer(capfd, monde.argv(config=str(config))), 1, "resume encodage")
+    assert not appels.exists()
+    assert monde.souvenirs() == avant
+
+
+def test_la_transcription_absente_precede_le_refus_encodage(monde, capfd, monkeypatch):
+    appels = monde.tmp / "appels.txt"
+    _moteur_reel(monde, monkeypatch, appels=appels)
+    monkeypatch.setenv("LC_TIME", "fr_BE")
+    (monde.projet / f"{SESSION}.jsonl").unlink()
+    refus(monde.lancer(capfd), 1, "transcription absente")
+    assert not appels.exists()
+
+
+@pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
+def test_les_locales_utf8_ou_neutres_ne_sont_pas_refusees_par_le_resumeur(
+    monde, capfd, monkeypatch, locale
+):
+    appels = monde.tmp / "appels.txt"
+    _moteur_reel(monde, monkeypatch, appels=appels)
+    monkeypatch.setenv("LC_ALL", locale)
+    _, _, err = monde.lancer(capfd)
+    assert "encodage" not in err
+
+
+@pytest.mark.parametrize(
+    "valides", [False, True], ids=["args-invalides", "args-valides"]
+)
+def test_encodage_ascii_sans_locale_installee_est_refuse_un_par_le_resumeur(
+    monde, valides
+):
+    import test_reprise as tr
+
+    args = monde.argv() if valides else ["--option-inconnue"]
+    avant = monde.octets()
+    fini = tr._sous_locale_iso(monde.tmp, "sophia.resumer", args, tr.ENV_ENCODAGE_ASCII)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-resumer : encodage des fichiers non UTF-8 (locale)\n"
+    assert monde.octets() == avant
+    assert monde.souvenirs() == []
+
+
+@pytest.mark.parametrize(
+    "valides", [False, True], ids=["args-invalides", "args-valides"]
+)
+def test_encodage_des_fichiers_non_utf8_est_refuse_un_par_le_resumeur(monde, valides):
+    import test_reprise as tr
+
+    if not tr._locale_iso_presente():
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    args = monde.argv() if valides else ["--option-inconnue"]
+    avant = monde.octets()
+    fini = tr._sous_locale_iso(monde.tmp, "sophia.resumer", args)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert fini.stderr == b"sophia-resumer : encodage des fichiers non UTF-8 (locale)\n"
+    assert monde.octets() == avant
+    assert monde.souvenirs() == []

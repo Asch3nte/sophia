@@ -1037,13 +1037,16 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     courant (mesure le 2026-11-07, PATH ":/nonexistent"), soit le repertoire
     d'execution. Une entree absolue inscriptible par un tiers n'est pas detectee.
     Aucun argument transmis : une option pourrait defaire les reglages rendus.
+
+    Les refus ne citent pas le PATH : il vient de l'environnement de l'appelant et
+    peut porter des octets que stderr ne rendrait pas tels quels.
     """
     chemin = environnement.get("PATH", "")
     if not all(os.path.isabs(entree) for entree in chemin.split(os.pathsep)):
-        raise LancementRefuse(f"PATH absent ou a entree relative : {chemin!r}")
+        raise LancementRefuse("PATH absent ou a entree relative")
     moteur = shutil.which(MOTEUR, path=chemin)
     if moteur is None:
-        raise LancementRefuse(f"{MOTEUR} introuvable dans le PATH : {chemin!r}")
+        raise LancementRefuse(f"{MOTEUR} introuvable dans le PATH")
     return (os.path.realpath(moteur),)
 
 
@@ -1613,12 +1616,35 @@ def _exiger_transmis_utf8(
     commande: Sequence[str],
     environnement: Mapping[str, str],
     *,
-    profils: Iterable[tuple[str, ProfilRendu]],
-    settings: str,
+    profils: Iterable[tuple[str, ProfilRendu]] = (),
+    settings: str | None = None,
 ) -> None:
-    """La frontiere : tout ce que le lancement transmet au moteur s'encode en UTF-8
-    strict, sinon `LancementRefuse`, jamais la valeur. N'ecrit rien ; appelee une
-    fois, tout rendu, avant le premier verrou (`preparer_lancement`).
+    """La frontiere : ce que l'appelant lui passe s'encode en UTF-8 strict, sinon
+    `LancementRefuse`, jamais la valeur. Elle ne controle que cela : chaque appelant
+    doit lui passer tout ce que son lancement transmet, ou garantir le reste
+    ailleurs. N'ecrit rien ; appelee une fois, tout rendu, avant le premier verrou
+    (`preparer_lancement`, qui passe tout). Le Lecteur
+    (`lecteur_claude_code.preparer_lecteur`) et le resumeur
+    (`resumeur_claude_code._lancer_resumeur`) l'appellent aussi, avant leur premier
+    lancement du moteur, sans profils ni reglages : `profils` vide et `settings`
+    `None` n'ont rien a controler. Ils ne lisent pas son texte : leur refus est le
+    code `encodage`.
+
+    Le Lecteur ne passe que son repertoire, `(moteur,)` et l'environnement sans
+    jeton : l'argv de son `-p` (`_argv`, `PROMPT.format(chemin=...)`) et le profil
+    rendu pour le document `nom` restent hors de ce controle. Le profil porte la
+    commande du crochet (`commande_crochet`, `sys.executable`), rendue sous verrou :
+    le Lecteur juge l'encodage de `sys.executable` a cote de cet appel, avant son
+    verrou (`lecteur_claude_code.preparer_lecteur`, H1-1, passe hostile 1). Le
+    journal du profil s'encode deja (`_verifier_chemins`, `_exiger_encodable`) ; la
+    definition d'agent du Lecteur s'encode parce que `lecture.lire_regulier` decode
+    en UTF-8 strict (`lecture.py:31` ; un decodage assoupli rouvrirait H1-1) ; le
+    reste est ASCII (lu) : le chemin du Lecteur passe `_CHEMIN_ADMIS` avant, `nom`
+    doit satisfaire `document.NOM_DOCUMENT` (hexadecimal et extension), et le jeton,
+    lu a chaque `-p`, est de l'ASCII graphique (`jeton`). Le moteur, premier element
+    de l'argv, passe par `commande`. Le resumeur
+    passe son argv complet (`argv_resumeur`, prompt compris), sans le jeton, et juge
+    a part le chemin reel de son repertoire (`resumeur_claude_code`, H1-2).
 
     Le moteur decode en UTF-8 avec remplacement : `CLAUDE_CONFIG_DIR` a l'octet
     `\\xff` lui fait ouvrir, et creer en 0755, un `config\\ufffd` que le lanceur
@@ -1642,7 +1668,8 @@ def _exiger_transmis_utf8(
 
     Le controle porte sur la chaine Python, pas sur les octets transmis : il ne vaut
     que sous un encodage des fichiers UTF-8, qu'exige `main`
-    (`_exiger_encodage_utf8`) avant cette frontiere. Les refus nommes plus tot (`_verifier_chemins`,
+    (`_exiger_encodage_utf8`) avant cette frontiere, comme le `_executer` de
+    `sophia-deposer`, `sophia-reprendre` et `sophia-resumer`. Les refus nommes plus tot (`_verifier_chemins`,
     `sonder_memoire`, `commande_crochet`) restent : ils precedent les autres gardes
     de ces chemins et servent aussi au Lecteur ; ce refus-ci en est le filet, et la
     seule garde de ce qui n'est pas une option.
@@ -1663,13 +1690,14 @@ def _exiger_transmis_utf8(
         for relatif, contenu in profil.fichiers_execution.items():
             if not (_encodable(relatif) and _encodable(contenu)):
                 raise LancementRefuse(f"{libelle} : non UTF-8")
-    if not _encodable(settings):
+    if settings is not None and not _encodable(settings):
         raise LancementRefuse(f"{SETTINGS_UTILISATEUR} : non UTF-8")
 
 
 def _exiger_encodable(chemins: Iterable[tuple[str, Path]]) -> None:
-    """Soeur de `_exiger_sans_dollar`, sur les memes chemins : refus `_exiger_utf8`
-    de chacun, resolu comme `rendre_hooks` le recoit. N'ecrit rien."""
+    """Soeur de `_exiger_sans_dollar`, sur les memes chemins, et sur le config dir
+    (`_verifier_chemins`) : refus `_exiger_utf8` de chacun, resolu comme
+    `rendre_hooks` le recoit. N'ecrit rien."""
     for argument, chemin in chemins:
         _exiger_utf8(argument, str(_resoudre(chemin)))
 
@@ -1698,7 +1726,11 @@ def _verifier_chemins(
 
     Avant tout cela, `_exiger_sans_dollar` et `_exiger_encodable` : les chemins qu'un
     hook porte (les deux repertoires d'execution, le journal, les sorties) ne
-    contiennent pas `$` et s'encodent en UTF-8 strict.
+    contiennent pas `$` et s'encodent en UTF-8 strict. Le config dir s'encode aussi,
+    avant `verifier_config_dir` et `verifier_confiance_dossier`, dont les refus citent
+    le chemin : un `--config-dir` non UTF-8 est refuse par son option, jamais par sa
+    valeur. Aucun hook ne le porte (`rendu_claude_code.rendre_hooks`, lu) : `$` n'y
+    est pas refuse.
     """
     portes = (
         ("--repertoire-execution", execution),
@@ -1708,6 +1740,7 @@ def _verifier_chemins(
     )
     _exiger_sans_dollar(portes)
     _exiger_encodable(portes)
+    _exiger_encodable((("--config-dir", config),))
     meme_execution = verifier_repertoire_execution(
         execution, depot=depot, home=home, contenu=CONTENU_EXECUTION_SOPHIA
     )
@@ -2181,7 +2214,8 @@ def _exiger_courant_designe(repertoire: Path) -> None:
     (`verifier_repertoire_execution` rend le chemin resolu, lu). Un repertoire supprime
     apres `fchdir` (`rmdir` du cwd : `getcwd` en `FileNotFoundError`, errno 2,
     attrape ; mesure de la passe hostile 4, non refaite ici) est refuse de meme. Ce qui
-    renomme entre ce controle et `exec` n'est pas vu.
+    renomme entre ce controle et le premier `getcwd` du moteur, apres `exec`, n'est
+    pas vu (mesure de la passe hostile 2 V0-3e2 : <= 0,05 s apres `exec`).
     """
     try:
         courant = os.getcwdb()
@@ -2374,7 +2408,8 @@ def executer(lancement: Lancement) -> NoReturn:
     Apres `fchdir`, le repertoire courant doit encore avoir `lancement.repertoire`
     pour chemin (`_exiger_courant_designe`) : sinon refus, ancre et verrou fermes,
     profils deja ecrits laisses tels quels. Ce qui renomme le repertoire ou un
-    ancetre entre ce controle et `exec` n'est pas vu.
+    ancetre entre ce controle et le premier `getcwd` du moteur,
+    apres `exec`, n'est pas vu.
 
     `os.open` rend un descripteur ferme par `exec` : sans `os.set_inheritable`, le
     verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python : le

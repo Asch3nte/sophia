@@ -22,7 +22,11 @@ fil, ni `fork`, ni gestionnaire de signal ; seul `point_d_entree` masque SIGINT 
 
 Codes de sortie (`reprise.Sortie`, meme sens que pour `sophia-reprendre`) : 0, depot
 fait et vidage au bout ; 1, refus ou panne : si stdout porte un nom, le depot est
-fait (le vidage a pu l'etre aussi, rapport tronque ou absent : ne pas s'y fier) ; 2,
+fait (le vidage a pu l'etre aussi, rapport tronque ou absent : ne pas s'y fier) ;
+encodage des fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`,
+controle avant les arguments : des arguments invalides rendent alors 1, pas 2),
+rien lu, rien depose ; ce qui serait transmis au moteur non UTF-8, document depose,
+nom sur stdout, `preparation refusee (encodage)`, aucun verrou ni moteur ; 2,
 arguments invalides, rien touche ; 3, depot fait, verrou du Lecteur encore tenu a
 l'echeance, boite non videe : relancer `sophia-reprendre` ; 4, depot fait, vidage
 arrete, rapport sur stdout. stdout : la ligne du nom, puis le rapport de
@@ -44,7 +48,9 @@ from sophia.depot import (
     _terminer,
     deposer,
 )
-from sophia.reprise import Sortie, _analyseur, _chemins, _vider_une_fois
+from sophia.disjonction import LancementRefuse
+from sophia.lanceur import _exiger_encodage_utf8
+from sophia.reprise import _ENCODAGE, Sortie, _analyseur, _chemins, _vider_une_fois
 
 _PROG = "sophia-deposer"
 _DEPOSE = "document depose, "
@@ -52,6 +58,13 @@ _OCCUPE = f"{_DEPOSE}repertoire du Lecteur occupe, relancer sophia-reprendre"
 
 
 def _executer(arguments: Sequence[str] | None) -> int:
+    # Avant l'analyse d'argv, comme `lanceur.main` : sous un autre encodage, les
+    # refus « non UTF-8 » ne voient rien (`lanceur._exiger_encodage_utf8`). Message
+    # fixe, en ASCII : jamais le texte de l'exception.
+    try:
+        _exiger_encodage_utf8()
+    except LancementRefuse:
+        return _sortir(f"{_PROG} : {_ENCODAGE}", Sortie.REFUS)
     analyseur = _analyseur(
         _PROG, "Depose un document dans la boite d'entree de Sophia, puis la vide."
     )

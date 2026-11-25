@@ -1066,6 +1066,20 @@ def test_b7_tous_les_membres_des_codes_fermes_admis(monde):
         assert fiche["verification"] == membre.value == fiche["detail"]
 
 
+def test_b7_regression_t1_refus_encodage_ecrit_sa_fiche(monde):
+    # Constat T1 : la quarantaine d'un refus CodeLecture.ENCODAGE levait TypeError.
+    nom = monde.deposer()
+    quarantainer(
+        monde,
+        nom,
+        issue=Issue.DOCUMENT,
+        verification=CodeLecture.ENCODAGE,
+        detail=CodeLecture.ENCODAGE,
+    )
+    fiche = lire_fiche(monde.quarantaine / f"{nom[:64]}.1.fiche")
+    assert fiche["verification"] == "encodage" == fiche["detail"]
+
+
 @pytest.mark.parametrize("essais", [0, 4, -1, True, 3.0, "3", None])
 def test_b7_essais_hors_bornes_refuse_sans_rien_ecrire(monde, essais):
     nom = monde.deposer()

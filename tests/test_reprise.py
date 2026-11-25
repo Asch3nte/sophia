@@ -1484,3 +1484,122 @@ def test_a1_stderr_plein_en_processus_le_verrou_tombe_avant_l_ecriture(banc):
     assert fin_err.endswith(ERREUR_SYSTEME_EIO.encode()), fin_err[-200:]
     _sans_trace(fin_err)
     assert verrou_libre(banc)
+
+
+# --- Frontiere UTF-8 (lot « restes V0-3e2 », bancs boite noire 1, 2, 4, 5) ----------
+
+
+def _moteur_appele(b: Banc) -> bool:
+    return b.m.appels() != []
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"LC_ALL": "C.UTF-8", "LC_TIME": "fr_BE"},
+        {"HOME": "/h\udcff"},
+    ],
+    ids=["locale-sans-utf8", "home-octet-invalide"],
+)
+def test_non_utf8_transmis_au_moteur_est_refuse_un_sans_verrou_ni_moteur(
+    banc, capfd, monkeypatch, variables
+):
+    (nom,) = banc.deposer(1)
+    for cle, valeur in variables.items():
+        monkeypatch.setenv(cle, valeur)
+    code, out, err = banc.reprendre(capfd)
+    assert (code, out, err) == (1, "", PREFIXE + "preparation refusee (encodage)\n")
+    assert not list(banc.m.racine.rglob(FICHIER_VERROU))
+    assert not _moteur_appele(banc)
+    assert banc.vidages == [] and banc.lus == []
+    assert banc.rang(nom) is None
+
+
+@pytest.mark.parametrize("locale", ["C", "POSIX", "", "fr_BE.UTF-8", "fr_BE.utf8"])
+def test_les_locales_utf8_ou_neutres_ne_bloquent_pas_la_reprise(
+    banc, capfd, monkeypatch, locale
+):
+    (nom,) = banc.deposer(1)
+    monkeypatch.setenv("LC_ALL", locale)
+    code, out, err = banc.reprendre(capfd)
+    assert (code, err) == (0, "")
+    assert f"traite {nom}\n" in out
+
+
+def _sous_locale_iso(tmp_path, module: str, args: list, env_extra: dict | None = None):
+    """Le module lance pour de vrai sous `LC_ALL=fr_BE.iso88591`. Sous-processus, car
+    l'encodage des fichiers se decide au demarrage de l'interpreteur."""
+    env = {"PATH": "/nonexistent", "HOME": str(tmp_path), "LC_ALL": "fr_BE.iso88591"}
+    env.update(env_extra or {})
+    # `-I` ignore PYTHON* (donc `PYTHONUTF8=0`) : avec `env_extra`, `-s -P` isole
+    # autant (ni site utilisateur, ni repertoire courant sur le chemin) sans l'ignorer.
+    isolement = ["-s", "-P"] if env_extra else ["-I"]
+    return subprocess.run(
+        [sys.executable, *isolement, "-m", module, *args],
+        capture_output=True,
+        timeout=DELAI,
+        cwd=tmp_path,
+        env=env,
+        check=False,
+    )
+
+
+def _locale_iso_presente() -> bool:
+    # Chemin absolu : le banc remplace PATH par le dossier du faux moteur.
+    try:
+        fini = subprocess.run(
+            ["/usr/bin/locale", "-a"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return False
+    return "fr_BE.iso88591" in fini.stdout.split()
+
+
+# Sans aucune locale installee (CI ubuntu-latest) : encodage des fichiers ascii.
+ENV_ENCODAGE_ASCII = {
+    "LC_ALL": "C",
+    "PYTHONUTF8": "0",
+    "PYTHONCOERCECLOCALE": "0",
+}
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
+)
+def test_encodage_ascii_sans_locale_installee_est_refuse_un_par_reprendre(banc, args):
+    avant = banc.m.arbre(banc.m.racine)
+    fini = _sous_locale_iso(banc.m.racine, "sophia.reprise", args, ENV_ENCODAGE_ASCII)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert (
+        fini.stderr == b"sophia-reprendre : encodage des fichiers non UTF-8 (locale)\n"
+    )
+    assert banc.m.arbre(banc.m.racine) == avant
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--option-inconnue"]], ids=["sans-args", "invalides"]
+)
+def test_encodage_des_fichiers_non_utf8_est_refuse_un_et_non_deux(banc, args):
+    if not _locale_iso_presente():
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    avant = banc.m.arbre(banc.m.racine)
+    fini = _sous_locale_iso(banc.m.racine, "sophia.reprise", args)
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert (
+        fini.stderr == b"sophia-reprendre : encodage des fichiers non UTF-8 (locale)\n"
+    )
+    assert banc.m.arbre(banc.m.racine) == avant
+
+
+def test_encodage_des_fichiers_non_utf8_avec_arguments_valides_ne_lit_rien(banc):
+    if not _locale_iso_presente():
+        pytest.skip("locale fr_BE.iso88591 absente de la machine (`locale -a`)")
+    banc.deposer(1)
+    avant = banc.m.arbre(banc.m.racine)
+    fini = _sous_locale_iso(banc.m.racine, "sophia.reprise", banc.argv())
+    assert (fini.returncode, fini.stdout) == (1, b"")
+    assert (
+        fini.stderr == b"sophia-reprendre : encodage des fichiers non UTF-8 (locale)\n"
+    )
+    assert banc.m.arbre(banc.m.racine) == avant
+    assert not list(banc.m.racine.rglob(FICHIER_VERROU))

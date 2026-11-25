@@ -74,3 +74,15 @@ def creer_journal_prive(repertoire: Path) -> Path:
 @pytest.fixture
 def journal_prive():
     return creer_journal_prive
+
+
+@pytest.fixture(autouse=True)
+def locale_neutre(monkeypatch):
+    """Le refus de locale (`_exiger_transmis_utf8`) juge `os.environ` du processus :
+    sans ceci, un banc passe ou echoue selon la locale du poste ou de la CI (LC_TIME
+    en fr_BE sans .UTF-8, par exemple). Le banc qui veut sa propre locale la pose
+    apres, par `monkeypatch.setenv`, et gagne."""
+    for nom in [n for n in os.environ if n.startswith("LC_")]:
+        monkeypatch.delenv(nom)
+    monkeypatch.delenv("LANGUAGE", raising=False)
+    monkeypatch.setenv("LANG", "C.UTF-8")

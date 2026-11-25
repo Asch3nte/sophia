@@ -185,6 +185,24 @@ def voisins(rep: Path) -> set[str]:
     return set(os.listdir(rep))
 
 
+def _rouvrir(chemin: Path) -> None:
+    """Remet 0700 sur chaque repertoire de l'arbre, de haut en bas : un `rm -rf` ne
+    vide pas un repertoire en 0500 ou 0300, et il resterait sous /tmp."""
+    if chemin.is_symlink() or not chemin.is_dir():
+        return
+    chemin.chmod(0o700)
+    for enfant in os.scandir(chemin):
+        _rouvrir(Path(enfant.path))
+
+
+@pytest.fixture(autouse=True)
+def memoires_rouvertes(tmp_path):
+    """Un banc qui retire le droit d'ecriture (ou de lecture) a la memoire la laisse
+    sinon ainsi, meme quand son assertion echoue avant son `chmod(0o700)` final."""
+    yield
+    _rouvrir(tmp_path)
+
+
 @pytest.fixture
 def memoire(tmp_path):
     rep = tmp_path / "memoire"

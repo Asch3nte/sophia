@@ -9746,41 +9746,81 @@ def _main_sans_capsys(monkeypatch, argv):
     return code, out.getvalue(), err.getvalue()
 
 
-def test_v0_3e2f_h2_un_refus_anterieur_garde_son_message_confiance_absente(
+def test_v0_3e2f_h2_config_dir_non_utf8_sans_confiance_est_refuse_comme_non_utf8(
     monde, faux_moteur, depot_et_home_factices, monkeypatch
 ):
-    """Config dir non UTF-8 SANS confiance : le refus de la confiance passe d'abord
-    (la frontiere est apres), son message ne devient pas `chemin non UTF-8`. Le
-    jumeau UTF-8 donne le meme refus."""
-    sorties = []
-    for nom in ("confx", "conf\udcff"):
-        config = monde.srv / nom
-        config.mkdir(mode=0o700)
-        code, out, err = _main_sans_capsys(
-            monkeypatch, arguments(monde, **{"--config-dir": str(config)})
-        )
-        assert (code, out) == (1, "")
-        sorties.append(err.replace(str(config), "<config>"))
-    assert sorties[0] == sorties[1]
-    assert "non UTF-8" not in sorties[1]
-    assert sorties[1].startswith("sophia : ")
+    """Config dir non UTF-8 SANS confiance : le refus d'encodage du chemin passe avant
+    celui de la confiance (qui citerait la valeur, `verifier_confiance_dossier`).
+    Le jumeau UTF-8 garde, lui, le refus de la confiance."""
+    config = monde.srv / "conf\udcff"
+    config.mkdir(mode=0o700)
+    code, out, err = _main_sans_capsys(
+        monkeypatch, arguments(monde, **{"--config-dir": str(config)})
+    )
+    assert (code, out) == (1, "")
+    assert err == "sophia : --config-dir : chemin non UTF-8\n"
+    assert "\udcff" not in err and "\\xff" not in err
     assert faux_moteur["exec"] == []
+    jumeau = monde.srv / "confx"
+    jumeau.mkdir(mode=0o700)
+    _, _, err = _main_sans_capsys(
+        monkeypatch, arguments(monde, **{"--config-dir": str(jumeau)})
+    )
+    assert err.startswith("sophia : ") and "non UTF-8" not in err
 
 
-def test_v0_3e2f_h2_un_refus_anterieur_garde_son_message_config_dir_absent(
+def test_v0_3e2f_h2_config_dir_non_utf8_absent_est_refuse_comme_non_utf8(
     monde, faux_moteur, depot_et_home_factices, monkeypatch
 ):
-    """Config dir non UTF-8 absent : le refus de `verifier_confiance_dossier` passe
-    avant la frontiere et garde son message (qui cite le chemin en `repr`, d'ou pas
-    de comparaison exacte avec le jumeau UTF-8)."""
+    """Config dir non UTF-8 absent : meme refus, sans citer le chemin."""
     config = monde.srv / "absent\udcff"
     code, out, err = _main_sans_capsys(
         monkeypatch, arguments(monde, **{"--config-dir": str(config)})
     )
     assert (code, out) == (1, "")
-    assert err.startswith("sophia : confiance du dossier non acceptee pour ")
-    assert "non UTF-8" not in err
+    assert err == "sophia : --config-dir : chemin non UTF-8\n"
+    assert "\udcff" not in err and "\\xff" not in err
     assert faux_moteur["exec"] == []
+
+
+@pytest.mark.parametrize(
+    "chemin",
+    ["", "relatif", "{outils}:relatif", ":{outils}"],
+    ids=["vide", "relatif", "entree-relative", "entree-vide"],
+)
+def test_un_path_relatif_ou_absent_est_refuse_sans_citer_le_path(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, chemin
+):
+    monkeypatch.setenv("PATH", chemin.format(outils=monde.outils))
+    assert main(arguments(monde)) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "sophia : PATH absent ou a entree relative\n"
+    assert "relatif" not in err and str(monde.outils) not in err
+    assert faux_moteur["exec"] == []
+
+
+def test_un_path_sans_claude_est_refuse_sans_citer_le_path(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    vide = monde.racine / "vide-PATH-MARQUE"
+    vide.mkdir()
+    monkeypatch.setenv("PATH", str(vide))
+    assert main(arguments(monde)) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "sophia : claude introuvable dans le PATH\n"
+    assert "MARQUE" not in err and str(vide) not in err
+    assert faux_moteur["exec"] == []
+
+
+def test_un_path_absent_de_l_environnement_est_refuse(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    monkeypatch.delenv("PATH")
+    assert main(arguments(monde)) == 1
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", "sophia : PATH absent ou a entree relative\n")
 
 
 def test_v0_3e2f_h2_temoin_des_valeurs_accentuees_valides_sont_acceptees(

@@ -98,6 +98,8 @@ from sophia.lanceur import (
     _Chemins,
     _Depassement,
     _Echeance,
+    _exiger_transmis_utf8,
+    _exiger_utf8,
     _exiger_verrou_designe,
     _revalider_sous_verrou,
     _verifier_chemins,
@@ -203,6 +205,11 @@ class CodeLecture(StrEnum):
     JETON = "jeton"
     VERSION = "version"
     MOTEUR_NON_LANCE = "moteur_non_lance"
+    # Ce que la preparation transmettrait au moteur ne s'encode pas en UTF-8 strict
+    # (`lanceur._exiger_transmis_utf8` : repertoire du Lecteur, environnement, locale
+    # transmise, moteur ; et l'interpreteur du crochet). Avant le verrou, aucun
+    # moteur lance.
+    ENCODAGE = "encodage"
     # L'appelant ignore SIGCHLD : le noyau recolterait le moteur seul et son code
     # de sortie serait perdu (`wait` en ECHILD rend 0). Systemique.
     SIGCHLD_IGNORE = "sigchld_ignore"
@@ -364,7 +371,14 @@ def preparer_lecteur(
     `PreparationLecteur.verrou` jusqu'a `os.close` par l'appelant. `managed` n'est
     pas lu ici : il est garde pour `lancer_lecteur`, qui le compare a chaque `-p`.
     `attente` va a `prendre_verrou` : un verrou encore tenu a son echeance est
-    `VERROU_TENU`, un verrou inutilisable `VERROU`. L'identite du config dir est
+    `VERROU_TENU`, un verrou inutilisable `VERROU`. Avant le verrou, le repertoire
+    du Lecteur, `commande`, l'environnement (`_exiger_transmis_utf8`) et
+    l'interpreteur du crochet (`sys.executable`) doivent s'encoder en UTF-8 strict,
+    sinon `ENCODAGE` ; le reste du profil s'encode parce que `lecture.lire_regulier`
+    decode les prompts en UTF-8 strict (un decodage assoupli rouvrirait H1-1), le
+    premier element de l'argv du `-p` (le moteur) passant par `commande`
+    (voir `_exiger_transmis_utf8`) ; l'encodage des fichiers, lui, est exige par les commandes
+    (`reprise`, `declenchement`), pas ici. L'identite du config dir est
     prise verrou tenu, avant la revalidation qui le reverifie (`config_identite`,
     illisible : `CHEMINS`) ; le jeton n'est pas lu ici.
     """
@@ -390,6 +404,17 @@ def preparer_lecteur(
         commande = construire_commande(environnement)
     except LancementRefuse as erreur:
         raise LectureRefusee(CodeLecture.MOTEUR_NON_LANCE) from erreur
+    # Le `-p` et `--version` tournent dans `chemins.lecteur` (`lancer_lecteur`, lu) ;
+    # le jeton, lu a chaque `-p`, n'est pas dans `environnement` ni controle ici.
+    # L'interpreteur du crochet entre dans le profil de chaque document
+    # (`commande_crochet`, appele sous verrou par `_lancer_lecteur_sous`, lu) : son
+    # encodage se juge ici, avant le verrou ; ses autres refus (`$`, chemin
+    # relatif) restent a `commande_crochet`, en `PROFIL` (H1-1, passe hostile 1).
+    try:
+        _exiger_transmis_utf8(chemins.lecteur, commande, environnement)
+        _exiger_utf8("interpreteur", sys.executable)
+    except LancementRefuse as erreur:
+        raise LectureRefusee(CodeLecture.ENCODAGE) from erreur
     try:
         verrou = prendre_verrou(chemins.lecteur, attente=attente)
     except VerrouTenu as erreur:
@@ -1503,6 +1528,7 @@ _ISSUES: dict[CodeLecture, Issue] = {
     CodeLecture.JETON: Issue.SYSTEMIQUE,
     CodeLecture.VERSION: Issue.SYSTEMIQUE,
     CodeLecture.MOTEUR_NON_LANCE: Issue.SYSTEMIQUE,
+    CodeLecture.ENCODAGE: Issue.SYSTEMIQUE,
     CodeLecture.SIGCHLD_IGNORE: Issue.SYSTEMIQUE,
     CodeLecture.MOTEUR_ARRETE: Issue.SYSTEMIQUE,
     CodeLecture.DOCUMENT_ILLISIBLE: Issue.SYSTEMIQUE,

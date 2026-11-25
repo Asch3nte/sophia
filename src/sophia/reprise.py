@@ -21,8 +21,11 @@ Codes de sortie (`Sortie`) : 0, vidage au bout, rapport sur stdout, stderr vide 
 1, refus ou panne (preparation refusee, exception hors refus, interruption, stdout
 indisponible), sans rapport, mais le vidage peut etre fait malgre ce code (stdout
 indisponible ou interrompu pendant l'ecriture : stdout peut porter un rapport
-tronque, voire entier apres une interruption, ne pas s'y fier) ; 2, arguments
-invalides, rien touche ; 3, verrou du Lecteur encore tenu a l'echeance, rien fait ;
+tronque, voire entier apres une interruption, ne pas s'y fier) ; encodage des
+fichiers non UTF-8 (`encodage des fichiers non UTF-8 (locale)`, controle avant les
+arguments : des arguments invalides rendent alors 1, pas 2), rien lu ni ecrit ; ce
+qui serait transmis au moteur non UTF-8 (`preparation refusee (encodage)`), aucun
+verrou ni moteur ; 2, arguments invalides, rien touche ; 3, verrou du Lecteur encore tenu a l'echeance, rien fait ;
 4, vidage arrete, rapport sur stdout. stderr : un message fixe
 `sophia-reprendre : ...`, jamais un chemin, ni le texte d'une exception ; un refus
 de preparation ou de vidage par son code (`CodeLecture`), une `OSError` par le nom
@@ -68,7 +71,7 @@ from sophia.depot import (
 )
 from sophia.disjonction import LancementRefuse
 from sophia.document import NOM_DOCUMENT
-from sophia.lanceur import _depot, _home
+from sophia.lanceur import _depot, _exiger_encodage_utf8, _home
 from sophia.lecteur_claude_code import (
     ARRETS_DU_TERMINAL,
     CodeLecture,
@@ -99,6 +102,8 @@ _OPTIONS = (
     "--quarantaine",
 )
 _CODE = re.compile(r"[a-z0-9_]+", re.ASCII)
+# Partage par `sophia-deposer` (`declenchement`).
+_ENCODAGE = "encodage des fichiers non UTF-8 (locale)"
 _AUCUN = "-"
 
 
@@ -197,6 +202,13 @@ def _chemins(analyseur: _Analyseur, options: argparse.Namespace) -> dict[str, Pa
 
 
 def _executer(arguments: Sequence[str] | None) -> int:
+    # Avant l'analyse d'argv, comme `lanceur.main` : sous un autre encodage, les
+    # refus « non UTF-8 » ne voient rien (`lanceur._exiger_encodage_utf8`). Message
+    # fixe, en ASCII : jamais le texte de l'exception.
+    try:
+        _exiger_encodage_utf8()
+    except LancementRefuse:
+        return _sortir(f"{_PROG} : {_ENCODAGE}", Sortie.REFUS)
     analyseur = _analyseur(_PROG, "Vide une fois la boite d'entree de Sophia.")
     chemins = _chemins(analyseur, analyseur.parse_args(arguments))
     return _vider_une_fois(

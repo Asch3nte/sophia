@@ -1,7 +1,8 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-24. **Etat present** : main@078521c (PR #88 fusionnee, lot cgroup livre ; plus aucun lot en cours) ; **la VM porte main@7827f42**
+> Mis a jour le 2026-11-24. **Etat present** : main@078521c (PR #88 fusionnee, lot cgroup livre) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/` ; #88 n'a touche que la doc EXPLOITATION, rien a redeployer).
+> **Un lot en cours : « Restes de V0-3e2 »** (branche `lot-restes-v0-3e2`, PR a ouvrir ; registre `sophia-restes-v0-3e2`).
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
@@ -146,7 +147,7 @@
       - **Q-F non** (decision de la personne) : la relecture ne filtre pas par `sessions_oubliees` ; a rouvrir avec l'outil de rotation du journal.
       - Residus documentes en EXPLOITATION §2.5 et §1 : frontiere UTF-8, fenetre `getcwd` -> `execve`, recouvrement de montage apres `fchdir` par root seul, refus de locales plus stricts que necessaire (`LC_ALL=UTF-8`, noms sans `.jeu`).
       - Constat `queued_command` sous Remote Control : a verifier, voir « Restes de V0-3c ».
-      - Hors lot, inscrits dans « Autres » : frontiere UTF-8/locale pour Lecteur et resumeur, messages citant un chemin, mode 0500 non documente, fixture de locale.
+      - Inscrits dans « Autres », livres par le lot « Restes de V0-3e2 » (branche, PR non fusionnee) : frontiere UTF-8/locale pour Lecteur et resumeur, messages citant un chemin, mode 0500, fixture de locale.
     - **Q-C `RESUME_MAX`** : la question des bornes est TRANCHEE (decision de la personne, 2026-11-21 ; lot « Resume trop
       long », FUSIONNE, PR #74, a06734f : resumeur 800 / 5x150, validation inchangee 2000 / 12x300). Reste ouvert : le nombre
       de souvenirs injectes par session, et la mesure de 3 a 5 vrais souvenirs (1 fait, 2026-11-21 : recit 782/800, pres de la borne du resumeur). **Geste de la personne** : garder ou oublier ce premier souvenir reel (`2026-11-20_3984a642-...json`, `sophia-oublier`, EXPLOITATION §3.13).
@@ -943,7 +944,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Residu F3 / heritage S3 (hors lot)** : apres un lien reussi, si la fermeture du temporaire ou le `fsync` du
   repertoire echoue et que le retrait (`unlink`) echoue aussi, le nom reste publie alors que l'appelant recoit `ECRITURE`
   (documente dans `magasin._lier_sortie`, « heritage, non corrige ici »). R7 (fermeture `os.close` en `finally`) aussi.
-- [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — un `rm -rf` seul ne la vide pas, il faut `chmod -R u+w` avant ; non traite.
+- [ ] **Banc de `tests/test_oubli.py` : memoire laissee en mode 0500 sous /tmp** — LIVRE sur la branche `lot-restes-v0-3e2`, PR non fusionnee (registre `sophia-restes-v0-3e2`) (remise du mode au teardown pour ce fichier ; les onze autres fichiers : entree SF6 ci-dessous). A archiver apres fusion.
+- [ ] **Voisin `lanceur.commande_crochet` : chemin en clair** (source : registre `sophia-restes-v0-3e2`) : le message `interpreteur introuvable : {sys.executable!r}` cite un chemin en clair, comme ceux traites par le lot. Non traite.
+- [ ] **Decision a la personne : `os.access(W_OK)` sur la memoire dans `sophia-resumer` AVANT l'appel au modele** (source : registre `sophia-restes-v0-3e2`) : memoire en 0500, le resume est paye puis perdu (`ECRITURE` errno 13 apres le modele). EXPLOITATION §2.5 dit « au suivi, decision de la personne » : cette entree en est le suivi. Non decide, non commence.
+- [ ] **Residu SF2 (C3 accepte, contrat ; source : registre `sophia-restes-v0-3e2`)** : un seul code `encodage` ne dit pas quelle variable corriger. Piste : detail ferme (locale / valeur / nom).
+- [ ] **Residu SF6 (source : registre `sophia-restes-v0-3e2`)** : onze autres fichiers de bancs posent des `chmod` 0o000/0o300/0o500 sans remise au teardown (memoire inodes /tmp : un `rm -rf` seul ne vide pas). Non traite.
+- [ ] **Residu H2-1 (C5, source : registre `sophia-restes-v0-3e2`)** : fenetre de renommage/lien d'un composant du cwd entre le dernier controle et le premier `getcwd` du moteur apres exec (resumeur, Lecteur, lanceur), par root ou le compte ; un `fchdir` ne la fermerait pas. Documente en EXPLOITATION §2.5.
+- [ ] **Residu H1-3 (C6, choix documente ; source : registre `sophia-restes-v0-3e2`)** : une locale UTF-8 sans `.jeu` (ex. `LC_ALL=hi_IN`) est refusee.
 - Atelier : construire une porte de mutation (aucune dans `.claude/project.json` ; V0-3e1 : toutes les
   passes adverses du lot ont note « porte : aucune », cibles `_rendre_memoire`, `_debut`, `journal._coherente` ;
   les bancs de V0-2a et de V0-2b1 ne sont pas verifies par mutation, hors retraits
@@ -969,11 +976,10 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
-- [ ] **Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** (hors lot, residu de V0-3e2 fusionne ; lot a part) : seul le lanceur de Sophia
-  les porte (`lanceur._exiger_encodage_utf8`, `_exiger_transmis_utf8`) ; `lecteur_claude_code` et `resumeur_claude_code` ne les appellent pas. Non commence.
-- [ ] **Messages preexistants qui citent un chemin en clair** (hors lot, residu de V0-3e2 fusionne) : `verifier_confiance_dossier`, `verifier_config_dir`, `construire_commande` (PATH en `repr`). Non commence.
-- [ ] **Mode 0500 non documente en EXPLOITATION §2.5** (hors lot, residu de V0-3e2 fusionne) : le comportement du repertoire de memoire en 0500 n'est pas decrit. Non commence.
-- [ ] **Dette de testabilite : fixture autouse de locale** pour les `main` lances en processus (hors lot, residu de V0-3e2 fusionne) : le refus de locale non UTF-8 depend de l'environnement du test. Non commence.
+- [ ] **Frontiere UTF-8 et refus de locale non UTF-8 pour le Lecteur et le resumeur** — LIVRE sur la branche `lot-restes-v0-3e2`, PR non fusionnee (registre `sophia-restes-v0-3e2`) : `lecteur_claude_code` et `resumeur_claude_code` appellent la garde ; residus a part ci-dessous (SF2, H1-3, H2-1). A archiver apres fusion.
+- [ ] **Messages preexistants qui citent un chemin en clair** — LIVRE sur la branche `lot-restes-v0-3e2`, PR non fusionnee (registre `sophia-restes-v0-3e2`) : resolu par le refus d'un `--config-dir` non UTF-8 et un PATH sans valeur ; textes de `verifier_confiance_dossier` / `verifier_config_dir` (D11/D15) gardes par decision. Voisin restant : entree `commande_crochet` ci-dessous. A archiver apres fusion.
+- [ ] **Mode 0500 non documente en EXPLOITATION §2.5** — LIVRE sur la branche `lot-restes-v0-3e2`, PR non fusionnee (registre `sophia-restes-v0-3e2`) : comportement documente en §2.5. Reste ouvert, a part : controle `W_OK` avant l'appel au modele (entree ci-dessous). A archiver apres fusion.
+- [ ] **Dette de testabilite : fixture autouse de locale** — LIVRE sur la branche `lot-restes-v0-3e2`, PR non fusionnee (registre `sophia-restes-v0-3e2`). A archiver apres fusion.
 - [ ] **Banc fragile (temporisation)** : `tests/test_souvenirs.py::test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet`
   a echoue une fois (« DID NOT RAISE KeyboardInterrupt ») sous charge (3 pytest concurrents) ; depend du moment
   d'arrivee du SIGINT auto-envoye. A faire.
