@@ -3,8 +3,8 @@
 > Mis a jour le 2026-12-01. **Etat present** : main@216dc9f (PR #89 a #92 fusionnees) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement de #90 et #91 a faire**
 > (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; voir « Autres »).
-> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) fusionne (PR #92, 216dc9f) ; prochain sous-lot I-1b, pas commence ;
-> I-1b..I-1g a faire ; registre `sophia-i1`.
+> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) fusionne (PR #92, 216dc9f) ; I-1b1 (pur) ECRIT sur la branche
+> `lot-i1b-projection-noms`, NON commite, NON fusionne, PR a ouvrir ; I-1b2 et I-1c..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
@@ -909,17 +909,29 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
   **Etat (2026-12-01)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`). **I-1a fusionne (PR #92, 216dc9f).**
-  **Prochain sous-lot : I-1b, pas commence** (nouvelle branche a creer depuis main) ; I-1b..I-1g a faire (ci-dessous).
+  **I-1b decoupe en I-1b1 et I-1b2.** **I-1b1 (pur) ECRIT, NON commite, NON fusionne** (branche `lot-i1b-projection-noms`, PR a ouvrir) :
+  `executant_reference.py`, `executant_noms.py`, `executant_rapport.py` + leurs bancs ; contrat revision 5, 4 passes adverses (C3 au plus).
+  I-1b2 et I-1c..I-1g a faire (ci-dessous).
   **Decisions de la personne du 2026-11-30** : noms de fichiers = references (R5) + noms valides par la personne (liste blanche,
   fichier root) ; racines = datasets NAS en NFS ro ; journal local + tire par le NAS ; declenchement par minuteur et rapport pousse
   en SessionStart. **Q-D (pools/services) non encore posee.**
   **Sous-lots restants (a faire) et ce que chacun herite d'I-1a** :
-  - **I-1b** (projection des noms + schema du rapport) : decision R5 + noms valides par la personne ; mesure M-f (ci-dessous) ;
-    points H1 non demontres a examiner : NFSv3 `nohide` (datasets enfants sous le meme `st_dev` : `du` les traverse, faux doublons)
-    et datasets `casesensitivity=insensitive` (cible hex ambigue).
+  - **I-1b1** (pur ; ECRIT sur `lot-i1b-projection-noms`, NON commite, NON fusionne, PR a ouvrir) : references (HMAC), noms approuves,
+    schema du rapport. **Hors modele de menace** (decision de la personne, 2026-12-01) : appelant Python hostile du meme processus.
+    **Residus d'I-1b1** : PR1 le decodeur ne connait pas les approbations (INV-7 repose sur le canal, a trancher en I-1e) ; PR2 un nom en double
+    d'un `lister` d'I-1a fait refuser le rapport entier (NFS non mesure : mesurer ou degrader en perte comptee) ; `decoder_rapport` n'impose pas
+    toutes les coherences causes/omis par operation ; un cadre appelant qui detient la cle HMAC n'est pas protege.
+  - **I-1b2** (a faire, apres I-1b1) : magasin de noms en octets + `sophia-noms` (imprime la ligne a ajouter au fichier root). **Decisions de
+    la personne (2026-12-01)** : retention = K=30 derniers releves ; approbation = octets exacts partout ; nom approuvable = UTF-8 strict,
+    `texte_admis`, <= 64 caracteres. Points H1 a examiner : NFSv3 `nohide` (datasets enfants sous le meme `st_dev` : faux doublons de `du`)
+    et `casesensitivity=insensitive` (cible hex ambigue, residu). Resolution ref -> `Cible` : SORTIE d'I-1b (C-1), au premier lot qui ouvrira
+    un canal de requete.
   - **I-1c** (journal de l'executant) : EF-7 a trancher AVANT le journal : `illisible` indifferencie (taille / encodage / JSON / doublon).
   - **I-1d** (point d'entree + fichier root) : CONTRAT EXIGE : le point d'entree ne survit jamais a une interruption (sortie du
     processus), ce qui rend sans objet les fenetres d'au plus 1 fd par interruption d'I-1a. Mesure M-e (montage soft, NAS coupe).
+    **Report d'I-1b** : lecture du fichier root et de la cle HMAC (geste root, 0400 sophia-exec, refus si absente) ; garde racine non nfs4
+    (mesure M-g proposee) ; `SECTIONS_GARANTIES` = 4 : I-1d peut borner le fichier root a 4 requetes (supprime PR5) ; I-1d ne garde pas la
+    cle dans un cadre consignable.
     Ne pas relever les bornes de `profondeur` sans re-verifier H2-1. **Question a la personne, avec Q-D, avant I-1d** : lire un
     instantane ZFS (`.zfs/snapshot/<dernier periodique>`) plutot que le dataset vivant (resultat coherent, H1-1 ferme a la source,
     au prix de la fraicheur).
@@ -933,10 +945,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   **Dettes d'I-1a** (registre, « Dettes de testabilite ») : aucune porte de mutation (mutants ponctuels a la main seulement) ;
   r4 (reutilisation d'inode) simule ; dettes `T-rev*` du registre (courses simulees par monkeypatch, bancs d'interruption
   par espion Python) : voir registre.
-- [ ] **Mesure M-f (pour I-1b)** — a faire : le champ `systemMessage` de la sortie d'un crochet SessionStart
+- [ ] **Mesure M-f (pour I-1e ; ne bloque qu'I-1e)** — a faire : le champ `systemMessage` de la sortie d'un crochet SessionStart
   s'affiche-t-il a la personne SANS entrer dans le contexte du modele, et s'affiche-t-il sous Remote Control (telephone) ?
   Si oui : afficher a la personne les noms nouveaux (ref -> nom) en debut de session, sans que Sophia les voie.
+  Verifier aussi la neutralisation des sequences de controle dans `systemMessage`.
   Source : registre `/home/aschnt/projets/registres/sophia-i1.md`, « Decisions de la personne ».
+- [ ] **Cadrage §4 (ligne du Veilleur, `docs/cadrage.md`) a reviser apres I-1b** — a faire : la ligne dit « filtrage ou references : a trancher en I-1 » ;
+  a ecrire « references + noms approuves » une fois I-1b fusionne.
 - [ ] **Memoire v2 : graphe de notes + infra, cadrage** — a faire, NON COMMENCE (demande de la
   personne, 2026-11-19 ; apres V0-3, avec I-1 ; par `expert-domaine`, questions posees a la
   personne une a une ; rien a coder avant le cadrage). Idee : memoire en notes Markdown liees
