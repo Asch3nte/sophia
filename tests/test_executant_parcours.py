@@ -697,7 +697,11 @@ def test_du_liens_durs_comptes_une_fois(tmp_path, racine):
     assert r.doublons == 2
     unique = _attendu_du(os.fsencode(d))
     assert r.taille_apparente == unique["app"]
-    assert r.taille_apparente < 4000 * 2  # jamais 3 x 4000
+    # Independant du systeme de fichiers : on retire la taille des repertoires
+    # (4096 sur ext4, ~0 sur tmpfs) ; le reste est le fichier, compte une fois.
+    rep = sum(os.lstat(p).st_size for p in (d, d / "x", d / "y"))
+    assert r.repertoires == 3
+    assert r.taille_apparente - rep == 4000  # ni 2 x 4000, ni 3 x 4000
     assert r.taille_disque == unique["disque"]
 
 
