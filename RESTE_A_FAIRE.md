@@ -1,10 +1,10 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-11-25. **Etat present** : main@854b1a2 (PR #89 et #90 fusionnees) ; **la VM porte main@7827f42**
-> (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement de #90 a faire**
-> (#90 touche du code : Lecteur, resumeur, lanceur ; voir « Autres »).
-> **Lot « Résidus » LIVRE sur la branche `lot-residus`, PR a ouvrir** (registre `sophia-residus` ; SF6, banc fragile `test_souvenirs`,
-> `tests.unites`, voisin `commande_crochet`, SF2, horloge a-d) ; ses entrees partent a l'archive apres fusion.
+> Mis a jour le 2026-12-01. **Etat present** : main@4a64a66 (PR #89, #90 et #91 fusionnees) ; **la VM porte main@7827f42**
+> (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement de #90 et #91 a faire**
+> (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; voir « Autres »).
+> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) livre sur la branche `lot-i1-lecture-infra`, PR a ouvrir, non fusionne ;
+> I-1b..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
@@ -84,7 +84,6 @@
       = {`typed`, `queued`} accepte ces lignes `user` ; seule la piece jointe `queued_command` (`_controler_piece_jointe`) est refusee (`FORME`)
       sans `origin.kind` non humain. Non mesure : si une session pilotee depuis le telephone ecrit aussi des pieces jointes `queued_command`
       (auquel cas `sophia-resumer` la refuserait entiere). A mesurer sur la transcription de la session 5d6ca613 (comptes de types de lignes seuls).
-    - **Dette d'outillage** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : la cle fourre-tout `src/sophia/` est retiree (3dc1962), chaque module porte `tests/test_definitions_neutres.py`, aucun orphelin de `src/` et `tests/`. Enonce d'origine : la carte `tests.unites` ne rattache pas les gardes transversales (ex. `tests/test_definitions_neutres.py`, liste des adaptateurs) a un nouveau module : faux negatif du delta vu au pre-push de V0-3c.
     - **(personne + agent de releve)** echantillon complementaire sur la VM : Remote Control
       (entrypoint, turnOrigin/promptSource/origin.kind), rewind, image collee, sous-agents,
       compaction auto et multiple, reponse AskUserQuestion, taille max ligne/fichier. Les
@@ -889,18 +888,58 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **V0-11 Backend et PWA, texte et fichiers** : backend Sophia derriere
   l'adaptateur moteur, PWA servie par `tailscale serve`, navigation et
   recherche dans les reponses, envoi de photos et de documents via le Lecteur,
-  validation humaine par bouton. Notifications Android : Web Push passe par les
+  validation humaine par bouton. Substitution, a l'affichage, des references ⟦ref⟧ par le nom reel
+  (noms de fichiers du Veilleur, I-1 decision R5), faite par l'interface sans modele, pour que la personne
+  voie et approuve les noms sans que le modele les voie (decision du 2026-11-30, registre `sophia-i1`). Notifications Android : Web Push passe par les
   serveurs de Google, contenu chiffre ; a confronter a l'invariant tailnet, ou a
   remplacer par une voie interne. Depend de V0-2 et V0-10.
+- [ ] **Analyse d'ergonomie de tous les outils de Sophia** — a faire, NON COMMENCE (demande de la personne, 2026-11-30) :
+  la personne ne doit jamais, ou presque, taper de commande particuliere (`sophia-reprendre`, `sophia-deposer`,
+  `sophia-resumer`, `sophia-oublier`, la future `sophia-noms --approuver`, gestes de validation...). Pistes a etudier :
+  boutons dans une UI (PWA V0-11 ; validation humaine par bouton y est deja prevue), declenchement par la conversation
+  avec validation humaine typee, crochets, autres solutions plus fluides — sans affaiblir les invariants (le modele ne
+  fait jamais l'action, garde-fous inchangeables par Sophia, texte tiers jamais au modele). Cadrage par `expert-domaine`
+  avant tout code ; a articuler avec V0-8 (canal de validation humaine) et V0-11.
 - **V0-12 Voix** : dictee et lecture a voix haute dans la PWA, faster-whisper
   sur le PC a GPU et Piper, qualite en francais a mesurer. Depend de V0-11.
 
 ### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — a faire, **juste apres V0-3**
+- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-01), branche `lot-i1-lecture-infra`, registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
-  A trancher dans le lot : noms de fichiers = texte tiers (filtre D10 ou references, R5).
+  **Etat (2026-12-01)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`).
+  **I-1a (noyau A0 pur : `src/sophia/executant_requete.py`, `src/sophia/executant_parcours.py`, bancs `tests/test_executant_requete.py`
+  et `tests/test_executant_parcours.py`) LIVRE sur la branche `lot-i1-lecture-infra`, PR a ouvrir, NON FUSIONNE** : 4 passes adverses
+  (budget releve de 2 a 4 par la personne ; echelle C2, C3, C3, C3) ; forme finale « registre sans masque » decidee par la personne le
+  2026-12-01. I-1b..I-1g : a faire (ci-dessous).
+  **Decisions de la personne du 2026-11-30** : noms de fichiers = references (R5) + noms valides par la personne (liste blanche,
+  fichier root) ; racines = datasets NAS en NFS ro ; journal local + tire par le NAS ; declenchement par minuteur et rapport pousse
+  en SessionStart. **Q-D (pools/services) non encore posee.**
+  **Sous-lots restants (a faire) et ce que chacun herite d'I-1a** :
+  - **I-1b** (projection des noms + schema du rapport) : decision R5 + noms valides par la personne ; mesure M-f (ci-dessous) ;
+    points H1 non demontres a examiner : NFSv3 `nohide` (datasets enfants sous le meme `st_dev` : `du` les traverse, faux doublons)
+    et datasets `casesensitivity=insensitive` (cible hex ambigue).
+  - **I-1c** (journal de l'executant) : EF-7 a trancher AVANT le journal : `illisible` indifferencie (taille / encodage / JSON / doublon).
+  - **I-1d** (point d'entree + fichier root) : CONTRAT EXIGE : le point d'entree ne survit jamais a une interruption (sortie du
+    processus), ce qui rend sans objet les fenetres d'au plus 1 fd par interruption d'I-1a. Mesure M-e (montage soft, NAS coupe).
+    Ne pas relever les bornes de `profondeur` sans re-verifier H2-1. **Question a la personne, avec Q-D, avant I-1d** : lire un
+    instantane ZFS (`.zfs/snapshot/<dernier periodique>`) plutot que le dataset vivant (resultat coherent, H1-1 ferme a la source,
+    au prix de la fraicheur).
+  - **I-1e** (poussee a Sophia, 3e objet SessionStart), **I-1f** (transport du journal hors VM, apres M-d) : herites du registre.
+  - **I-1g** (services VM puis pools NAS) : Q-D pas encore posee.
+  **Populations residuelles d'I-1a acceptees** (registre, « Populations residuelles ») :
+  - modification concurrente detectee au mieux seulement : cache d'attributs NFS, horodatage grossier, ancetre renomme ;
+  - montage lie du meme FS traverse (`du`) ;
+  - au plus 1 fd par interruption asynchrone, `MemoryError`, traceur, multi-fil ;
+  - `OSError` avec errno levee par un gestionnaire : comptee comme erreur.
+  **Dettes d'I-1a** (registre, « Dettes de testabilite ») : aucune porte de mutation (mutants ponctuels a la main seulement) ;
+  r4 (reutilisation d'inode) simule ; dettes `T-rev*` du registre (courses simulees par monkeypatch, bancs d'interruption
+  par espion Python) : voir registre.
+- [ ] **Mesure M-f (pour I-1b)** — a faire : le champ `systemMessage` de la sortie d'un crochet SessionStart
+  s'affiche-t-il a la personne SANS entrer dans le contexte du modele, et s'affiche-t-il sous Remote Control (telephone) ?
+  Si oui : afficher a la personne les noms nouveaux (ref -> nom) en debut de session, sans que Sophia les voie.
+  Source : registre `/home/aschnt/projets/registres/sophia-i1.md`, « Decisions de la personne ».
 - [ ] **Memoire v2 : graphe de notes + infra, cadrage** — a faire, NON COMMENCE (demande de la
   personne, 2026-11-19 ; apres V0-3, avec I-1 ; par `expert-domaine`, questions posees a la
   personne une a une ; rien a coder avant le cadrage). Idee : memoire en notes Markdown liees
@@ -930,6 +969,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Autres
 
+- [ ] **`tests/conftest.py` `rouvrir_arbre` recursif** (C6, constate a I-1a) : deborde au-dela d'~950 niveaux ; a rendre iteratif si d'autres bancs profonds arrivent.
 - [ ] **SF-B (C3, preexistant, hors lot)** : crochet signale par un processus de meme uid (SIGINT en rafale, demarrage < 50 ms, SIGTERM/SIGHUP/SIGKILL) -> code != 2 = outil permis sur PreToolUse ; non fermable dans le crochet ; le moteur lance les crochets detaches, sans tty. Source : registre.
 - [ ] **`lecteur_claude_code.py`** (`signal.pthread_sigmask(SIG_BLOCK, valid_signals())` dans la fonction qui pose le masque) : wrapper public alors que la docstring raisonne sur l'appel C `_signal.pthread_sigmask` (meme classe que H2-1) ; non analyse.
 - [ ] **Residu `attrape` de `_terminer`** : un finaliseur Python libere dans `main` lui-meme (POP_EXCEPT dans le `try`) peut tracer apres SIGINT (51/100 en synthetique) ; non atteint par les 5 commandes. Non promis par la docstring.
@@ -945,10 +985,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Residu F3 / heritage S3 (hors lot)** : apres un lien reussi, si la fermeture du temporaire ou le `fsync` du
   repertoire echoue et que le retrait (`unlink`) echoue aussi, le nom reste publie alors que l'appelant recoit `ECRITURE`
   (documente dans `magasin._lier_sortie`, « heritage, non corrige ici »). R7 (fermeture `os.close` en `finally`) aussi.
-- [ ] **Voisin `lanceur.commande_crochet` : chemin en clair** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : `commande_crochet` ne cite plus le chemin (`interpreteur : introuvable` / `chemin absolu attendu`), non UTF-8 = `EncodageRefuse` `interpreteur`. Enonce d'origine (source : registre `sophia-restes-v0-3e2`) : le message `interpreteur introuvable : {sys.executable!r}` cite un chemin en clair, comme ceux traites par le lot. Non traite.
 - [ ] **Decision a la personne : `os.access(W_OK)` sur la memoire dans `sophia-resumer` AVANT l'appel au modele** (source : registre `sophia-restes-v0-3e2`) : memoire en 0500, le resume est paye puis perdu (`ECRITURE` errno 13 apres le modele). EXPLOITATION §2.5 dit « au suivi, decision de la personne » : cette entree en est le suivi. Non decide, non commence.
-- [ ] **Residu SF2 (C3 accepte, contrat ; source : registre `sophia-restes-v0-3e2`)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : `lanceur.DetailEncodage` (StrEnum, categorie fermee, sans nom ni valeur) et `EncodageRefuse.detail`, porte par le Lecteur (`LectureRefusee`), le resumeur (`ResumeRefuse`) et les rendus reprendre/deposer/resumer. Enonce d'origine : un seul code `encodage` ne dit pas quelle variable corriger. Piste : detail ferme (locale / valeur / nom).
-- [ ] **Residu SF6 (source : registre `sophia-restes-v0-3e2`)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : filet autouse `arbres_temporaires_rouverts` (`tests/conftest.py`, remet 0700 sur tout `tmp_path`, sans suivre les liens), prouve par `tests/test_conftest_arbres.py` ; inodes /tmp apres suite complete : 2 %. Enonce d'origine : onze autres fichiers de bancs posent des `chmod` 0o000/0o300/0o500 sans remise au teardown (memoire inodes /tmp : un `rm -rf` seul ne vide pas). Non traite.
 - [ ] **Residu H2-1 (C5, source : registre `sophia-restes-v0-3e2`)** : fenetre de renommage/lien d'un composant du cwd entre le dernier controle et le premier `getcwd` du moteur apres exec (resumeur, Lecteur, lanceur), par root ou le compte ; un `fchdir` ne la fermerait pas. Documente en EXPLOITATION §2.5.
 - [ ] **Residu H1-3 (C6, choix documente ; source : registre `sophia-restes-v0-3e2`)** : une locale UTF-8 sans `.jeu` (ex. `LC_ALL=hi_IN`) est refusee.
 - [ ] **EF-2 (C5, preexistant, commit 5df7211 ; source : registre `sophia-residus`)** : `reporter_oublis.main` (`except BaseException`) dit « interrompu, des oublis ont pu etre reportes, relancer » pour des echecs qui ne sont pas des interruptions (ex. `OSError` du `os.close` de `journal.ecrire`). Code 1, non silencieux, mais cause illisible et mot faux. Non corrige.
@@ -973,22 +1010,13 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - **Managed lu seulement sous le nom `managed-settings.json`** : que le moteur ne lise
   que ce nom (pas de `managed-settings.d/` ni autre) n'est **pas verifie**, la procedure
   §3.2 le suppose (prose bornee dans `docs/EXPLOITATION.md`).
-- **Horloge (residu a)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : `main` et `_calculer` de `crochet_claude_code` exposent `horodater`, bancs a 3 arguments. Enonce d'origine : `crochet_claude_code.main`/`_calculer` n'exposent pas `horodater` (bancs `tests/test_crochet_session.py:1753,1768` a 2 arguments) ; les bancs en sous-processus, dont celui du lecteur (`tests/test_lecteur_claude_code.py` ~l.3017, deja immunise), restent sur l'horloge reelle.
-- **Horloge (residu b)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : aucun changement de production (`tcs.session` transmet `**kw`) ; `horodater` fixe, regex retiree. Enonce d'origine : `tests/test_crochet_memoire.py:1198` normalise `t` par regex ; desserrable par `horodater=` (si `tcs.session` transmet `**kw`).
-- **Horloge (residu c)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : `reporter_oublis` construit la ligne avant d'ecrire ; refus dedie `ligne d'oubli non construite`, banc des horloges qui levent. Enonce d'origine : message vague « interrompu, des oublis ont pu etre reportes » de `reporter_oublis.main` quand l'horloge echoue ; aucun banc S3 cote report.
-- **Horloge (residu d)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : prod juste (`horodatage_de_secours`), banc ajoute pour le `close` en `OSError` (SessionStart et PreToolUse). Enonce d'origine : chemin `close` en echec avec horloge a etat (la ligne primaire reussit puis `_journaliser_erreur` rappelle l'horloge) non couvert.
 
 - **(Q8) Commande pour la personne : lire un texte du magasin par sa reference `ref_*`** (hors 2b2b ; non commence).
 - **Archive / rotation des anciennes sorties** avant 10 000 entrees (`TROP_ENTREES` : rien rendu au-dela) ; non commence.
 - **Hors lot (V0-3d1)** : `/srv/sophia/config/.sophia-jeton` absent sur la VM (auth par les
   identifiants du config dir).
-- [ ] **Banc fragile (temporisation)** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : `pthread_kill` vers le fil courant et etat SIGINT pose par le banc ; cause de l'echec d'origine non reproduite (0/600). Enonce d'origine : `tests/test_souvenirs.py::test_une_interruption_juste_apres_le_lien_laisse_le_nom_publie_et_complet`
-  a echoue une fois (« DID NOT RAISE KeyboardInterrupt ») sous charge (3 pytest concurrents) ; depend du moment
-  d'arrivee du SIGINT auto-envoye. A faire.
 - [ ] **Decision : garde permanent contre les fd fermes par le GC entre bancs** (sonde mesuree ~7,7 ms/banc, ~70 s
   sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
-- [ ] **Delta de test escalade en suite complete par V0-3e2** — LIVRE sur la branche `lot-residus`, PR a ouvrir (registre `sophia-residus`) — a archiver apres fusion : constat V0-3e2 perime (corrige par 3dc1962, la cle fourre-tout `src/sophia/` a ete retiree) ; `.gitignore` en `ignorer`, `.python-version` et `tests/conftest.py` en `tout_si`, `tests/test_conftest_arbres.py` rattache ; le delta n'escalade plus. Enonce d'origine (cible `tests/`, 22 fichiers ; lot fusionne, PR #64) :
-  verifier `tests.unites` du manifeste `.claude/project.json` (voir aussi la dette « `tests.unites` trop large »). A faire.
 - [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
   - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
 - [ ] **Residu du banc des ecrivains continus (lot « Banc ecrivains et fuite de fd », fusionne, PR #81, 9b8c529)** : sur CI tres lente, un appel sans aucune ligne ecrite pendant l'appel saute au lieu d'echouer (seulement si la duree est dans la borne) ; et la non-famine reste indiscernable d'un CPU tres sature (marge `ATTENTE_VERROU_S / 2`). A surveiller en CI.
@@ -997,7 +1025,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Redeploiement VM de main@854b1a2 (PR #90)** — A FAIRE, geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair). Apres redeploiement : mettre ici l'etat reel de la VM.
+- [ ] **Redeploiement VM de main@4a64a66 (PR #90 et #91)** — A FAIRE, geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair) ; #91 (lot « Résidus ») aussi (lanceur : `commande_crochet` et `DetailEncodage`, crochet `crochet_claude_code`, `reporter_oublis`, `reprise`, `resumer`). Apres redeploiement : mettre ici l'etat reel de la VM.
 - [ ] **Geste root §3.15 a poser sur la VM** (drop-in `Defaults>sophia pam_service=sudo-i`, EXPLOITATION §3.15) — A FAIRE, geste de la personne ; ferme C2 (gel `cgroup.freeze`). Source : registre `sophia-cgroup-i`.
 - [ ] **Idee ouverte (lot cgroup)** : option (b), garde dans le code de `sophia-deposer` (defense en profondeur) ; non retenue par la personne, possible plus tard.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`
