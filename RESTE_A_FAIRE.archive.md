@@ -550,3 +550,7 @@
 ### Autres (sous « Restes de V0-3c ») — archivé le 2026-11-30
 
 - ~~**Dette d'outillage** : la cle fourre-tout `src/sophia/` est retiree (3dc1962), chaque module porte `tests/test_definitions_neutres.py`, aucun orphelin de `src/` et `tests/`. Enonce d'origine : la carte `tests.unites` ne rattache pas les gardes transversales (ex. `tests/test_definitions_neutres.py`, liste des adaptateurs) a un nouveau module : faux negatif du delta vu au pre-push de V0-3c.~~ ✅ **fait** (2026-11-25) — lot « Résidus », PR #91, merge 4a64a66 (commit 715a7a2)
+
+### Cadrage : capacite d'agir sur l'infrastructure / I-1 Lecture seule de l'infra — sous-lot I-1a archive le 2026-12-01
+
+- ~~**I-1a (noyau A0 pur : `src/sophia/executant_requete.py`, `src/sophia/executant_parcours.py`, bancs `tests/test_executant_requete.py` et `tests/test_executant_parcours.py`)** : 4 passes adverses (budget releve de 2 a 4 par la personne ; echelle C2, C3, C3, C3) ; forme finale « registre sans masque » decidee par la personne le 2026-12-01.~~ ✅ **fait** (2026-12-01) — PR #92 fusionnee dans main (merge 216dc9f), incluant 40065cd (test `test_du_liens_durs_comptes_une_fois` independant de la taille des repertoires, CI ext4). L'entree I-1 parente reste ouverte (I-1b..I-1g).

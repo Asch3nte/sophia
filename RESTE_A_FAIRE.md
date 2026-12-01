@@ -1,9 +1,9 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-01. **Etat present** : main@4a64a66 (PR #89, #90 et #91 fusionnees) ; **la VM porte main@7827f42**
+> Mis a jour le 2026-12-01. **Etat present** : main@216dc9f (PR #89 a #92 fusionnees) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement de #90 et #91 a faire**
 > (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; voir « Autres »).
-> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) livre sur la branche `lot-i1-lecture-infra`, PR a ouvrir, non fusionne ;
+> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) fusionne (PR #92, 216dc9f) ; prochain sous-lot I-1b, pas commence ;
 > I-1b..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
@@ -905,14 +905,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-01), branche `lot-i1-lecture-infra`, registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
+- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-01) ; I-1a fusionne (PR #92, branche `lot-i1-lecture-infra` fusionnee), registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
-  **Etat (2026-12-01)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`).
-  **I-1a (noyau A0 pur : `src/sophia/executant_requete.py`, `src/sophia/executant_parcours.py`, bancs `tests/test_executant_requete.py`
-  et `tests/test_executant_parcours.py`) LIVRE sur la branche `lot-i1-lecture-infra`, PR a ouvrir, NON FUSIONNE** : 4 passes adverses
-  (budget releve de 2 a 4 par la personne ; echelle C2, C3, C3, C3) ; forme finale « registre sans masque » decidee par la personne le
-  2026-12-01. I-1b..I-1g : a faire (ci-dessous).
+  **Etat (2026-12-01)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`). **I-1a fusionne (PR #92, 216dc9f).**
+  **Prochain sous-lot : I-1b, pas commence** (nouvelle branche a creer depuis main) ; I-1b..I-1g a faire (ci-dessous).
   **Decisions de la personne du 2026-11-30** : noms de fichiers = references (R5) + noms valides par la personne (liste blanche,
   fichier root) ; racines = datasets NAS en NFS ro ; journal local + tire par le NAS ; declenchement par minuteur et rapport pousse
   en SessionStart. **Q-D (pools/services) non encore posee.**
