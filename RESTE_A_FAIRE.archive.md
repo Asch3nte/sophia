@@ -554,3 +554,7 @@
 ### Cadrage : capacite d'agir sur l'infrastructure / I-1 Lecture seule de l'infra — sous-lot I-1a archive le 2026-12-01
 
 - ~~**I-1a (noyau A0 pur : `src/sophia/executant_requete.py`, `src/sophia/executant_parcours.py`, bancs `tests/test_executant_requete.py` et `tests/test_executant_parcours.py`)** : 4 passes adverses (budget releve de 2 a 4 par la personne ; echelle C2, C3, C3, C3) ; forme finale « registre sans masque » decidee par la personne le 2026-12-01.~~ ✅ **fait** (2026-12-01) — PR #92 fusionnee dans main (merge 216dc9f), incluant 40065cd (test `test_du_liens_durs_comptes_une_fois` independant de la taille des repertoires, CI ext4). L'entree I-1 parente reste ouverte (I-1b..I-1g).
+
+### Cadrage : capacite d'agir sur l'infrastructure — archive le 2026-12-03
+
+- ~~**I-1b1** (pur ; references (HMAC), noms approuves, schema du rapport ; `executant_reference.py`, `executant_noms.py`, `executant_rapport.py` + bancs ; contrat revision 5, 4 passes adverses, C3 au plus). Hors modele de menace (decision de la personne, 2026-12-01) : appelant Python hostile du meme processus.~~ ✅ **fait** (2026-12-01) — PR #94, merge e8022c2 (commit d4ada13). Residus d'I-1b1 (PR1, PR2, coherences de `decoder_rapport`, cadre appelant detenteur de la cle) restes ouverts dans RESTE_A_FAIRE.md.
