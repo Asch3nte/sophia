@@ -1,16 +1,16 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-01. **Etat present** : main@216dc9f (PR #89 a #92 fusionnees) ; **la VM porte main@7827f42**
+> Mis a jour le 2026-12-03. **Etat present** : main@e8022c2 (PR #89 a #94 fusionnees) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement de #90 et #91 a faire**
 > (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; voir « Autres »).
-> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (noyau pur) fusionne (PR #92, 216dc9f) ; I-1b1 (pur) ECRIT sur la branche
-> `lot-i1b-projection-noms`, NON commite, NON fusionne, PR a ouvrir ; I-1b2 et I-1c..I-1g a faire ; registre `sophia-i1`.
+> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (PR #92) et I-1b1 (PR #94, e8022c2) fusionnes ; **I-1b2 ECRIT** sur
+> `lot-i1b2-magasin-noms` (2026-12-03), relectures faites (normale, echecs silencieux, 1 passe adverse : C5 au plus), PR a ouvrir, NON fusionne ; I-1c..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
 > V0-3 reste EN COURS (mesures et restes). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
-> du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; banc instable `test_arrets_du_terminal` (voir « Autres »).
+> du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; bancs instables `test_arrets_du_terminal` et `test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas` (voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -905,33 +905,39 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-01) ; I-1a fusionne (PR #92, branche `lot-i1-lecture-infra` fusionnee), registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
+- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-03) ; I-1a fusionne (PR #92, branche `lot-i1-lecture-infra` fusionnee) ; I-1b1 fusionne (PR #94), registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
-  **Etat (2026-12-01)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`). **I-1a fusionne (PR #92, 216dc9f).**
-  **I-1b decoupe en I-1b1 et I-1b2.** **I-1b1 (pur) ECRIT, NON commite, NON fusionne** (branche `lot-i1b-projection-noms`, PR a ouvrir) :
-  `executant_reference.py`, `executant_noms.py`, `executant_rapport.py` + leurs bancs ; contrat revision 5, 4 passes adverses (C3 au plus).
-  I-1b2 et I-1c..I-1g a faire (ci-dessous).
+  **Etat (2026-12-03)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`). **I-1a fusionne (PR #92, 216dc9f).**
+  **I-1b decoupe en I-1b1 (fusionne, PR #94, e8022c2) et I-1b2 (ECRIT sur `lot-i1b2-magasin-noms`, relectures faites, PR a ouvrir, NON fusionne).**
+  I-1c..I-1g a faire (ci-dessous).
   **Decisions de la personne du 2026-11-30** : noms de fichiers = references (R5) + noms valides par la personne (liste blanche,
   fichier root) ; racines = datasets NAS en NFS ro ; journal local + tire par le NAS ; declenchement par minuteur et rapport pousse
   en SessionStart. **Q-D (pools/services) non encore posee.**
   **Sous-lots restants (a faire) et ce que chacun herite d'I-1a** :
-  - **I-1b1** (pur ; ECRIT sur `lot-i1b-projection-noms`, NON commite, NON fusionne, PR a ouvrir) : references (HMAC), noms approuves,
-    schema du rapport. **Hors modele de menace** (decision de la personne, 2026-12-01) : appelant Python hostile du meme processus.
-    **Residus d'I-1b1** : PR1 le decodeur ne connait pas les approbations (INV-7 repose sur le canal, a trancher en I-1e) ; PR2 un nom en double
+  - **Residus d'I-1b1 (ouverts)** : PR1 le decodeur ne connait pas les approbations (INV-7 repose sur le canal, a trancher en I-1e) ; PR2 un nom en double
     d'un `lister` d'I-1a fait refuser le rapport entier (NFS non mesure : mesurer ou degrader en perte comptee) ; `decoder_rapport` n'impose pas
     toutes les coherences causes/omis par operation ; un cadre appelant qui detient la cle HMAC n'est pas protege.
-  - **I-1b2** (a faire, apres I-1b1) : magasin de noms en octets + `sophia-noms` (imprime la ligne a ajouter au fichier root). **Decisions de
-    la personne (2026-12-01)** : retention = K=30 derniers releves ; approbation = octets exacts partout ; nom approuvable = UTF-8 strict,
-    `texte_admis`, <= 64 caracteres. Points H1 a examiner : NFSv3 `nohide` (datasets enfants sous le meme `st_dev` : faux doublons de `du`)
-    et `casesensitivity=insensitive` (cible hex ambigue, residu). Resolution ref -> `Cible` : SORTIE d'I-1b (C-1), au premier lot qui ouvrira
-    un canal de requete.
+  - **I-1b2** (ECRIT sur `lot-i1b2-magasin-noms`, 2026-12-03 ; relectures faites : normale, echecs silencieux, 1 passe adverse (C5 au plus, regle d'arret) ; PR a ouvrir ; NON fusionne) :
+    livre = magasin des noms en octets (`src/sophia/executant_magasin_noms.py`) + commande `sophia-noms` (`src/sophia/noms.py`, entree `sophia-noms` de
+    `pyproject.toml` ; imprime la ligne a ajouter au fichier root). **Decisions de la personne du 2026-12-03** : Q-P1 rendu STRICT seul
+    (`rendu_terminal` + hex), a rouvrir si l'usage est penible (repli visuel du terminal : composant parent <= 255 o, ligne `nom` repliee
+    sous 68 colonnes) ; Q-P2 fichier corrompu = ECHEC FERME (le magasin refuse jusqu'au retrait root) ; Q-P3 `sudo -u sophia-exec`, sans groupe de lecture.
+    Resolution ref -> `Cible` : SORTIE d'I-1b (C-1), au premier lot qui ouvrira un canal de requete. Residus d'I-1b2 : voir « Report d'I-1b » (I-1d).
   - **I-1c** (journal de l'executant) : EF-7 a trancher AVANT le journal : `illisible` indifferencie (taille / encodage / JSON / doublon).
   - **I-1d** (point d'entree + fichier root) : CONTRAT EXIGE : le point d'entree ne survit jamais a une interruption (sortie du
     processus), ce qui rend sans objet les fenetres d'au plus 1 fd par interruption d'I-1a. Mesure M-e (montage soft, NAS coupe).
     **Report d'I-1b** : lecture du fichier root et de la cle HMAC (geste root, 0400 sophia-exec, refus si absente) ; garde racine non nfs4
     (mesure M-g proposee) ; `SECTIONS_GARANTIES` = 4 : I-1d peut borner le fichier root a 4 requetes (supprime PR5) ; I-1d ne garde pas la
     cle dans un cadre consignable.
+    **Residus d'I-1b2 reportes ici (I-1d, sauf mention)** : creation du repertoire du magasin (geste root : `sophia-exec` 0700, disque local,
+    disjoint des racines, hors arbre de `sophia`) ; `anterieur` permanent apres un releve date du futur (la purge ne tourne qu'apres un rangement
+    reussi : blocage jusqu'au geste root, meme forme pour corrompu/collision ; eventuel refus d'un releve futur par l'executant) ; drop-in PAM
+    couvrant `sudo -u sophia-exec` sans `-i` (INV-13 viole sinon par la commande documentee) ; mesure sur la VM du `tcflush` de `--approuver` sous
+    sudo `use_pty` ; stderr de `--approuver` jamais capte au journal (INV-9 ; sudoers sans `log_output`, et I-1c ne journalise jamais ce flux) ;
+    budget de temps de l'executant (INV-15 ; ~3 s a 30 fichiers pleins, ~6 s a 60) ; ordre « `ranger_noms` reussi avant publication » et sort du
+    rapport sur purge/occupe/anterieur ; procedure d'approbation dans EXPLOITATION avec controle de doublon avant collage (un doublon dans le
+    fichier root fait refuser `decoder_noms_approuves` ; `sophia-noms` ne lit pas ce fichier).
     Ne pas relever les bornes de `profondeur` sans re-verifier H2-1. **Question a la personne, avec Q-D, avant I-1d** : lire un
     instantane ZFS (`.zfs/snapshot/<dernier periodique>`) plutot que le dataset vivant (resultat coherent, H1-1 ferme a la source,
     au prix de la fraicheur).
@@ -951,7 +957,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   Verifier aussi la neutralisation des sequences de controle dans `systemMessage`.
   Source : registre `/home/aschnt/projets/registres/sophia-i1.md`, « Decisions de la personne ».
 - [ ] **Cadrage §4 (ligne du Veilleur, `docs/cadrage.md`) a reviser apres I-1b** — a faire : la ligne dit « filtrage ou references : a trancher en I-1 » ;
-  a ecrire « references + noms approuves » une fois I-1b fusionne.
+  a ecrire « references + noms approuves » une fois I-1b fusionne (I-1b ne l'est qu'apres I-1b2 : toujours ouvert).
 - [ ] **Memoire v2 : graphe de notes + infra, cadrage** — a faire, NON COMMENCE (demande de la
   personne, 2026-11-19 ; apres V0-3, avec I-1 ; par `expert-domaine`, questions posees a la
   personne une a une ; rien a coder avant le cadrage). Idee : memoire en notes Markdown liees
@@ -1029,6 +1035,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   identifiants du config dir).
 - [ ] **Decision : garde permanent contre les fd fermes par le GC entre bancs** (sonde mesuree ~7,7 ms/banc, ~70 s
   sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
+- [ ] **Banc instable sous charge : `tests/test_executant_parcours.py::test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas`** (banc d'I-1a ; constat 2026-12-03 a la porte pre-commit en suite complete : 12503 reussis, 1 echec, 442 s) — sous-processus tue par son propre SIGALRM (rc -14) : alarme interne du script `_SCRIPT_ATTENTE` (boucle de 3 s). Rejoue seul 5/5 vert (0,66 s). A rendre robuste a la charge (marge de l'alarme ou mesure par compteur plutot que par duree). Details : registre `sophia-i1`, « I-1b2 — Porte pre-commit au commit ».
 - [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
   - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
 - [ ] **Residu du banc des ecrivains continus (lot « Banc ecrivains et fuite de fd », fusionne, PR #81, 9b8c529)** : sur CI tres lente, un appel sans aucune ligne ecrite pendant l'appel saute au lieu d'echouer (seulement si la duree est dans la borne) ; et la non-famine reste indiscernable d'un CPU tres sature (marge `ATTENTE_VERROU_S / 2`). A surveiller en CI.

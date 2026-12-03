@@ -15,6 +15,7 @@ sophia-reprendre = "sophia.reprise:point_d_entree"
 sophia-oublier = "sophia.oubli:point_d_entree"
 sophia-reporter-oublis = "sophia.reporter_oublis:point_d_entree"
 sophia-resumer = "sophia.resumer:point_d_entree"
+sophia-noms = "sophia.noms:point_d_entree"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
