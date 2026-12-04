@@ -9,7 +9,10 @@ l'executant : `politique.ClasseAction` reste la taxonomie des outils du moteur.
 La requete est une entree tierce : JSON strict (`sortie_lecteur.decoder_strict`),
 objet ferme, refus a motif enumere (`Refus`). Une `RequeteRefusee` ne porte que des
 valeurs enumerees, et aucun `raise` n'est ecrit dans un `except` : elle n'enchaine
-pas l'exception d'origine, dont le message ou `filename` porterait l'entree.
+pas l'exception d'origine, dont le message ou `filename` porterait l'entree. Un
+refus `illisible` porte en plus `rejet`, le `CodeRejet` qui le distingue (JSON non
+strict, ou ecart au schema ferme) : `illisible` reste un seul motif pour le rapport,
+le journal de l'executant en garde la cause (EF-7, registre I-1c).
 
 La racine n'est ici qu'un identifiant ; l'appelant la resout en descripteur
 (`executant_parcours.executer`). La cible se designe par ses composants en octets,
@@ -25,7 +28,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 
-from sophia.sortie_lecteur import Grammaire, SortieRejetee, decoder_strict
+from sophia.sortie_lecteur import CodeRejet, Grammaire, SortieRejetee, decoder_strict
 
 
 class OperationA0(StrEnum):
@@ -113,13 +116,20 @@ def categorie(erreur: OSError) -> CategorieErreur:
 
 class RequeteRefusee(Exception):
     """Requete refusee. `categorie` accompagne `CIBLE_INACCESSIBLE`, et lui seul ;
-    jamais une categorie de `REFUS_FATAL`.
+    jamais une categorie de `REFUS_FATAL`. `rejet` n'accompagne qu'`ILLISIBLE`, qui
+    peut aussi s'en passer (refus construit a la main) ; `decoder_requete` le pose
+    toujours. `str(e)` ne dit que le motif.
 
-    `args` vaut `(motif, categorie)` : `copy` et `pickle` reconstruisent l'exception
-    par `RequeteRefusee(*args)`.
+    `args` vaut `(motif, categorie, rejet)` : `copy` et `pickle` reconstruisent
+    l'exception par `RequeteRefusee(*args)`.
     """
 
-    def __init__(self, motif: Refus, categorie: CategorieErreur | None = None) -> None:
+    def __init__(
+        self,
+        motif: Refus,
+        categorie: CategorieErreur | None = None,
+        rejet: CodeRejet | None = None,
+    ) -> None:
         if not isinstance(motif, Refus):
             raise TypeError("motif hors enumeration")
         if (motif is Refus.CIBLE_INACCESSIBLE) != isinstance(
@@ -128,9 +138,14 @@ class RequeteRefusee(Exception):
             raise TypeError("une categorie accompagne cible_inaccessible, et lui seul")
         if categorie in REFUS_FATAL:
             raise TypeError("une categorie fatale refuse par son propre motif")
-        super().__init__(motif, categorie)
+        if rejet is not None and (
+            motif is not Refus.ILLISIBLE or not isinstance(rejet, CodeRejet)
+        ):
+            raise TypeError("un code de rejet accompagne illisible, et lui seul")
+        super().__init__(motif, categorie, rejet)
         self.motif = motif
         self.categorie = categorie
+        self.rejet = rejet
 
     def __str__(self) -> str:
         return f"requete refusee : {self.motif}"
@@ -202,10 +217,20 @@ def _conforme(grammaire: Grammaire, valeur: str) -> bool:
     return grammaire.motif.fullmatch(valeur) is not None
 
 
-def _motif_schema(donnees: object) -> Refus | None:
-    """Le premier refus du schema ferme, ou `None` si `donnees` s'y conforme."""
-    if type(donnees) is not dict or donnees.keys() != CHAMPS:
-        return Refus.ILLISIBLE
+def _motif_schema(donnees: object) -> tuple[Refus, CodeRejet | None] | None:
+    """Le premier refus du schema ferme et, pour `illisible`, son code de rejet ;
+    `None` si `donnees` s'y conforme.
+
+    Champ en trop avant champ manquant, comme `sortie_lecteur._valider_objet`
+    (`CHAMP_INCONNU` puis `CHAMP_MANQUANT`, lu le 2026-12-03) ; pas un objet :
+    `ENTREE`, choisi au cadrage I-1c (`_valider_objet` dit `TYPE`).
+    """
+    if type(donnees) is not dict:
+        return Refus.ILLISIBLE, CodeRejet.ENTREE
+    if not donnees.keys() <= CHAMPS:
+        return Refus.ILLISIBLE, CodeRejet.CHAMP_INCONNU
+    if donnees.keys() != CHAMPS:
+        return Refus.ILLISIBLE, CodeRejet.CHAMP_MANQUANT
     operation, racine, cible = (donnees[c] for c in ("operation", "racine", "cible"))
     # Un element de `cible` qui n'est pas une chaine est un defaut de type : `illisible`,
     # avant tout controle de valeur (contrat I-1a : ordre illisible, operation, racine, cible).
@@ -215,15 +240,15 @@ def _motif_schema(donnees: object) -> Refus | None:
         or type(cible) is not list
         or not all(type(c) is str for c in cible)
     ):
-        return Refus.ILLISIBLE
+        return Refus.ILLISIBLE, CodeRejet.TYPE
     if operation not in _OPERATIONS:
-        return Refus.OPERATION_HORS_GRAMMAIRE
+        return Refus.OPERATION_HORS_GRAMMAIRE, None
     if not _conforme(IDENTIFIANT_RACINE, racine):
-        return Refus.RACINE_INVALIDE
+        return Refus.RACINE_INVALIDE, None
     if len(cible) > COMPOSANTS_MAX or not all(
         _conforme(COMPOSANT_HEX, c) for c in cible
     ):
-        return Refus.CIBLE_INVALIDE
+        return Refus.CIBLE_INVALIDE, None
     return None
 
 
@@ -240,17 +265,21 @@ def decoder_requete(brut: str | bytes) -> Requete:
     `racine` conforme a `IDENTIFIANT_RACINE`, `cible` liste d'au plus
     `COMPOSANTS_MAX` chaines `COMPOSANT_HEX`. JSON strict d'au plus
     `TAILLE_MAX_REQUETE` caracteres ou octets.
+
+    Un refus `illisible` porte `rejet` : le `code` de la `SortieRejetee` de
+    `decoder_strict` tel quel, ou l'ecart au schema (`_motif_schema`). Jamais son
+    `chemin`.
     """
-    motif = None
+    refus = None
     donnees = None
     try:
         donnees = decoder_strict(brut, TAILLE_MAX_REQUETE)
-    except SortieRejetee:
-        motif = Refus.ILLISIBLE
-    if motif is None:
-        motif = _motif_schema(donnees)
-    if motif is not None:
-        raise RequeteRefusee(motif)
+    except SortieRejetee as erreur:
+        refus = Refus.ILLISIBLE, erreur.code
+    if refus is None:
+        refus = _motif_schema(donnees)
+    if refus is not None:
+        raise RequeteRefusee(refus[0], None, refus[1])
     return Requete(
         OperationA0(donnees["operation"]),
         donnees["racine"],
