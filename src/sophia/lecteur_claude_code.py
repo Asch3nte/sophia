@@ -1,12 +1,13 @@
 """Adaptateur Claude Code du lancement du Lecteur : un `-p` par document.
 
 Deux temps (registre V0-2b2b, SL4b1b1). `preparer_lecteur` verifie les chemins comme
-le lanceur, sans la confiance du dossier de Sophia (D2), et prend le verrou du
+le lanceur, sans la confiance du dossier de Sophia (D2 ; `lancer_lecteur` ne l'exige
+que pour remettre des reglages), et prend le verrou du
 repertoire du Lecteur ; il le rend tenu dans `PreparationLecteur.verrou`, que
 l'appelant libere par `os.close`. `lancer_lecteur` refait, a chaque document, les
 lectures qui fondent le lancement (chemins et verrou, reglages geres, settings du
-config dir, journal, document), reecrit le profil du Lecteur, relit la version du
-moteur, prend un repere du journal (`journal.reperer`), puis lance `-p` a arguments
+config dir, remis au rendu s'il en differe, journal, document), reecrit le profil du
+Lecteur, relit la version du moteur, prend un repere du journal (`journal.reperer`), puis lance `-p` a arguments
 fixes et rend les octets de stdout, ceux de stderr (bornes), le code de sortie et le
 repere, sans les interpreter. `accepter_sortie` les interprete (SL4b1b2b2) : enveloppe
 (`lire_enveloppe`), code de sortie, preuve de crochet, sortie deja publiee, octets du
@@ -100,9 +101,11 @@ from sophia.lanceur import (
     _Chemins,
     _Depassement,
     _Echeance,
+    _exiger_settings,
     _exiger_transmis_utf8,
     _exiger_utf8,
     _exiger_verrou_designe,
+    _lire_settings,
     _revalider_sous_verrou,
     _verifier_chemins,
     commande_crochet,
@@ -114,6 +117,8 @@ from sophia.lanceur import (
     lire_version_moteur,
     modifiable_par_le_compte,
     prendre_verrou,
+    remettre_settings,
+    verifier_confiance_dossier,
     verifier_version_moteur,
 )
 from sophia.magasin import (
@@ -394,7 +399,6 @@ def preparer_lecteur(
     prise verrou tenu, avant la revalidation qui le reverifie (`config_identite`,
     illisible : `CHEMINS`) ; le jeton n'est pas lu ici.
     """
-    settings = rendre_settings_utilisateur()
     try:
         chemins = _verifier_chemins(
             repertoire_execution,
@@ -405,7 +409,6 @@ def preparer_lecteur(
             sorties,
             depot=depot,
             home=home,
-            settings=settings,
         )
     except (LancementRefuse, OSError, ValueError) as erreur:
         raise LectureRefusee(CodeLecture.CHEMINS) from erreur
@@ -446,7 +449,7 @@ def preparer_lecteur(
             _identite_config(chemins.config),
             managed,
         )
-        _revalider(preparation, settings)
+        _revalider(preparation)
     except BaseException:
         os.close(verrou)
         raise
@@ -473,15 +476,19 @@ def lancer_lecteur(
     Le verrou de `preparation` est tenu par l'appelant et n'est jamais ferme ici ;
     le chef du moteur, seul, en herite (`_lancer`). Lectures d'abord, dans l'ordre du
     contrat : nom, chemins et verrou, reglages geres (egaux au rendu, a root, sans
-    ecriture du groupe ni des autres), settings du config dir (present, egal au
-    rendu, jamais ecrit), jeton (`lecture_jeton`, ci-dessous), journal
-    (`exiger_journal_protege`), document (conforme au depot). Puis le profil du
+    ecriture du groupe ni des autres), settings du config dir (present ; un contenu
+    different du rendu est garde a cote puis remplace, `lanceur.remettre_settings`,
+    sans rien sur stderr, si ce config dir porte la confiance du dossier de Sophia,
+    sinon `CONFIG` sans rien ecrire ; puis egal octet pour octet, sinon `CONFIG`), jeton
+    (`lecture_jeton`, ci-dessous), journal (`exiger_journal_protege`), document (conforme au depot). Puis le profil du
     Lecteur est reecrit pour `nom` seul (`--document` sur chaque crochet : toute
     lecture d'un autre document est refusee), et la version du moteur relue sur
     `preparation.commande[0]`, et enfin le repere du journal pris
     (`journal.reperer`, attributs lus sur le descripteur par
-    `lire_attributs_journal`) : son echec est `JOURNAL`. Le premier echec leve
-    `LectureRefusee`, sans lancer `-p` ; avant le profil, rien n'est ecrit.
+    `lire_attributs_journal`) : son echec est `JOURNAL`. settings.json est compare une
+    derniere fois juste avant `_lancer` (`CONFIG`). Le premier echec leve
+    `LectureRefusee`, sans lancer `-p` ; avant le profil, seuls
+    settings.json et la copie de son ancien contenu ont pu etre ecrits.
 
     Le jeton (`jeton.lire_jeton` par defaut) est lu une fois par appel, dans le config
     dir de `preparation.config_identite` : `JetonRefuse` (ou `OSError`) est `JETON`,
@@ -512,18 +519,21 @@ def lancer_lecteur(
         raise LectureRefusee(CodeLecture.DOCUMENT_NOM)
     chemins = preparation.chemins
     settings = rendre_settings_utilisateur()
-    _revalider(preparation, settings)
+    _revalider(preparation)
     _exiger_managed(preparation.managed if managed is None else managed)
     try:
-        attendu = settings.encode()
-        _, existant = _lire_sans_lien(
-            chemins.config / SETTINGS_UTILISATEUR, len(attendu)
-        )
-    except (OSError, ValueError) as erreur:
+        # Remettre plutot que tolerer : `_argv` ne borne pas les sources de reglages du
+        # `-p` (lu), ce fichier compte donc pour tout ce que ni l'argv ni le profil du
+        # Lecteur ne fixent (modele et mode, eux, y sont fixes, lu).
+        ancien = _lire_settings(chemins.config / SETTINGS_UTILISATEUR)
+        if ancien not in (None, settings.encode()):
+            # Un mauvais `--config-dir` designerait les reglages d'un autre usage. Exige
+            # ici seulement : sans ecart, le Lecteur se passe de la confiance (D2).
+            verifier_confiance_dossier(chemins.config, execution=chemins.execution)
+            remettre_settings(chemins.config, settings)
+        _exiger_settings(chemins.config, settings)
+    except (LancementRefuse, OSError, ValueError, MemoryError) as erreur:
         raise LectureRefusee(CodeLecture.CONFIG) from erreur
-    # Plus long que le rendu, il en differe : `ValueError` ci-dessus.
-    if existant != attendu:
-        raise LectureRefusee(CodeLecture.CONFIG)
     environnement = None
     try:
         environnement = _environnement_lecteur(preparation, lecture_jeton)
@@ -603,7 +613,7 @@ def _lancer_lecteur_sous(
     sortie_max: int,
 ) -> ResultatMoteur:
     """La suite de `lancer_lecteur` apres le jeton, sous `environnement` : journal,
-    document, profil, version, repere, `-p`."""
+    document, profil, version, repere, comparaison de settings.json, `-p`."""
     chemins = preparation.chemins
     try:
         exiger_journal_protege(
@@ -635,12 +645,17 @@ def _lancer_lecteur_sous(
         )
     except (LancementRefuse, OSError) as erreur:
         raise LectureRefusee(CodeLecture.VERSION) from erreur
-    # En dernier : les lignes d'autres sessions ecrites entre-temps restent hors de la
-    # fenetre de la preuve.
+    # Apres `--version` : les lignes d'autres sessions ecrites pendant sa duree restent
+    # hors de la fenetre de la preuve.
     try:
         repere = reperer(chemins.journal, lire_attributs=lire_attributs_journal)
     except (JournalIndisponible, JournalAltere, OSError) as erreur:
         raise LectureRefusee(CodeLecture.JOURNAL) from erreur
+    # `--version` a dure : settings.json a pu changer depuis la premiere comparaison.
+    try:
+        _exiger_settings(chemins.config, rendre_settings_utilisateur())
+    except LancementRefuse as erreur:
+        raise LectureRefusee(CodeLecture.CONFIG) from erreur
     stdout, code, stderr, stderr_tronque = _lancer(
         _argv(preparation.commande[0], chemins.lecteur, nom),
         environnement,
@@ -661,7 +676,7 @@ def _identite_config(config: Path) -> Identite:
         raise LectureRefusee(CodeLecture.CHEMINS) from erreur
 
 
-def _revalider(preparation: PreparationLecteur, settings: str) -> None:
+def _revalider(preparation: PreparationLecteur) -> None:
     """`_revalider_sous_verrou` sur les chemins, puis le verrou du Lecteur a part : un
     verrou remplace ou supprime est `VERROU` ; tout autre ecart, ou une lecture en
     echec, `CHEMINS`. A part, parce que `_revalider_sous_verrou` laisse passer la
@@ -673,7 +688,6 @@ def _revalider(preparation: PreparationLecteur, settings: str) -> None:
             preparation.chemins,
             depot=preparation.depot,
             home=preparation.home,
-            settings=settings,
         )
     except (LancementRefuse, OSError, ValueError) as erreur:
         raise LectureRefusee(CodeLecture.CHEMINS) from erreur

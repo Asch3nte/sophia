@@ -600,6 +600,61 @@ def test_reglages_projet_attendus():
     assert p["disableBypassPermissionsMode"] == "disable"
 
 
+def test_u1_le_profil_de_sophia_desactive_le_mode_auto():
+    for texte in (rendre_settings_projet(), rendre_settings_projet("sophia")):
+        p = json.loads(texte)["permissions"]
+        assert p["disableAutoMode"] == "disable"
+        # Les deux verrous qu'il accompagne restent en place.
+        assert p["defaultMode"] == "dontAsk"
+        assert p["disableBypassPermissionsMode"] == "disable"
+    fichiers = rendre_profil().fichiers_execution
+    ecrit = json.loads(fichiers[".claude/settings.json"])
+    assert ecrit["permissions"]["disableAutoMode"] == "disable"
+
+
+def test_u1_le_mode_auto_n_est_touche_nulle_part_ailleurs():
+    """Les reglages geres et utilisateur sont compares octet pour octet a ce qui est
+    pose sur la VM : une cle de plus y ferait refuser le lancement. Le Lecteur ne
+    recoit aucune session distante."""
+    lecteur = rendre_profil(principal="lecteur")
+    for texte in (
+        rendre_settings_projet("lecteur"),
+        rendre_settings_managed(),
+        rendre_settings_utilisateur(),
+        lecteur.settings_utilisateur,
+        *lecteur.fichiers_execution.values(),
+    ):
+        assert "AutoMode" not in texte
+
+
+def test_u1_le_profil_de_sophia_ferme_les_deux_entrees_a_distance():
+    """H1-2 et H1-3 : aucune autre session du compte ne lui parle, aucune session
+    distante ne s'ouvre sans l'option. Au premier niveau, avec ces types exacts."""
+    fichiers = rendre_profil().fichiers_execution
+    for texte in (
+        rendre_settings_projet(),
+        rendre_settings_projet("sophia"),
+        fichiers[".claude/settings.json"],
+    ):
+        reglages = json.loads(texte)
+        assert reglages["crossSessionInbound"] == "refuse"
+        assert reglages["remoteControlAtStartup"] is False
+
+
+def test_u1_les_entrees_a_distance_ne_sont_nommees_nulle_part_ailleurs():
+    lecteur = rendre_profil(principal="lecteur")
+    for texte in (
+        rendre_settings_projet("lecteur"),
+        rendre_settings_managed(),
+        rendre_settings_utilisateur(),
+        rendre_profil().settings_utilisateur,
+        lecteur.settings_utilisateur,
+        *lecteur.fichiers_execution.values(),
+    ):
+        assert "crossSessionInbound" not in texte
+        assert "remoteControlAtStartup" not in texte
+
+
 def test_le_reglage_agent_designe_un_agent_defini():
     assert projet()["agent"] in NOMS
 

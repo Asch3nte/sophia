@@ -566,3 +566,7 @@
 ### I-1 Lecture seule de l'infra (sous-lot I-1c) — archive le 2026-12-23
 
 - ~~**I-1c** (journal de l'executant) — ECRIT sur `lot-i1c-journal-executant` (2026-12-04), PR a ouvrir, **NON fusionne** : `src/sophia/executant_journal.py` + EF-7 (`rejet` sur `illisible`, `executant_requete.py`) + EXPLOITATION §3.16 ; relectures faites (normale, echecs silencieux, 1 passe adverse : aucun constat). Decisions de la personne du 2026-12-03 : QP-c1 `sophia-noms` non journalise ; QP-c2 fichier 0600 sophia-exec, tirage par `sudo -u sophia-exec` (I-1f). EF-7 n'est plus a trancher.~~ ✅ **fait** (2026-12-04) — PR #96, merge 8a06d07 (commit 08f12b1)
+
+### Autres — archive le 2026-12-24
+
+- ~~**Banc instable sous charge : `tests/test_executant_parcours.py::test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas`** (banc d'I-1a ; constat 2026-12-03 a la porte pre-commit en suite complete : 12503 reussis, 1 echec, 442 s) — sous-processus tue par son propre SIGALRM (rc -14) : alarme interne du script `_SCRIPT_ATTENTE` (boucle de 3 s). Rejoue seul 5/5 vert (0,66 s). A rendre robuste a la charge (marge de l'alarme ou mesure par compteur plutot que par duree). Details : registre `sophia-i1`, « I-1b2 — Porte pre-commit au commit ».~~ ✅ **fait** (2026-12-24) — PR #98 fusionnee (396ba5e) : `SIG_IGN` sur SIGALRM apres la boucle de `_SCRIPT_ATTENTE`
