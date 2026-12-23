@@ -1,11 +1,11 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-04. **Etat present** : main@e5c2c5a (PR #89 a #95 fusionnees) ; **la VM porte main@7827f42**
+> Mis a jour le 2026-12-23. **Etat present** : main@8a06d07 (PR #89 a #96 fusionnees) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement a faire**
-> (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; #92, #94, #95 apportent du code nouveau,
-> executant et `sophia-noms`, non deploye : le point d'entree est I-1d ; voir « Autres »).
-> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (PR #92), I-1b1 (PR #94) et I-1b2 (PR #95) fusionnes ; **I-1c ECRIT** sur
-> `lot-i1c-journal-executant` (2026-12-04), PR a ouvrir, **NON fusionne** ; I-1d..I-1g a faire ; registre `sophia-i1`.
+> (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; #92, #94, #95, #96 apportent du code nouveau,
+> executant, son journal et `sophia-noms`, non deploye : le point d'entree est I-1d ; voir « Autres »).
+> **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (PR #92), I-1b1 (PR #94), I-1b2 (PR #95) et I-1c (PR #96) fusionnes ;
+> **prochain sous-lot : I-1d** ; I-1d..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
@@ -700,6 +700,12 @@
 
 ## A faire
 
+- [ ] **Usage libre et fluide de Sophia : cadrage** — EN COURS (demande de la personne du 2026-12-23) : pouvoir discuter et travailler
+  sur des fichiers aussi librement qu'avec Claude Code ; inclut la connexion a Source Library (MCP, lecture seule) et des exercices de
+  gematria. Changement de perimetre (Sophia n'a aujourd'hui que le droit DELEGUER, `src/sophia/agents.py`) : rien a coder avant
+  validation explicite du cadrage. Brouillon : `/home/aschnt/projets/registres/sophia-usage-libre.md`. L'ordre par rapport a I-1d n'est
+  PAS encore tranche par la personne.
+
 ### v0 — lots (`docs/cadrage.md` §7)
 
 Ordre : V0-1, puis V0-2, puis V0-3 / V0-6 / V0-7 / V0-8 dans l'ordre voulu ;
@@ -906,11 +912,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 
 ### Cadrage : capacite d'agir sur l'infrastructure
 
-- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-03) ; I-1a fusionne (PR #92) ; I-1b1 (PR #94) et I-1b2 (PR #95, e5c2c5a) fusionnes ; I-1c ECRIT sur `lot-i1c-journal-executant` (2026-12-04), PR a ouvrir, NON fusionne ; registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
+- [ ] **I-1 Lecture seule de l'infra (classe d'action A0)** — EN COURS (2026-12-03) ; I-1a fusionne (PR #92) ; I-1b1 (PR #94), I-1b2 (PR #95, e5c2c5a) et I-1c (PR #96, 8a06d07) fusionnes ; prochain sous-lot I-1d ; registre `/home/aschnt/projets/registres/sophia-i1.md` ; etait prevu **juste apres V0-3**
   (Q6 ; la v0 recule d'un lot). Compte executant `sophia-exec` + grammaire A0 (lister,
   stat, du, etat services/pools) sur racines designees + journal hors VM + Veilleur type.
   **Etat (2026-12-03)** : decoupe en sous-lots I-1a..I-1g (une PR chacun, detail au registre `sophia-i1`). **I-1a fusionne (PR #92, 216dc9f).**
-  **I-1b fusionne : I-1b1 (PR #94, e8022c2) et I-1b2 (PR #95, e5c2c5a).** I-1c ECRIT, non fusionne ; I-1d..I-1g a faire (ci-dessous).
+  **I-1b fusionne : I-1b1 (PR #94, e8022c2) et I-1b2 (PR #95, e5c2c5a).** I-1c fusionne (PR #96, 8a06d07) ; I-1d..I-1g a faire (ci-dessous).
   **Decisions de la personne du 2026-11-30** : noms de fichiers = references (R5) + noms valides par la personne (liste blanche,
   fichier root) ; racines = datasets NAS en NFS ro ; journal local + tire par le NAS ; declenchement par minuteur et rapport pousse
   en SessionStart. **Q-D (pools/services) non encore posee.**
@@ -918,10 +924,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   - **Residus d'I-1b1 (ouverts)** : PR1 le decodeur ne connait pas les approbations (INV-7 repose sur le canal, a trancher en I-1e) ; PR2 un nom en double
     d'un `lister` d'I-1a fait refuser le rapport entier (NFS non mesure : mesurer ou degrader en perte comptee) ; `decoder_rapport` n'impose pas
     toutes les coherences causes/omis par operation ; un cadre appelant qui detient la cle HMAC n'est pas protege.
-  - **I-1c** (journal de l'executant) — ECRIT sur `lot-i1c-journal-executant` (2026-12-04), PR a ouvrir, **NON fusionne** :
-    `src/sophia/executant_journal.py` + EF-7 (`rejet` sur `illisible`, `executant_requete.py`) + EXPLOITATION §3.16 ; relectures faites
-    (normale, echecs silencieux, 1 passe adverse : aucun constat). Decisions de la personne du 2026-12-03 : QP-c1 `sophia-noms` non
-    journalise ; QP-c2 fichier 0600 sophia-exec, tirage par `sudo -u sophia-exec` (I-1f). EF-7 n'est plus a trancher.
   - **I-1d** (point d'entree + fichier root) : CONTRAT EXIGE : le point d'entree ne survit jamais a une interruption (sortie du
     processus), ce qui rend sans objet les fenetres d'au plus 1 fd par interruption d'I-1a. Mesure M-e (montage soft, NAS coupe).
     **Report d'I-1b** : lecture du fichier root et de la cle HMAC (geste root, 0400 sophia-exec, refus si absente) ; garde racine non nfs4
@@ -935,9 +937,11 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
     budget de temps de l'executant (INV-15 ; ~3 s a 30 fichiers pleins, ~6 s a 60) ; ordre « `ranger_noms` reussi avant publication » et sort du
     rapport sur purge/occupe/anterieur ; procedure d'approbation dans EXPLOITATION avec controle de doublon avant collage (un doublon dans le
     fichier root fait refuser `decoder_noms_approuves` ; `sophia-noms` ne lit pas ce fichier).
-    Ne pas relever les bornes de `profondeur` sans re-verifier H2-1. **Question a la personne, avec Q-D, avant I-1d** : lire un
-    instantane ZFS (`.zfs/snapshot/<dernier periodique>`) plutot que le dataset vivant (resultat coherent, H1-1 ferme a la source,
-    au prix de la fraicheur).
+    Ne pas relever les bornes de `profondeur` sans re-verifier H2-1. **Decision de la personne du 2026-12-23** : l'executant lit le
+    DERNIER instantane ZFS periodique (`.zfs/snapshot/<dernier periodique>`), pas le dataset vivant (resultat coherent, au prix de la
+    fraicheur). Q-D (pools/services) reste non posee.
+    **Decisions de la personne du 2026-12-03 sur le journal (I-1c, a respecter)** : QP-c1 `sophia-noms` non journalise ; QP-c2 fichier
+    0600 sophia-exec, tirage par `sudo -u sophia-exec` (I-1f).
     **Residus d'I-1c pour I-1d** : `cible_ref` (la grammaire admet l'hex d'un nom de 8 o : I-1d passe la ref) ; requete refusee au decodage
     absente du journal si le releve continue (trancher : `refus_depart` du releve entier ou champ neuf par VERSION) ; `racines_conf`/cle :
     si la cle est dans le fichier root hache, la garder hors du fichier hache ; `ATTENTE_VERROU_MAX` (30 s) n'est reel qu'avec une horloge
@@ -1049,7 +1053,7 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Redeploiement VM de main@e5c2c5a (PR #90, #91, #92, #94, #95)** — A FAIRE, geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair) ; #91 (lot « Résidus ») aussi (lanceur : `commande_crochet` et `DetailEncodage`, crochet `crochet_claude_code`, `reporter_oublis`, `reprise`, `resumer`) ; #92, #94, #95 (I-1a, I-1b) apportent du code non deploye (executant, `sophia-noms`), point d'entree en I-1d. Apres redeploiement : mettre ici l'etat reel de la VM.
+- [ ] **Redeploiement VM de main@8a06d07 (PR #90, #91, #92, #94, #95, #96)** — A FAIRE, geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair) ; #91 (lot « Résidus ») aussi (lanceur : `commande_crochet` et `DetailEncodage`, crochet `crochet_claude_code`, `reporter_oublis`, `reprise`, `resumer`) ; #92, #94, #95, #96 (I-1a, I-1b, I-1c) apportent du code non deploye (executant, journal de l'executant, `sophia-noms`), point d'entree en I-1d. Apres redeploiement : mettre ici l'etat reel de la VM.
 - [ ] **Geste root §3.15 a poser sur la VM** (drop-in `Defaults>sophia pam_service=sudo-i`, EXPLOITATION §3.15) — A FAIRE, geste de la personne ; ferme C2 (gel `cgroup.freeze`). Source : registre `sophia-cgroup-i`.
 - [ ] **Idee ouverte (lot cgroup)** : option (b), garde dans le code de `sophia-deposer` (defense en profondeur) ; non retenue par la personne, possible plus tard.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`
