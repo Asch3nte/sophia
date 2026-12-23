@@ -3876,6 +3876,11 @@ while time.monotonic() - debut < 3 and vus["dans_executer"] < 5000:
         executer(requete, {"r": fd})
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+# Un SIGALRM recu juste avant ce desarmement fait tourner `alarme` apres lui, qui
+# rearme. SIG_IGN d'abord (conserve par la finalisation, au contraire d'un
+# gestionnaire Python, remplace par l'action par defaut), puis desarmement.
+signal.signal(signal.SIGALRM, signal.SIG_IGN)
+signal.setitimer(signal.ITIMER_REAL, 0)
 print(json.dumps(vus))
 """
 
