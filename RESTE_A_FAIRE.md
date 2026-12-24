@@ -1,17 +1,19 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-23. **Etat present** : main@8a06d07 (PR #89 a #96 fusionnees) ; **la VM porte main@7827f42**
+> Mis a jour le 2026-12-24. **Etat present** : main@396ba5e (PR #89 a #98 fusionnees) ; **la VM porte main@7827f42**
 > (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement a faire**
 > (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; #92, #94, #95, #96 apportent du code nouveau,
 > executant, son journal et `sophia-noms`, non deploye : le point d'entree est I-1d ; voir « Autres »).
+> **Usage libre et fluide** (cadrage valide, `docs/scoping/free-use.md`) : lots U1 a U6 et E1 a E3 **avant I-1d** ; U1 ecrit sur
+> `lot-u1-acces`, **ni fusionne ni deploye**.
 > **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (PR #92), I-1b1 (PR #94), I-1b2 (PR #95) et I-1c (PR #96) fusionnes ;
-> **prochain sous-lot : I-1d** ; I-1d..I-1g a faire ; registre `sophia-i1`.
+> **prochain sous-lot d'I-1 : I-1d, apres les lots usage libre** ; I-1d..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
 > **Decisions du 2026-11-23** : P3 (`ECHEANCE_S` 2 s gardee) et M-S1 (doc corrigee) closes. **Restant a la personne** : geste root §3.15 sur la VM
 > (drop-in `Defaults>sophia pam_service=sudo-i`, ferme C2 ; voir « Autres ») et mesures VM (voir « Lot « mesures VM post-deploiement » »).
 > V0-3 reste EN COURS (mesures et restes). Ouverts inchanges : §3.10 quarantaine non faite (`sophia-deposer` refusera
 > `repertoire` avant), jeton §3.11, FUSE §3.6, nettoyages divers ; chantier « Outil de rotation root du journal » (rotation
-> du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; bancs instables `test_arrets_du_terminal` et `test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas` (voir « Autres »).
+> du journal INTERDITE d'ici la) ; miroir F2 (`DISABLE_AUTOUPDATER` dans managed) : a la personne ; banc instable `test_arrets_du_terminal` (voir « Autres »).
 >
 > Convention : ce fichier ne porte **que l'ouvert**. Une entree terminee,
 > **validee et fusionnee** part dans `RESTE_A_FAIRE.archive.md`, par ajout en
@@ -691,7 +693,8 @@
 - **V0-1, relecture par la personne** des enums du Lecteur (categories, devises,
   statuts d'invitation, anomalies, langues), inventes faute de source.
 - **V0-1, option du lanceur pour `--remote-control`** : `sophia` ne transmet aucun
-  argument a `claude`. Requise avant V0-8.
+  argument a `claude`. Requise avant V0-8. **Couverte par le lot U1** (option `--remote-control`, ecrite sur
+  `lot-u1-acces`, ni fusionnee ni deployee) : a archiver quand U1 le sera.
 - **V0-1, variables de proxy** (`HTTPS_PROXY` & co, `NODE_EXTRA_CA_CERTS`,
   `SSL_CERT_FILE`) hors liste blanche du lanceur : a revoir si la machine retenue
   en utilise.
@@ -700,11 +703,38 @@
 
 ## A faire
 
-- [ ] **Usage libre et fluide de Sophia : cadrage** — EN COURS (demande de la personne du 2026-12-23) : pouvoir discuter et travailler
-  sur des fichiers aussi librement qu'avec Claude Code ; inclut la connexion a Source Library (MCP, lecture seule) et des exercices de
-  gematria. Changement de perimetre (Sophia n'a aujourd'hui que le droit DELEGUER, `src/sophia/agents.py`) : rien a coder avant
-  validation explicite du cadrage. Brouillon : `/home/aschnt/projets/registres/sophia-usage-libre.md`. L'ordre par rapport a I-1d n'est
-  PAS encore tranche par la personne.
+- [ ] **Usage libre et fluide de Sophia** — EN COURS. **Cadrage VALIDE le 2026-12-23** : `docs/scoping/free-use.md`
+  (commit 34b65ec sur `lot-u1-acces`, pas encore dans main). Ordre tranche : les lots U1 a U6 et E1 a E3 passent **avant I-1d**.
+  Registres : `/home/aschnt/projets/registres/sophia-usage-libre.md`, `sophia-u1.md`.
+  - **U1** acces (`--remote-control` dans le lanceur, `disableAutoMode`, commande courte depuis le PC ; ajoute en cours de lot :
+    `settings.json` du config dir toujours repare) : **ECRIT sur `lot-u1-acces`, PR a ouvrir, NON fusionne, NON deploye**.
+    Etat au 2026-12-24 : bancs refaits, delta vert (6291 reussis, 0 echec), 4 passes adverses faites et closes
+    (registre `sophia-u1`).
+  - **U2** gematria : calculateur et premier serveur MCP local (depend de U1) : a faire.
+  - **U3** revision du cadrage, du domaine et des capacites des agents : a faire.
+  - **U4** service de fichiers isole, non branche : a faire.
+  - **U5** fichiers ouverts a Sophia (depend de U2, U3, U4 et des instantanes actifs) : a faire.
+  - **U6** annulation dans la conversation (depend de U5) : a faire.
+  - **E1** adaptateur Source Library en lecture seule (depend de U2) : a faire.
+  - **E2** profil Etude (depend de E1, U4) : a faire.
+  - **E3** notes d'etude lisibles par Sophia (depend de E2, U5) : a faire.
+  - Ensuite : interface web W (V0-10, V0-11), apres U5.
+
+- [ ] **Restes d'U1 (registre `sophia-u1`)** :
+  - Gestes de la personne, apres fusion : deploiement de la roue sur la VM (EXPLOITATION, « Mise a jour vers U1 »),
+    `~/.ssh/config` du PC, essais au telephone U1-a a U1-l (EXPLOITATION §5, « Protocole U1 »). Rien n'est mesure sur la VM.
+  - La session ouverte depuis le telephone n'est peut-etre pas persistante (essai U1-f) : sinon, un lot a prevoir.
+  - H1-4 (C3) : un sous-agent peut etre mis en arriere-plan depuis le telephone ; `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`
+    casse toute delegation, le fermer demanderait de toucher au crochet. Non corrige, decision a part.
+  - R4-1 (C3, residu ACCEPTE) : avec un mauvais `--config-dir` dont un ancetre de `run` est de confiance, le
+    `settings.json` etranger est remis au canonique, copie gardee (regle D13, la meme que le lanceur).
+  - Origines de message `github_webhook`, `session_inbox` et `signal_subscription` non fermees : ne brancher ni webhook
+    ni declencheur sur la session de Sophia.
+
+- [ ] **`sophia-resumer` ne verifie ni ne remet `settings.json` du config dir** (anterieur a U1 ; H3-4, MESURE) : les
+  crochets et la langue choisis en session passent dans le resume. A corriger juste apres U1.
+- [ ] **`/memory` au terminal cree un `CLAUDE.md` qui bloque les lancements suivants** (anterieur a U1 ; H3-7, MESURE) :
+  `config/CLAUDE.md` ou `run/CLAUDE.md`, a retirer a la main. Mise de cote automatique : a trancher par la personne.
 
 ### v0 — lots (`docs/cadrage.md` §7)
 
@@ -1044,7 +1074,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
   identifiants du config dir).
 - [ ] **Decision : garde permanent contre les fd fermes par le GC entre bancs** (sonde mesuree ~7,7 ms/banc, ~70 s
   sur la suite) : un banc, une option de CI, ou rien. A la decision de la personne.
-- [ ] **Banc instable sous charge : `tests/test_executant_parcours.py::test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas`** (banc d'I-1a ; constat 2026-12-03 a la porte pre-commit en suite complete : 12503 reussis, 1 echec, 442 s) — sous-processus tue par son propre SIGALRM (rc -14) : alarme interne du script `_SCRIPT_ATTENTE` (boucle de 3 s). Rejoue seul 5/5 vert (0,66 s). A rendre robuste a la charge (marge de l'alarme ou mesure par compteur plutot que par duree). Details : registre `sophia-i1`, « I-1b2 — Porte pre-commit au commit ».
 - [ ] **Banc instable en CI (residu seul ; correctifs livres, PR #71 fusionnee, fea30b1) : `tests/test_arrets_du_terminal.py::test_ctrl_z_pendant_le_vidage_n_arrete_qu_apres_la_liberation_de_rl[sophia-reprendre]`** (constat 2026-11-20, CI run 44714007463 de la PR #70) — `AssertionError: moniteur sans pid` a la l.187 (`_sonder(fichier_pid.exists)`) : le fichier `pid` du moniteur lance en pty n'apparait pas dans le delai de `_sonder` sur un runner lent (job 6m29 contre 4m24 au run vert precedent, meme branche ; Python 3.14.10). Vert en local et au run precedent. Sans lien avec le lot de la PR #70.
   - [ ] **Residu ouvert, non explique** : message `jamais arrete apres le vidage` (SIGTSTP en attente mais aucun arret apres levee du masque ; etat `?`, moniteur mort rc=0), apparu seulement pendant une suite complete concurrente sur la machine (10 rouges sur 20). Hypothese non demontree : SIGCONT d'un tiers. Le diagnostic (`pid.reprises`) dira la cause au prochain rouge. A surveiller en CI ; ne pas archiver tant qu'il n'est pas tranche.
 - [ ] **Residu du banc des ecrivains continus (lot « Banc ecrivains et fuite de fd », fusionne, PR #81, 9b8c529)** : sur CI tres lente, un appel sans aucune ligne ecrite pendant l'appel saute au lieu d'echouer (seulement si la duree est dans la borne) ; et la non-famine reste indiscernable d'un CPU tres sature (marge `ATTENTE_VERROU_S / 2`). A surveiller en CI.
