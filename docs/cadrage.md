@@ -3,6 +3,11 @@
 > Validé le 2026-11-04. Base : `reports/Sophia assistant personnel état des lieux.md`.
 > Ce document fixe le **périmètre** et les **principes**. Le détail d'implémentation
 > vit dans les lots de travail, pas ici.
+>
+> **Révisé le 2026-12-27** (décision de la personne, `docs/scoping/free-action.md`) : §2.4, §2.5, §4, §4.1, §6, §7 et §9.
+> Ces révisions sont des **règles décidées, pas encore en service** : le code ferme toujours à Sophia le web, les
+> fichiers et les scripts, et n'a aucun canal de validation. Internet s'ouvre au lot L1, l'espace de travail au lot L2,
+> le « oui » au lot L3. D'ici là, les règles précédentes s'appliquent.
 
 ## 1. Vision
 
@@ -37,13 +42,32 @@ l'enjeu le justifie.
    Elle s'applique aux **modèles**, pas à un exécutant déterministe (§4.1). Tout
    agent exposé à du contenu tiers ne rend que des **champs typés**, jamais de
    texte libre.
-5. **Sophia contrôle, elle n'exécute pas l'irréversible seule.**
-   - Paiements : elle prépare, l'utilisateur signe avec itsme.
-   - Suppressions et envois : validation humaine, **refus par défaut** sans
-     réponse. Une suppression sur un dataset couvert par un snapshot de 30 jours
-     ou plus compte comme une écriture réversible, validée par plan (§4.1) ;
-     rollback, purge de snapshots et suppression hors ZFS restent validés un par
-     un (décision du 2026-11-16). Les envois sont inchangés.
+
+   **Exception nominative : Sophia** (décision du 2026-12-27). Elle lira le web
+   et les fichiers, connaît la personne et agira. Compensations : aucun secret à
+   sa portée, « oui » de la personne pour les trois familles du point 5,
+   annulation, journal. Risque accepté : une page piégée peut lui faire sortir ce
+   qu'elle sait, par une recherche ou un script. Tous les autres agents restent
+   sous la règle. **État du code** : l'exception n'existe pas encore, la règle
+   s'applique aussi à Sophia ; ouverture en L1 (web) et L2 (fichiers, scripts).
+5. **Sophia agit librement, sauf pour l'irréversible** (décision du 2026-12-27).
+   Le « oui » de la personne n'est demandé que pour trois familles d'actions, par
+   une carte que le programme déclenche ; sans réponse, **aucun effet** :
+   - **paiement** : tout ce qui engage de l'argent. Sophia prépare, l'utilisateur
+     signe avec itsme (inchangé) ;
+   - **envoi à quelqu'un** : tout contenu remis à un tiers ou publié au nom de la
+     personne ;
+   - **suppression définitive** : ce qu'aucun instantané d'au moins 30 jours ni
+     aucune copie ne rend, dont rollback et purge de snapshots.
+
+   Pas de « oui » pour un message à soi-même, un rendez-vous sans invité ou un
+   fichier récupérable. Limite acceptée : un script a tout internet, son envoi
+   anonyme échappe au « oui ».
+
+   **État du code** : la carte n'existe pas ; toute action à valider est refusée.
+   Jusqu'au lot L3, la règle antérieure s'applique : suppressions et envois sous
+   validation humaine, refus par défaut sans réponse. Seule exception, à partir de
+   L2 : les suppressions récupérables dans l'espace de travail.
 6. **Rien n'est exposé sur Internet.** Tout passe par le tailnet Tailscale. Seule exception, transitoire : Remote Control, en attendant la PWA. Sa connexion est sortante et passe par Anthropic (décision du 2026-11-07).
 7. **Sobriété en tokens.** Un besoin résolu une fois ne se re-résout pas : il
    devient un outil de la bibliothèque (voir §6).
@@ -66,7 +90,8 @@ Les noms ci-dessous sont indicatifs ; ce qui compte, c'est le tableau des droits
 
 | Agent | Contenu non fiable | Données privées | Action extérieure |
 |---|---|---|---|
-| **Sophia** (principale, planificatrice) | non : elle ne reçoit que des données structurées **des agents** ; ce que l'utilisateur colle ou joint lui arrive directement (risque accepté jusqu'à V0-2) | oui | demande seulement : elle émet un plan typé, l'exécutant agit |
+| **Sophia** (principale, planificatrice), état actuel | non : elle ne reçoit que des données structurées **des agents** ; ce que l'utilisateur colle ou joint lui arrive directement (risque accepté jusqu'à V0-2) | oui | demande seulement : elle émet un plan typé, l'exécutant agit |
+| **Sophia, règle décidée le 2026-12-27** (en service en L1, L2 et L3, pas avant) | oui : web, fichiers, Source Library (exception, §2.4) | oui | libre dans son espace de travail isolé ; « oui » pour les trois familles (§2.5) ; infrastructure : plan typé, l'exécutant agit |
 | **Lecteur** (mails, factures, PDF) | oui | non, juste le document traité | **non**, aucun réseau |
 | **Comptable** (Firefly, rapprochement) | non : lecture **filtrée**, sans texte tiers | oui | non |
 | **Opérateur** (agenda, préparation de virements) | non : lecture **filtrée**, sans texte tiers | oui | oui, avec validation |
@@ -76,9 +101,19 @@ Les noms ci-dessous sont indicatifs ; ce qui compte, c'est le tableau des droits
 | **Contradicteur** | non | contexte minimal | non |
 
 Le Lecteur, comme tout agent exposé à du contenu tiers, renvoie **uniquement
-des champs typés**, jamais de texte libre, vers les autres agents.
+des champs typés**, jamais de texte libre, vers les autres agents. Cette règle ne
+couvrira pas ce que Sophia lira elle-même sur le web (§2.4). Il n'y aura pas de
+session Étude séparée : Sophia lira Source Library par un adaptateur en lecture
+seule (décision du 2026-12-27, lot E1, non construit).
 
 ### 4.1 Action sur l'infrastructure (décisions du 2026-11-16)
+
+**Portée** (décision du 2026-12-27) : cette section vaut pour l'infrastructure et
+les identités de la personne, pas pour l'espace de travail de Sophia. Cet espace
+sera un conteneur isolé, sous le compte `sophia-travail`, sans aucun secret, où
+elle créera, modifiera, supprimera, lancera des scripts et installera des
+logiciels librement. **État du code** : il n'existe pas ; il se construit en P1,
+non branché, et s'ouvre en L2.
 
 **Le modèle ne fait jamais l'action.** Il émet un plan typé ; un **exécutant
 déterministe** (un programme, pas un modèle), sous un compte Unix distinct de la
@@ -107,6 +142,11 @@ de l'atelier) :
 | A6 | garde-fous et privilèges | P0 |
 | libre | commande libre, texte exact, snapshot si possible ; réseau = A5 | P2 |
 
+- **Paliers à réviser, non tranché** : le §2.5 ne réserve plus le « oui » qu'à
+  trois familles. L'avis du 2026-12-27 en déduit : A1 et A2 en P4 avec snapshot et
+  contrôle de santé, A3 en P2, A5 en P2 au nom de la personne, A6 en P0. Le
+  cadrage validé ne cite pas ces paliers : le tableau ci-dessus reste en vigueur
+  jusqu'à confirmation par la personne, avant I-2.
 - **La classe dépend de la cible** : une écriture sur une cible sans snapshot
   est une A3. L'exécutant constate le snapshot avant d'agir. Les cibles sans
   snapshot sont incluses ; leur retour arrière s'ajoute machine par machine.
@@ -167,6 +207,11 @@ piégé peut s'installer comme porte dérobée permanente. Les serveurs MCP tier
 sont audités et leur version est **figée**. Il en va de même des recettes
 d'installation (§4.1).
 
+Ces règles valent pour tout ce qui se branche au moteur. Dans l'espace de travail
+isolé, Sophia installera et écrira librement (décision du 2026-12-27, en service
+en L2 seulement) ; rien n'en sort vers le moteur ni vers la bibliothèque sans ce
+cycle.
+
 Le **catalogue** (quels outils existent et ce qu'ils font) peut s'appuyer sur un
 graphe de connaissances (Graphify), placé derrière une interface remplaçable.
 Graphify n'est **jamais** utilisé pour la mémoire de vie.
@@ -179,6 +224,11 @@ Graphify n'est **jamais** utilisé pour la mémoire de vie.
 | **v1** | Bibliothèque d'outils avec quarantaine, catalogue, factures (mail vers Paperless-ngx, rapprochement des domiciliations, alertes) | aucun outil publié sans validation |
 | **v2** | Adaptateur moteur et modèle local sur le PC fixe (GPU NVIDIA), autonomie (tâches planifiées), bot dans le tailnet | jeu anti-complaisance et tests d'injection passés par le moteur local |
 | **v3** | Parc informatique : suite des lots I (A2, A5, cibles hors ZFS), TrueNAS en WebSocket avec compte de service dédié, snapshot ZFS avant toute écriture risquée, validation sur le téléphone | — |
+
+Ordre décidé le 2026-12-27 (`docs/scoping/free-action.md`) : souvenirs automatiques
+(M-b, M-c), puis internet et espace de travail (L1 et L2, déployés ensemble), le
+« oui » (L3), l'agenda (L4), la gematria (U2), Source Library (E1), I-1d et la
+suite, enfin l'interface web (W). P1, l'espace non branché, avance en parallèle.
 
 Lots d'action sur l'infrastructure (§4.1), insérés avant la v3 (décision du
 2026-11-16) :
@@ -214,4 +264,5 @@ Lots d'action sur l'infrastructure (§4.1), insérés avant la v3 (décision du
   restreint, sous réserve de la mesure M-a ; sinon SSH dédié et `sudo zfs` limité.
 - **Écrivain/décideur séparé** (préalable à tout outil qui exécute du code) :
   forme tranchée le 2026-11-16, l'exécutant déterministe sous le compte
-  `sophia-exec` (§4.1). Non construit.
+  `sophia-exec` (§4.1). Non construit. Pour l'espace de travail, c'est le compte
+  `sophia-travail` qui tient ce rôle (décision du 2026-12-27). Non construit.

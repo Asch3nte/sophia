@@ -2,6 +2,8 @@
 
 Status: validated
 
+**Remplacé en partie le 2026-12-27 par `free-action.md`** : décisions 1 à 3, « ni web », lots U3 à U6, E2 et E3.
+
 Demandé et validé par la personne le 2026-12-23. Avis complet de l'expert-domaine et historique des tours : registre
 `sophia-usage-libre` (hors dépôt).
 
