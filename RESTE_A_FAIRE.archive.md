@@ -570,3 +570,7 @@
 ### Autres — archive le 2026-12-24
 
 - ~~**Banc instable sous charge : `tests/test_executant_parcours.py::test_rev5_r16_attente_gestionnaire_en_pause_pendant_du_ne_fige_pas`** (banc d'I-1a ; constat 2026-12-03 a la porte pre-commit en suite complete : 12503 reussis, 1 echec, 442 s) — sous-processus tue par son propre SIGALRM (rc -14) : alarme interne du script `_SCRIPT_ATTENTE` (boucle de 3 s). Rejoue seul 5/5 vert (0,66 s). A rendre robuste a la charge (marge de l'alarme ou mesure par compteur plutot que par duree). Details : registre `sophia-i1`, « I-1b2 — Porte pre-commit au commit ».~~ ✅ **fait** (2026-12-24) — PR #98 fusionnee (396ba5e) : `SIG_IGN` sur SIGALRM apres la boucle de `_SCRIPT_ATTENTE`
+
+### A faire — archive le 2026-12-27
+
+- ~~**Redeploiement VM de main@8a06d07 (PR #90, #91, #92, #94, #95, #96)** — geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair) ; #91 (lot « Résidus ») aussi (lanceur : `commande_crochet` et `DetailEncodage`, crochet `crochet_claude_code`, `reporter_oublis`, `reprise`, `resumer`) ; #92, #94, #95, #96 (I-1a, I-1b, I-1c) apportent du code non deploye (executant, journal de l'executant, `sophia-noms`), point d'entree en I-1d. Apres redeploiement : mettre ici l'etat reel de la VM.~~ ✅ **fait** (2026-12-26) — roue de `lot-u1-acces`@398b2a8 (contient main@396ba5e, donc #90 a #96) installee sur la VM, controles verts (registre `sophia-u1`)

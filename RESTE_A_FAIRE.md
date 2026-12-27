@@ -1,11 +1,13 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-24. **Etat present** : main@396ba5e (PR #89 a #98 fusionnees) ; **la VM porte main@7827f42**
-> (deploiement unique #81-#84 fait le 2026-11-22 23:20 ; roues de retour sous `/opt/sophia-roues/`) : **redeploiement a faire**
-> (#90 et #91 touchent du code : Lecteur, resumeur, lanceur, crochet, reporter_oublis ; #92, #94, #95, #96 apportent du code nouveau,
-> executant, son journal et `sophia-noms`, non deploye : le point d'entree est I-1d ; voir « Autres »).
-> **Usage libre et fluide** (cadrage valide, `docs/scoping/free-use.md`) : lots U1 a U6 et E1 a E3 **avant I-1d** ; U1 ecrit sur
-> `lot-u1-acces`, **ni fusionne ni deploye**.
+> Mis a jour le 2026-12-27. **Etat present** : main@396ba5e (PR #89 a #98 fusionnees) ; **la VM porte
+> `lot-ma-reprise`@953d44a** (deploye le 2026-12-27, branche NON fusionnee ; PR #100 empilee sur la PR #99, toutes deux
+> en brouillon).
+> **Memoire automatique** (`docs/scoping/automatic-memory.md`, valide le 2026-12-27) : **avant U2** ; M-a deployee,
+> critere d'acceptation atteint, non fusionnee ; ensuite M-b puis M-c.
+> **Usage libre et fluide** (cadrage valide, `docs/scoping/free-use.md`) : lots U1 a U6 et E1 a E3 **avant I-1d** ; U1 deploye,
+> essais U1-a a U1-k a faire.
+> **Demande neuve a cadrer** : acces de Sophia a internet (voir « A faire »).
 > **Lot I-1 (lecture seule de l'infra, A0) EN COURS** : I-1a (PR #92), I-1b1 (PR #94), I-1b2 (PR #95) et I-1c (PR #96) fusionnes ;
 > **prochain sous-lot d'I-1 : I-1d, apres les lots usage libre** ; I-1d..I-1g a faire ; registre `sophia-i1`.
 > **Passe 2 des mesures VM faite le 2026-11-23** (agent seul, 0 appel au modele ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 »).
@@ -23,6 +25,33 @@
 > avant d'ecrire ici — ce fichier peut etre perime.
 
 ## En cours
+
+- [ ] **Memoire automatique** — EN COURS (M-a deployee, non fusionnee ; ensuite M-b puis M-c) ; **avant U2**. Cadrage
+  `docs/scoping/automatic-memory.md`, valide le 2026-12-27 ; il **remplace la decision Q2** (resume par commande
+  explicite) ; registre `/home/aschnt/projets/registres/sophia-memoire-auto.md`.
+  - **M-a** reprise immediate : **NON FUSIONNEE** (commit 953d44a sur `lot-ma-reprise`, empilee sur `lot-u1-acces`, PR #100
+    en brouillon, CI verte) ; **deployee le 2026-12-27** (EXPLOITATION §3.1) ; **critere d'acceptation atteint par la
+    personne** le 2026-12-27 (mot donne, `/exit`, reouverture : Sophia le retrouve et l'attribue a l'extrait, pas a un
+    souvenir). Vrai moteur : les trois crochets `SessionStart`, code 0. Aucun nouveau souvenir : attendu (M-c non fait).
+    Reste : sortir la PR #99 puis la PR #100 du brouillon, fusionner.
+  - **M-b** souvenir remplacable, masquage, mode confidentiel, oubli de la transcription : a faire.
+  - **M-c** resumes automatiques par un timer de la VM, seuils, plafond, alertes : a faire.
+  - **M-d** « retiens ca » : a faire.
+  - **M-e** conversations de plus de 100 000 caracteres : a faire.
+  - **Retour arriere** : une fois une ligne `debut_reprise` ecrite au journal, l'ancien code refuse le journal.
+- [ ] **Restes de M-a pour les sous-lots suivants** (registre `sophia-memoire-auto`) :
+  - M-b : marque explicite des sessions sans memoire (ou repertoire propre) ; le solde `debut_session` / `debut_memoire` laisse
+    deux limites (F1/D1) : une `debut_session` manquante peut faire rendre du texte dit sous `--sans-memoire`, des hooks tues
+    a l'ouverture ecartent durablement une session saine.
+  - M-b : revoir la coupe d'un long texte de Sophia (seul le debut est garde).
+  - M-c : conditions d'usage automatise de l'abonnement (Q8) a verifier ; jeton d'un an a poser par la personne ; jeu V0-5 a
+    trancher ; ne pas reprendre le critere « une ligne `debut_memoire` » seul.
+  - M-e : revoir `TOURS_MAX` (2000, la regle des 10 minutes multiplie les tours) et la borne des 100 000 caracteres.
+  - Journal lu en entier a chaque ouverture : vers 35 000 lignes (estime hors VM), l'echeance de 2 s supprime l'extrait
+    (l'echec est dit).
+- [ ] **Mesures VM de M-a** (restantes) : `/clear` puis `/exit` sans rien dire ; `/resume` (`session_id`, `source`) ;
+  `/branch` (lignes recopiees dans la nouvelle session ?) ; delegations paralleles et `leafUuid` hors chaine ; `/clear`
+  depuis le telephone.
 
 - **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;
   registre `/home/aschnt/projets/registres/sophia-v0-3.md`). Resumes de conversations avec
@@ -158,7 +187,7 @@
     - Grammaire du `session_id` source a confirmer sur la VM.
 
 - **Lot « mesures VM post-deploiement »** — EN COURS (decision de la personne, 2026-11-20). **Etat** : la VM porte
-  main@7827f42 depuis le 2026-11-22 23:20 (deploiement unique #81-#84 fait). **Passe 2 faite le 2026-11-23** (agent seul,
+  `lot-ma-reprise`@953d44a depuis le 2026-12-27 (voir l'en-tete). **Passe 2 faite le 2026-11-23** (agent seul,
   0 appel au modele, 161 requetes toutes locales ; registre `sophia-v0-3`, « Mesures VM post-deploiement, passe 2 ») :
   conformes ou mesurees P3 (decision prise : 2 s gardee), fd 1 sous Bun, crochet tue/expire, M8, M9 en `-p`, version, `+a`,
   `AGENTS.md`/`CLAUDE.local.md`, V8, `st_nlink`, D2 (comptes releves), B5 `PushNotification` (absent des outils de la requete
@@ -707,10 +736,10 @@
   (commit 34b65ec sur `lot-u1-acces`, pas encore dans main). Ordre tranche : les lots U1 a U6 et E1 a E3 passent **avant I-1d**.
   Registres : `/home/aschnt/projets/registres/sophia-usage-libre.md`, `sophia-u1.md`.
   - **U1** acces (`--remote-control` dans le lanceur, `disableAutoMode`, commande courte depuis le PC ; ajoute en cours de lot :
-    `settings.json` du config dir toujours repare) : **ECRIT sur `lot-u1-acces`, PR a ouvrir, NON fusionne, NON deploye**.
-    Etat au 2026-12-24 : bancs refaits, delta vert (6291 reussis, 0 echec), 4 passes adverses faites et closes
-    (registre `sophia-u1`).
-  - **U2** gematria : calculateur et premier serveur MCP local (depend de U1) : a faire.
+    `settings.json` du config dir toujours repare) : **PR #99 ouverte en brouillon, CI verte, NON fusionnee ; deploye sur la VM**
+    le 2026-12-26 (398b2a8, porte depuis par 953d44a), premiere vraie session le 2026-12-27. Essais U1-a a U1-k a terminer
+    avant de sortir la PR du brouillon (registre `sophia-u1`).
+  - **U2** gematria : calculateur et premier serveur MCP local (depend de U1) : a faire, apres la memoire automatique.
   - **U3** revision du cadrage, du domaine et des capacites des agents : a faire.
   - **U4** service de fichiers isole, non branche : a faire.
   - **U5** fichiers ouverts a Sophia (depend de U2, U3, U4 et des instantanes actifs) : a faire.
@@ -721,8 +750,15 @@
   - Ensuite : interface web W (V0-10, V0-11), apres U5.
 
 - [ ] **Restes d'U1 (registre `sophia-u1`)** :
-  - Gestes de la personne, apres fusion : deploiement de la roue sur la VM (EXPLOITATION, « Mise a jour vers U1 »),
-    `~/.ssh/config` du PC, essais au telephone U1-a a U1-l (EXPLOITATION §5, « Protocole U1 »). Rien n'est mesure sur la VM.
+  - Essais U1-a a U1-k avec la personne (EXPLOITATION §5, « Protocole U1 ») : **a faire**, aucun releve selon le protocole :
+    U1-a (terminal, `mode`/`verdict`), U1-b (delegation depuis le telephone : messages et reponses OK, `mode` et `verdict`
+    non releves), U1-c et U1-d (selecteur de mode), U1-e (relance), U1-f (coupure ssh), U1-g (modele et effort), U1-h
+    (`ssh sophia` absent de l'app), U1-i (message d'une autre session), U1-j (verrou apres coupure Wi-Fi), U1-k (image).
+  - Constate le 2026-12-27 : essai au telephone par `ssh sophia-tel` (pont Remote Control actif, 4 messages recus, 4
+    reponses, reprise de 2 tours a chaque fois), ce qui couvre U1-l (rapprochement du scribe : reglages geres en place,
+    session jointe depuis le telephone, crochet de reprise execute ; le registre ne le nomme pas) ; `~/.ssh/config` du PC
+    confirme ; compte Aschnt confirme par la personne (`/status`, plus d'en-tete « API Usage Billing »).
+  - **Non verifie au telephone** : ouvrir un lien et copier un texte (aucun lien affiche pendant l'essai).
   - La session ouverte depuis le telephone n'est peut-etre pas persistante (essai U1-f) : sinon, un lot a prevoir.
   - H1-4 (C3) : un sous-agent peut etre mis en arriere-plan depuis le telephone ; `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`
     casse toute delegation, le fermer demanderait de toucher au crochet. Non corrige, decision a part.
@@ -731,6 +767,15 @@
   - Origines de message `github_webhook`, `session_inbox` et `signal_subscription` non fermees : ne brancher ni webhook
     ni declencheur sur la session de Sophia.
 
+- [ ] **Retention des transcriptions, a trancher avant M-c** (registre `sophia-memoire-auto`) : les transcriptions de
+  novembre inscrites au journal ne sont plus sous `projects/` (constat du 2026-12-27). Cause probable, **non prouvee** :
+  menage du moteur, 30 jours par defaut ; `cleanupPeriodDays` n'est regle nulle part. Regler la cle, ou resumer avant ce
+  delai.
+- [ ] **Acces de Sophia a internet** (demande de la personne, 2026-12-27) : a cadrer (`/atelier-scope`) **avant tout code** ;
+  contredit la limite « ni web » de `docs/scoping/free-use.md` (changement de perimetre). Ordre avec M-b et M-c : a
+  trancher par la personne.
+- [ ] **Sophia conseille encore de lancer `sophia-resumer` a la main** (constat de l'essai M-a, 2026-12-27) : textes a revoir
+  en M-c.
 - [ ] **`sophia-resumer` ne verifie ni ne remet `settings.json` du config dir** (anterieur a U1 ; H3-4, MESURE) : les
   crochets et la langue choisis en session passent dans le resume. A corriger juste apres U1.
 - [ ] **`/memory` au terminal cree un `CLAUDE.md` qui bloque les lancements suivants** (anterieur a U1 ; H3-7, MESURE) :
@@ -1082,7 +1127,6 @@ commencer sur Remote Control. V0-1 est livre (fusionne dans `main`, commit 1bec1
 - [ ] **Verrou du config dir (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : il couvre `_remplacer_profil` (tenue mediane 13 ms mesuree sur btrfs) ; famine possible seulement en boucle chaude (sondage non equitable, PA1). A surveiller.
 - [ ] **Retraits muets possibles (lot « Balayage des .settings-* orphelins », fusionne, PR #82 ; PA2-1, documente)** : sur interruption, stderr indisponible ou SIGKILL, un retrait peut ne laisser aucune ligne.
 - [ ] **Dette (lot « Balayage des .settings-* orphelins », fusionne, PR #82)** : pas de porte de mutation ; bancs K1-K4 et D1-D3 non verifies par mutation.
-- [ ] **Redeploiement VM de main@8a06d07 (PR #90, #91, #92, #94, #95, #96)** — A FAIRE, geste de la personne / deploiement : la VM porte main@7827f42 ; #90 (lot « Restes de V0-3e2 ») touche du code (Lecteur, resumeur, lanceur : garde UTF-8/locale, messages sans chemin en clair) ; #91 (lot « Résidus ») aussi (lanceur : `commande_crochet` et `DetailEncodage`, crochet `crochet_claude_code`, `reporter_oublis`, `reprise`, `resumer`) ; #92, #94, #95, #96 (I-1a, I-1b, I-1c) apportent du code non deploye (executant, journal de l'executant, `sophia-noms`), point d'entree en I-1d. Apres redeploiement : mettre ici l'etat reel de la VM.
 - [ ] **Geste root §3.15 a poser sur la VM** (drop-in `Defaults>sophia pam_service=sudo-i`, EXPLOITATION §3.15) — A FAIRE, geste de la personne ; ferme C2 (gel `cgroup.freeze`). Source : registre `sophia-cgroup-i`.
 - [ ] **Idee ouverte (lot cgroup)** : option (b), garde dans le code de `sophia-deposer` (defense en profondeur) ; non retenue par la personne, possible plus tard.
 - [ ] **F2 errno (classement des errno ; source : registre `sophia-v0-3`, passe 2)** : sur ext4 (FS de `/srv/sophia`), `link`

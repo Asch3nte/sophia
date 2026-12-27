@@ -256,9 +256,10 @@ _EVENEMENTS_CROCHET: Mapping[str, bool] = {
     "ConfigChange": True,
 }
 # Hors de la table : seul le profil sophia le porte (`rendre_hooks`), avec
-# `--sorties`, et un second hook avec `--memoire` si la memoire est donnee ; que le
-# moteur lance les deux, dans quel ordre, et sans les fusionner, n'est pas mesure
-# (registre sophia-v0-3, V0-3e2 : mesure VM a faire). Sans `onFailure` :
+# `--sorties`, un second hook avec `--memoire` si la memoire est donnee, et un troisieme
+# avec `--reprise` si le repertoire des transcriptions l'est aussi. Le moteur lance les
+# deux premiers sans les fusionner, dans un ordre non stable (mesure VM du 2026-11-19,
+# docs/EXPLOITATION.md §2.2) ; avec trois, non mesure. Sans `onFailure` :
 # `SessionStart` ne bloque rien (documentation, cadrage SL5b du registre
 # sophia-sl5, non verifie ici) ; en echec, le crochet n'ecrit rien ou une constante
 # fermee (`crochet_claude_code._debut_session`).
@@ -285,6 +286,7 @@ def rendre_hooks(
     document: str | None = None,
     sorties: Path | None = None,
     memoire: Path | None = None,
+    reprise: Path | None = None,
 ) -> dict[str, object]:
     """Les hooks du crochet, un par evenement, sur tout outil (`matcher` « * »).
 
@@ -324,6 +326,11 @@ def rendre_hooks(
     chacun sa borne. `None` : aucun second hook (decision Q-D, registre
     `sophia-v0-3`) ; le crochet ne connait pas l'interrupteur.
 
+    `reprise` : le repertoire ou le moteur ecrit les transcriptions de `execution`, ou
+    `None`. Il ajoute un troisieme hook au meme groupe, de meme forme, par `--reprise
+    <rep>` (`crochet_claude_code._argument_reprise`). Refuse sans `memoire`, relatif ou
+    portant `$` : `DefinitionInvalide` (registre `sophia-memoire-auto`, contrat M-a, B).
+
     `ARRET_EN_ERREUR` (`StopFailure`) suit, sur les deux profils, de meme forme que
     ceux de la table (`document` compris), sans `onFailure` et sans `matcher`.
     """
@@ -344,6 +351,7 @@ def rendre_hooks(
         ("journal", str(journal)),
         *(() if sorties is None else (("sorties", str(sorties)),)),
         *(() if memoire is None else (("memoire", str(memoire)),)),
+        *(() if reprise is None else (("reprise", str(reprise)),)),
     ):
         if "$" in valeur:
             raise DefinitionInvalide(f"`$` interdit dans {champ} du crochet")
@@ -366,6 +374,10 @@ def rendre_hooks(
         or principal != AGENT_PRINCIPAL
     ):
         raise DefinitionInvalide("memoire absolue, pour sophia seul")
+    if reprise is not None and (
+        not isinstance(reprise, Path) or not reprise.is_absolute() or memoire is None
+    ):
+        raise DefinitionInvalide("reprise absolue, avec memoire seulement")
     suite = () if document is None else ("--document", document)
 
     def crochet(evenement: str, *fin: str) -> dict[str, object]:
@@ -397,6 +409,8 @@ def rendre_hooks(
         debut = [crochet(DEBUT_SESSION, "--sorties", str(sorties))]
         if memoire is not None:
             debut.append(crochet(DEBUT_SESSION, "--memoire", str(memoire)))
+        if reprise is not None:
+            debut.append(crochet(DEBUT_SESSION, "--reprise", str(reprise)))
         hooks[DEBUT_SESSION] = [{"matcher": "*", "hooks": debut}]
     return hooks
 
@@ -438,10 +452,11 @@ def rendre_settings_projet(
     document: str | None = None,
     sorties: Path | None = None,
     memoire: Path | None = None,
+    reprise: Path | None = None,
 ) -> str:
     """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`.
 
-    `document`, `sorties` et `memoire` : voir `rendre_hooks`.
+    `document`, `sorties`, `memoire` et `reprise` : voir `rendre_hooks`.
 
     `permissions.disableAutoMode`, pour sophia seul : sous Remote Control, le moteur
     rapportait `permission_mode` « auto » (mesure M4 du 2026-11-14, 2.1.322, sans le
@@ -478,6 +493,7 @@ def rendre_settings_projet(
                 document=document,
                 sorties=sorties,
                 memoire=memoire,
+                reprise=reprise,
             ),
             **a_distance,
             "permissions": {
@@ -554,6 +570,7 @@ def rendre_profil(
     document: str | None = None,
     sorties: Path | None = None,
     memoire: Path | None = None,
+    reprise: Path | None = None,
 ) -> ProfilRendu:
     """Rend le profil de `principal`, deterministe ; refuse un ensemble invalide.
 
@@ -562,8 +579,9 @@ def rendre_profil(
     Lecteur, celui du Lecteur ne porte que lui. Les hooks portent `principal` au
     crochet, et `document`, le seul document que la session peut lire ; celui de
     sophia porte en plus le hook `SessionStart` et ses `sorties`, et, si `memoire`
-    est donnee, le second hook `SessionStart` de la memoire. `commande_crochet`,
-    `execution`, `journal`, `document`, `sorties` et `memoire` : voir `rendre_hooks`.
+    est donnee, le second hook `SessionStart` de la memoire, puis celui de `reprise`.
+    `commande_crochet`, `execution`, `journal`, `document`, `sorties`, `memoire` et
+    `reprise` : voir `rendre_hooks`.
     """
     profil = agents_du_profil(principal, agents)
     fichiers = {
@@ -578,5 +596,6 @@ def rendre_profil(
         document=document,
         sorties=sorties,
         memoire=memoire,
+        reprise=reprise,
     )
     return ProfilRendu(fichiers, rendre_settings_utilisateur())

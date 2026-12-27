@@ -26,6 +26,7 @@ from sophia.journal import (
     APPELANT_PRINCIPAL,
     IDENTIFIANT,
     Comptes,
+    ComptesReprise,
     Constat,
     Entree,
     Evenement,
@@ -349,7 +350,11 @@ def _hors_avant_outil(evenement, **champs):
     champs.setdefault("tool_use_id", "toolu_autre")
     if evenement in (Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL):
         return apres(evenement=evenement, **champs)
-    if evenement in (Evenement.DEBUT_SESSION, Evenement.DEBUT_MEMOIRE):
+    if evenement in (
+        Evenement.DEBUT_SESSION,
+        Evenement.DEBUT_MEMOIRE,
+        Evenement.DEBUT_REPRISE,
+    ):
         # SL5b C1 : constat sans objet, l'empreinte du texte injecte, ni outil ni
         # identifiant d'appel (comme le crochet l'ecrit).
         # SL5b1 K2 : son principal est celui de Sophia (la grammaire refuse tout autre).
@@ -359,6 +364,9 @@ def _hors_avant_outil(evenement, **champs):
         if evenement is Evenement.DEBUT_MEMOIRE:
             # Correctifs de relecture V0-3e1 (N2/K1) : un succes porte ses comptes.
             champs.setdefault("comptes", Comptes(1, 0, 0, 0))
+        if evenement is Evenement.DEBUT_REPRISE:
+            # M-a (registre sophia-memoire-auto, B5) : ses propres comptes.
+            champs.setdefault("comptes", ComptesReprise(1, 0, 0, 0, 0))
         return apres(
             evenement=evenement,
             outil=ABSENT,
@@ -424,10 +432,11 @@ def test_preuve_une_ligne_hors_avant_outil_au_principal_faux_est_ignoree(
     if evenement in (
         Evenement.DEBUT_SESSION,
         Evenement.DEBUT_MEMOIRE,
+        Evenement.DEBUT_REPRISE,
     ) and champs.get("principal", "sophia") != ("sophia"):
         # K2 : le cas « principal faux » n'est plus constructible pour cet
         # evenement : c'est un refus a la construction, pas une ligne ignoree.
-        # V0-3e1 : `debut_memoire` suit la meme regle que `debut_session`.
+        # V0-3e1, M-a : `debut_memoire` et `debut_reprise` suivent la meme regle.
         with pytest.raises(ValueError):
             _hors_avant_outil(evenement, **champs)
         return

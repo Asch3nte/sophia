@@ -1938,8 +1938,8 @@ def _verifier_chemins(
     contiennent pas `$` et s'encodent en UTF-8 strict. Le config dir s'encode aussi,
     avant `verifier_config_dir` et `verifier_confiance_dossier`, dont les refus citent
     le chemin : un `--config-dir` non UTF-8 est refuse par son option, jamais par sa
-    valeur. Aucun hook ne le porte (`rendu_claude_code.rendre_hooks`, lu) : `$` n'y
-    est pas refuse.
+    valeur. Un hook ne le porte que sous `--memoire` (`--reprise`) : `$` n'y est
+    refuse que la, par `preparer_lancement`.
     """
     portes = (
         ("--repertoire-execution", execution),
@@ -2042,6 +2042,18 @@ def _verifier_chemins(
 
 
 OPTION_MEMOIRE = "--memoire"
+
+
+def repertoire_transcriptions(config: Path, execution: Path) -> Path:
+    """Ou le moteur ecrit les transcriptions des sessions de `execution` :
+    `<config>/projects/<encodage>`, l'encodage etant le chemin, tout caractere hors
+    lettres et chiffres ASCII remplace par `-`.
+
+    Mesure pour `/` seul (registre `sophia-v0-3`, cadrage expert V0-3d ;
+    `/srv/sophia/run` ne porte rien d'autre) ; suppose pour le reste. Un encodage faux
+    nomme un repertoire absent, que le crochet dit (`reprise_panne`)."""
+    encodage = re.sub(r"[^a-zA-Z0-9]", "-", str(execution))
+    return config / "projects" / encodage
 
 
 def _exiger_memoire_a_l_ecart(
@@ -2504,7 +2516,10 @@ def preparer_lancement(
     verrou et toute ecriture (`sonder_memoire`, lecture seule, ne le cree jamais) ;
     un refus n'a rien laisse. Des noms en doublon s'annoncent sur stderr a ce moment,
     verrou non pris (`avertir_doublons`), et le lancement continue. Le profil sophia
-    porte alors le second hook `SessionStart` (`rendre_hooks`). La memoire n'entre
+    porte alors le second hook `SessionStart` et le troisieme, celui de la reprise, au
+    repertoire des transcriptions du config dir (`rendre_hooks`,
+    `repertoire_transcriptions` ; ni exige ni cree ici, le moteur le cree) : `$` est
+    donc refuse aussi dans `--config-dir`. La memoire n'entre
     pas dans la revalidation sous verrou : la sonde avertit tot, elle ne garde rien.
     Le verrou du lancement ne protege pas la memoire, que `sophia-resumer` et
     `sophia-oublier` changent sous le leur (`souvenirs.verrouiller_memoire`) a tout
@@ -2522,7 +2537,10 @@ def preparer_lancement(
         home=home,
     )
     verifier_confiance_dossier(chemins.config, execution=chemins.execution)
+    reprise = None
     if memoire is not None:
+        _exiger_sans_dollar((("--config-dir", chemins.config),))
+        reprise = repertoire_transcriptions(chemins.config, chemins.execution)
         memoire, doublons = sonder_memoire(
             memoire,
             interdits=(
@@ -2546,6 +2564,7 @@ def preparer_lancement(
         journal=chemins.journal,
         sorties=chemins.sorties,
         memoire=memoire,
+        reprise=reprise,
     )
     # Sans document : toute lecture est refusee jusqu'a ce que `lancer_lecteur`
     # reecrive le profil pour le document qu'il traite (registre SL4b2, decision A2).
