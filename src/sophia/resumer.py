@@ -27,7 +27,8 @@ commande (docs/EXPLOITATION.md §3.14). Hors de ce controle, `LECTURES_MAX` et
 n'est resume`), jamais `interrompu`. Puis le config dir, ouvert sans suivre de
 lien, au compte, ferme en ecriture au groupe et aux autres, sans `CLAUDE.md` ; la transcription
 `projects/<encodage>/<session>.jsonl`, relative a lui
-(`transcription_claude_code.lire_transcription`). Puis le resume
+(`transcription_claude_code.lire_transcription`) ; si elle a des lacunes, leur nombre
+est dit sur stderr (`transcription lacunes <n>`) et le resume continue. Puis le resume
 (`resumeur_claude_code.resumer`), hors de tout verrou : l'appel au modele dure
 jusqu'a `DELAI_RESUMEUR_S`. Puis, et seulement la, le verrou de la memoire
 (`souvenirs.verrouiller_memoire`, `ATTENTE_MEMOIRE_S` au plus), et sous lui : le
@@ -379,6 +380,9 @@ def _sequence(options: argparse.Namespace) -> str:
         # en `interrompu, relancer`, a tort (relecture F2-sfh).
         raise _Refus("memoire valeur inattendue, rien n'est resume")
     transcription = _lire(config, options.execution.replace("/", "-"), session)
+    if transcription.lacunes:
+        # Aucun verrou n'est tenu ici ; stderr au mieux, le resume continue.
+        _sortir(f"{_PROG} : transcription lacunes {transcription.lacunes}", 0)
     try:
         souvenir = resumer(
             transcription,

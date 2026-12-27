@@ -73,6 +73,11 @@ avant `prec` (`CLES_MEMOIRE`) : sur un succes, quatre entiers de 0 a `COMPTE_MAX
 injection vide d'une injection pleine ; `ABSENT` sur un echec (registre
 `sophia-v0-3`, correctifs de relecture V0-3e1, N2 et K1). Ni nom, ni date, ni
 session d'un souvenir.
+
+Une ligne `DEBUT_REPRISE` (hook `SessionStart` qui porte `--reprise`, registre
+`sophia-memoire-auto`, M-a) a la meme forme, a ses motifs et a ses `comptes` pres
+(`ComptesReprise`). Sa `session` est celle qui s'ouvre : ni la session dont vient
+l'extrait, ni sa date, ni rien de son texte.
 """
 
 import fcntl
@@ -149,11 +154,11 @@ CLES = (
     "tool_use_id",
     "prec",
 )
-# Les cles d'une ligne `DEBUT_MEMOIRE` de `VERSION` : `comptes` avant `prec`.
+# Les cles d'une ligne `DEBUT_MEMOIRE` ou `DEBUT_REPRISE` de `VERSION` : `comptes` avant `prec`.
 CLES_MEMOIRE = (*CLES[:-1], "comptes", CLES[-1])
 # L'ordre des cles de `comptes`, celui des champs de `Comptes`.
 CLES_COMPTES = ("injectes", "doublons", "ecartes", "omis")
-# Borne de chaque compte d'une ligne `DEBUT_MEMOIRE` : au moins `souvenirs.MAX_ENTREES`,
+# Borne de chaque compte d'une telle ligne : au moins `souvenirs.MAX_ENTREES`,
 # qui borne chacun (relation tenue par un banc ; au-dela, la ligne est refusee).
 COMPTE_MAX = 10_000
 CLES_SANS_ERREUR = tuple(cle for cle in CLES if cle != "erreur")
@@ -181,6 +186,10 @@ class Evenement(StrEnum):
     # Hook `SessionStart` du profil de Sophia qui porte `--memoire` : les souvenirs
     # injectes, ou pourquoi rien ne l'a ete (registre `sophia-v0-3`, V0-3e, C9).
     DEBUT_MEMOIRE = "debut_memoire"
+    # Hook `SessionStart` du profil de Sophia qui porte `--reprise` : l'extrait de la
+    # conversation precedente injecte, ou pourquoi rien ne l'a ete (registre
+    # `sophia-memoire-auto`, contrat M-a, B5).
+    DEBUT_REPRISE = "debut_reprise"
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -214,6 +223,10 @@ class MotifInterne(StrEnum):
     `MEMOIRE_REFUSEE`, `MEMOIRE_RETIREE`, `MEMOIRE_PANNE` aussi pour toute `OSError`
     traversante), sur ce seul evenement ; `TROP_ENTREES` y vaut plus de
     `souvenirs.MAX_ENTREES` entrees.
+    `REPRISE_REFUSEE`, `REPRISE_PANNE`, `JOURNAL_ALTERE` : un debut de reprise dont la
+    transcription est refusee par son lecteur, ou son repertoire absent ou non prive,
+    ou toute `OSError` ; ou dont la liste d'oubli ne se lit pas, la chaine du journal
+    etant rompue. Sur ce seul evenement.
     """
 
     REGLE_FIXE = "regle_fixe"
@@ -224,6 +237,9 @@ class MotifInterne(StrEnum):
     MEMOIRE_REFUSEE = "memoire_refusee"
     MEMOIRE_PANNE = "memoire_panne"
     MEMOIRE_RETIREE = "memoire_retiree"
+    REPRISE_REFUSEE = "reprise_refusee"
+    REPRISE_PANNE = "reprise_panne"
+    JOURNAL_ALTERE = "journal_altere"
 
 
 APRES_COUP = frozenset({Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL})
@@ -264,12 +280,37 @@ MOTIFS_DEBUT_MEMOIRE = frozenset(
         *_MOTIFS_MEMOIRE,
     }
 )
+# Ce qu'aucun autre evenement que `DEBUT_REPRISE` ne porte.
+_MOTIFS_REPRISE = frozenset(
+    {
+        MotifInterne.REPRISE_REFUSEE,
+        MotifInterne.REPRISE_PANNE,
+        MotifInterne.JOURNAL_ALTERE,
+    }
+)
+# Motifs d'une ligne `DEBUT_REPRISE`, `None` : extrait injecte. `JOURNAL_INDISPONIBLE` :
+# la relecture a echoue (verrou partage non obtenu), l'ecriture qui suit a pu aboutir.
+MOTIFS_DEBUT_REPRISE = frozenset(
+    {
+        None,
+        Motif.ENTREE_INVALIDE,
+        Motif.APPELANT_INCONNU,
+        Motif.JOURNAL_INDISPONIBLE,
+        MotifInterne.ERREUR_INTERNE,
+        *_MOTIFS_REPRISE,
+    }
+)
 # Ce que la grammaire de `VERSION_SANS_PRINCIPAL` ne connaissait pas (evenement).
 _EVENEMENTS_APRES_V1 = frozenset({Evenement.DEBUT_SESSION})
 # Ce que la grammaire de `VERSION_SANS_ERREUR` ne connaissait pas (evenement). Une
 # ligne v1 n'est pas plus typee qu'une v2 : `_relire` les y refuse aussi.
 _EVENEMENTS_APRES_V2 = frozenset(
-    {Evenement.ARRET_EN_ERREUR, Evenement.OUBLI, Evenement.DEBUT_MEMOIRE}
+    {
+        Evenement.ARRET_EN_ERREUR,
+        Evenement.OUBLI,
+        Evenement.DEBUT_MEMOIRE,
+        Evenement.DEBUT_REPRISE,
+    }
 )
 
 
@@ -284,8 +325,28 @@ class Comptes(NamedTuple):
     omis: int
 
 
+class ComptesReprise(NamedTuple):
+    """Les comptes d'un debut de reprise reussi, chacun de 0 a `COMPTE_MAX` : les tours
+    injectes, ceux d'entre eux coupes, les tours omis, les lacunes de la transcription
+    (les passages que son lecteur n'a pas su rendre), les sessions plus recentes
+    passees faute de tour humain. `CLES_COMPTES` n'y vaut pas : ses cles sont ses champs."""
+
+    tours: int
+    coupes: int
+    omis: int
+    lacunes: int
+    passees: int
+
+
+# Les evenements dont un succes porte des `comptes`, et leur forme.
+_COMPTES_DE: dict[Evenement, type[Comptes | ComptesReprise]] = {
+    Evenement.DEBUT_MEMOIRE: Comptes,
+    Evenement.DEBUT_REPRISE: ComptesReprise,
+}
+
+
 def _comptes_bornes(comptes: object) -> bool:
-    return type(comptes) is Comptes and all(
+    return type(comptes) in (Comptes, ComptesReprise) and all(
         type(compte) is int and 0 <= compte <= COMPTE_MAX for compte in comptes
     )
 
@@ -381,14 +442,14 @@ def _coherente(entree: Entree) -> bool:
     une session de la grammaire `SESSION` (ni `ABSENT` ni empreinte), et tout le
     reste `ABSENT`, principal et appelant compris : la ligne n'est ecrite par aucune
     session du moteur et ne s'attribue a aucune.
-    Debut de memoire : comme un debut de session, a ses motifs pres
-    (`MOTIFS_DEBUT_MEMOIRE`) ; `_MOTIFS_MEMOIRE` sur lui seul ; des `comptes` si et
-    seulement si le motif est absent. Tout autre evenement : `comptes` `None`, et
-    `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
+    Debut de memoire, debut de reprise : comme un debut de session, a leurs motifs
+    pres (`MOTIFS_DEBUT_MEMOIRE`, `MOTIFS_DEBUT_REPRISE`) ; `_MOTIFS_MEMOIRE` et
+    `_MOTIFS_REPRISE` chacun sur le sien seul ; des `comptes` de leur forme
+    (`_COMPTES_DE`) si et seulement si le motif est absent. Tout autre evenement :
+    `comptes` `None`, et `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
     """
-    if (entree.comptes is not None) != (
-        entree.evenement is Evenement.DEBUT_MEMOIRE and entree.motif is None
-    ):
+    forme = _COMPTES_DE.get(entree.evenement) if entree.motif is None else None
+    if type(entree.comptes) is not (type(None) if forme is None else forme):
         return False
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
         getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
@@ -425,6 +486,7 @@ def _coherente(entree: Entree) -> bool:
     debut = {
         Evenement.DEBUT_SESSION: MOTIFS_DEBUT_SESSION,
         Evenement.DEBUT_MEMOIRE: MOTIFS_DEBUT_MEMOIRE,
+        Evenement.DEBUT_REPRISE: MOTIFS_DEBUT_REPRISE,
     }.get(entree.evenement)
     if debut is not None:
         return (
@@ -439,7 +501,11 @@ def _coherente(entree: Entree) -> bool:
                 or entree.motif is MotifInterne.ERREUR_INTERNE
             )
         )
-    if entree.motif in _MOTIFS_DES_DEBUTS or entree.motif in _MOTIFS_MEMOIRE:
+    if (
+        entree.motif in _MOTIFS_DES_DEBUTS
+        or entree.motif in _MOTIFS_MEMOIRE
+        or entree.motif in _MOTIFS_REPRISE
+    ):
         return False
     if entree.evenement in APRES_COUP:
         return (
@@ -504,7 +570,8 @@ class Entree:
     `VERSION_SANS_ERREUR`, qui ne s'ecrit plus (`ecrire`). Une ligne sans `principal`
     (`VERSION_SANS_PRINCIPAL`) n'a pas non plus la cle `erreur` : elle s'y tient a
     `ABSENT`, et `_ligne` ne l'ecrit pas. `comptes` : `None`, ou des `Comptes` bornes
-    sur un debut de memoire reussi seulement. Verdict, classe et motif vont ensemble
+    sur un debut de memoire reussi, des `ComptesReprise` sur un debut de reprise
+    reussi. Verdict, classe et motif vont ensemble
     selon l'evenement (`_coherente`). `t` : l'horodatage, `horodatage_courant` par
     defaut, dans la grammaire de `_horodatage` (date reelle, a la seconde, `Z`).
     """
@@ -522,7 +589,7 @@ class Entree:
     tool_use_id: str
     erreur: str | None = ABSENT
     t: str = field(default_factory=horodatage_courant)
-    comptes: Comptes | None = None
+    comptes: Comptes | ComptesReprise | None = None
 
     def __post_init__(self) -> None:
         valide = (
@@ -572,8 +639,9 @@ def _ligne(entree: Entree, prec: str) -> bytes:
 
     Sans `principal`, la ligne de version `VERSION_SANS_PRINCIPAL`, sans `erreur`
     celle de `VERSION_SANS_ERREUR`, cles d'alors : servent a relire, `ecrire` ne les
-    rend pas. Une ligne `DEBUT_MEMOIRE` de `VERSION` a les cles de `CLES_MEMOIRE` :
-    `comptes`, objet aux cles de `CLES_COMPTES`, ou `ABSENT`.
+    rend pas. Une ligne `DEBUT_MEMOIRE` ou `DEBUT_REPRISE` de `VERSION` a les cles de
+    `CLES_MEMOIRE` : `comptes`, objet aux cles de sa forme (`CLES_COMPTES`, ou les
+    champs de `ComptesReprise`), ou `ABSENT`.
     """
     if entree.principal is None:
         version = VERSION_SANS_PRINCIPAL
@@ -602,11 +670,9 @@ def _ligne(entree: Entree, prec: str) -> bytes:
         del valeurs["erreur"]
     if version == VERSION_SANS_PRINCIPAL:
         del valeurs["principal"]
-    if version == VERSION and entree.evenement is Evenement.DEBUT_MEMOIRE:
+    if version == VERSION and entree.evenement in _COMPTES_DE:
         valeurs["comptes"] = (
-            ABSENT
-            if entree.comptes is None
-            else dict(zip(CLES_COMPTES, entree.comptes, strict=True))
+            ABSENT if entree.comptes is None else entree.comptes._asdict()
         )
         valeurs["prec"] = valeurs.pop("prec")
     texte = json.dumps(valeurs, ensure_ascii=True, separators=(",", ":"))
@@ -628,14 +694,16 @@ _CLES_DE_VERSION = {
 }
 
 
-def _comptes_relus(valeur: object) -> Comptes | None:
+def _comptes_relus(
+    valeur: object, forme: type[Comptes | ComptesReprise]
+) -> Comptes | ComptesReprise | None:
     """Les comptes de la cle `comptes`, `None` pour `ABSENT` ; `ValueError` sinon
-    (ni objet aux cles de `CLES_COMPTES`, ni `ABSENT`). Les bornes : `Entree`."""
+    (ni objet aux cles de `forme`, ni `ABSENT`). Les bornes : `Entree`."""
     if valeur == ABSENT:
         return None
-    if type(valeur) is not dict or tuple(valeur) != CLES_COMPTES:
+    if type(valeur) is not dict or tuple(valeur) != forme._fields:
         raise ValueError("comptes hors forme")
-    return Comptes(*valeur.values())
+    return forme(*valeur.values())
 
 
 def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
@@ -647,8 +715,9 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     `principal`, ni une valeur venue apres elle (`_CLASSES_APRES_V1`,
     `_EVENEMENTS_APRES_V1`, `_EVENEMENTS_APRES_V2`). Une ligne de
     `VERSION_SANS_ERREUR` n'a ni la cle `erreur`, ni un evenement venu apres elle
-    (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`, `debut_memoire`). Une
-    ligne `debut_memoire` de `VERSION` a les cles de `CLES_MEMOIRE`.
+    (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`, `debut_memoire`,
+    `debut_reprise`). Une ligne `debut_memoire` ou `debut_reprise` de `VERSION` a les
+    cles de `CLES_MEMOIRE`.
     """
     try:
         donnees = decoder_strict(ligne, LIGNE_MAX)
@@ -662,8 +731,12 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
         return None
     attribuee = version != VERSION_SANS_PRINCIPAL
     typee = version == VERSION
-    memoire = typee and donnees.get("evenement") == Evenement.DEBUT_MEMOIRE.value
-    if list(donnees) != list(CLES_MEMOIRE if memoire else _CLES_DE_VERSION[version]):
+    evenement = donnees.get("evenement")
+    # `type` d'abord : une valeur non hachable leverait sur `get`.
+    forme = _COMPTES_DE.get(evenement) if typee and type(evenement) is str else None
+    if list(donnees) != list(
+        _CLES_DE_VERSION[version] if forme is None else CLES_MEMOIRE
+    ):
         return None
     prec = donnees["prec"]
     motif = donnees["motif"]
@@ -687,7 +760,9 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
             tool_use_id=donnees["tool_use_id"],
             erreur=erreur,
             t=donnees["t"],
-            comptes=_comptes_relus(donnees["comptes"]) if memoire else None,
+            comptes=(
+                None if forme is None else _comptes_relus(donnees["comptes"], forme)
+            ),
         )
     except ValueError, TypeError:
         return None
@@ -873,7 +948,7 @@ def _entrees_chainees(lignes: Iterable[bytes]) -> Iterator[Entree]:
     recente est une alteration. `JournalAltere(numero)` sinon, `numero` comptant
     depuis 1 : les entrees deja rendues ne valent rien sans la fin du parcours. Ce que
     leve `lignes` traverse tel quel. Partage par `verifier_chaine` et
-    `sessions_oubliees`.
+    `_parcourir`.
     """
     attendu = PREC_INITIAL
     version_min = VERSION_SANS_PRINCIPAL
@@ -940,9 +1015,11 @@ def _essayer_partage(descripteur: int) -> bool:
     return True
 
 
-def _verrouiller_partage(descripteur: int, horloge: Callable[[], float]) -> None:
-    """Verrou partage sur `descripteur` en au plus `ATTENTE_VERROU_S` secondes de
-    `horloge` ; `JournalIndisponible` au-dela.
+def _verrouiller_partage(
+    descripteur: int, horloge: Callable[[], float], attente: float | None = None
+) -> None:
+    """Verrou partage sur `descripteur` en au plus `attente` secondes de `horloge`
+    (`ATTENTE_VERROU_S` par defaut) ; `JournalIndisponible` au-dela.
 
     Essaye d'abord sans attendre. Sinon l'attente bloquante a lieu dans un processus
     auxiliaire, qui recoit une copie du descripteur (`F_DUPFD_CLOEXEC`, numero >= 3 :
@@ -963,14 +1040,16 @@ def _verrouiller_partage(descripteur: int, horloge: Callable[[], float]) -> None
     recolte de l'auxiliaire et a la fermeture de la copie, puis le masque d'avant
     est retabli (`finally`) : aucune exception asynchrone (gestionnaire qui leve,
     Ctrl-C) ne tombe entre la copie et le `try` qui la ferme, ni dans l'attente de
-    l'auxiliaire. Un Ctrl-C est donc differe de `ATTENTE_VERROU_S` secondes au plus,
-    puis leve au demasquage. L'auxiliaire demarre avec le masque d'avant (retabli
+    l'auxiliaire. Un Ctrl-C, ou l'alarme d'un appelant sous echeance, est donc differe
+    de `attente` secondes au plus, puis leve au demasquage. L'auxiliaire demarre avec le masque d'avant (retabli
     avant l'`exec`).
 
     SIGCHLD ignore : `JournalIndisponible` avant tout auxiliaire. Le noyau le
     recolterait seul, et le `kill` de l'echeance pourrait viser un pid reattribue
     (l'appelant qui lance le moteur, mesure du 2026-11-10 sur un chef).
     """
+    if attente is None:
+        attente = ATTENTE_VERROU_S
     debut = horloge()
     if _essayer_partage(descripteur):
         return
@@ -1014,7 +1093,7 @@ def _verrouiller_partage(descripteur: int, horloge: Callable[[], float]) -> None
                         return
                     if auxiliaire.returncode is not None:
                         raise JournalIndisponible("attente du verrou interrompue")
-                    if horloge() - debut >= ATTENTE_VERROU_S:
+                    if horloge() - debut >= attente:
                         raise JournalIndisponible("verrou du journal non obtenu")
             finally:
                 if auxiliaire.returncode is None:
@@ -1119,10 +1198,11 @@ def relire_depuis(
     maximum: int,
     lire_attributs: LireAttributs = lire_attributs_fd,
     horloge: Callable[[], float] = time.monotonic,
+    attente: float | None = None,
 ) -> tuple[Entree, ...]:
     """Les entrees ecrites au journal de `repertoire` apres `repere`, dans l'ordre.
 
-    Meme ouverture et memes controles que `reperer`. Sous verrou partage : le fichier
+    `attente` : celle du verrou partage (`_verrouiller_partage`). Meme ouverture et memes controles que `reperer`. Sous verrou partage : le fichier
     doit etre celui du repere (dev, ino) et pas plus court, la fenetre d'au plus
     `maximum` octets ; elle est lue, avec la ligne qui precede le repere. Le verrou
     est relache avant l'analyse : un ecrivain n'attend que la lecture. Puis la
@@ -1143,7 +1223,7 @@ def relire_depuis(
     descripteur = _ouvrir_relecture(repertoire, lire_attributs)
     try:
         try:
-            _verrouiller_partage(descripteur, horloge)
+            _verrouiller_partage(descripteur, horloge, attente)
             version_avant, prec, fenetre = _lire_fenetre(descripteur, repere, maximum)
         except OSError as erreur:
             raise JournalIndisponible(
@@ -1173,7 +1253,7 @@ def relire_depuis(
     return tuple(entrees)
 
 
-# Octets lus par `pread` a chaque pas du parcours de `sessions_oubliees`. Choisi, non
+# Octets lus par `pread` a chaque pas de `_parcourir`. Choisi, non
 # mesure : un multiple de `LIGNE_MAX`.
 _MORCEAU_PARCOURS = 64 * LIGNE_MAX
 
@@ -1249,6 +1329,66 @@ def sessions_oubliees(
     )
 
 
+def sessions_sous_memoire(
+    repertoire: Path,
+    *,
+    lire_attributs: LireAttributs = lire_attributs_fd,
+    horloge: Callable[[], float] = time.monotonic,
+    attente: float | None = None,
+) -> tuple[tuple[str, ...], frozenset[str], Repere]:
+    """Les sessions toujours ouvertes sous `--memoire`, la plus recemment ouverte
+    d'abord, celles qu'une ligne `oubli` designe, et le `Repere` de cette lecture.
+
+    Une session est ouverte sous `--memoire` si une ligne `debut_memoire` porte son
+    identifiant complet (`SESSION_COMPLETE`), sauf si la ligne dit que l'appelant n'est
+    pas Sophia (`APPELANT_INCONNU`) ; un echec de la relecture des souvenirs compte.
+    Est ecartee une session qui a plus de lignes `debut_session` que de lignes
+    `debut_memoire` : une de ses ouvertures (`/resume`) s'est faite sous
+    `--sans-memoire`, ou le hook des sorties est rendu sans celui des souvenirs, et
+    rien ne dit quels textes en viennent (registre `sophia-memoire-auto`, H1). Toute ligne compte, quel que soit
+    son motif.
+
+    Ce solde a deux limites (registre, F1), une ligne manquante (hook tue, echeance) ou
+    sans session (`ERREUR_INTERNE`) n'etant jamais rattrapee. Une `debut_memoire` manquante
+    ecarte une session saine, et durablement : chaque ouverture complete ulterieure
+    ajoute une ligne de chaque, le solde reste positif. Une `debut_session` manquante ne
+    se voit pas : sous `--sans-memoire`, cette ouverture passe inapercue ; sous
+    `--memoire`, elle laisse un credit qui en masque une autre, faite sous
+    `--sans-memoire`, et les textes de celle-ci peuvent etre rendus.
+
+    L'ordre est celui de la derniere de ces lignes, donc celui du journal, jamais celui
+    des horodatages. Un seul parcours, meme regle, memes controles et memes exceptions
+    que `sessions_oubliees` ; `attente` : celle du verrou partage.
+    """
+    ouvertes: dict[str, None] = {}
+    oubliees: set[str] = set()
+    # Lignes `debut_session` moins lignes `debut_memoire`, par session. Seul le total
+    # compte : les deux hooks d'une ouverture ecrivent dans un ordre quelconque.
+    sans_memoire: dict[str, int] = {}
+
+    def voir(entree: Entree) -> None:
+        if entree.evenement is Evenement.DEBUT_SESSION:
+            sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) + 1
+        elif entree.evenement is Evenement.DEBUT_MEMOIRE:
+            sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) - 1
+        if entree.evenement is Evenement.OUBLI:
+            oubliees.add(entree.session)
+        elif (
+            entree.evenement is Evenement.DEBUT_MEMOIRE
+            and entree.motif is not Motif.APPELANT_INCONNU
+            and SESSION_COMPLETE.fullmatch(entree.session) is not None
+        ):
+            # Retiree puis remise : une session reprise redevient la plus recente.
+            ouvertes.pop(entree.session, None)
+            ouvertes[entree.session] = None
+
+    repere = _parcourir(
+        _ouvrir_relecture(repertoire, lire_attributs), horloge, voir, attente
+    )
+    gardees = tuple(s for s in reversed(ouvertes) if sans_memoire[s] <= 0)
+    return gardees, frozenset(oubliees), repere
+
+
 def sessions_oubliees_archive(
     fichier: Path,
     *,
@@ -1279,9 +1419,28 @@ def _oublis_du_descripteur(
 ) -> tuple[frozenset[str], Repere]:
     """Le parcours de `sessions_oubliees` sur un journal deja ouvert en lecture, que
     cette fonction ferme sur tous les chemins."""
+    oubliees: set[str] = set()
+
+    def voir(entree: Entree) -> None:
+        if entree.evenement is Evenement.OUBLI:
+            oubliees.add(entree.session)
+
+    repere = _parcourir(descripteur, horloge, voir)
+    return frozenset(oubliees), repere
+
+
+def _parcourir(
+    descripteur: int,
+    horloge: Callable[[], float],
+    voir: Callable[[Entree], None],
+    attente: float | None = None,
+) -> Repere:
+    """Passe a `voir` chaque entree d'un journal deja ouvert en lecture, dans l'ordre,
+    toute la chaine verifiee, et rend le `Repere` de la fin ; ferme `descripteur` sur
+    tous les chemins. Ce que `voir` a retenu ne vaut rien si cette fonction leve."""
     try:
         try:
-            _verrouiller_partage(descripteur, horloge)
+            _verrouiller_partage(descripteur, horloge, attente)
             etat = os.fstat(descripteur)
             _queue(descripteur, etat.st_size)
             fcntl.flock(descripteur, fcntl.LOCK_UN)
@@ -1291,11 +1450,9 @@ def _oublis_du_descripteur(
             ) from erreur
         except ValueError as erreur:
             raise JournalAltere(0) from erreur
-        oubliees = set()
         try:
             for entree in _entrees_chainees(_lignes_jusqu_a(descripteur, etat.st_size)):
-                if entree.evenement is Evenement.OUBLI:
-                    oubliees.add(entree.session)
+                voir(entree)
         except OSError as erreur:
             raise JournalIndisponible(
                 f"journal illisible ({type(erreur).__name__})"
@@ -1306,4 +1463,4 @@ def _oublis_du_descripteur(
             os.close(descripteur)
         raise
     _fermer_relecture(descripteur)
-    return frozenset(oubliees), Repere(etat.st_dev, etat.st_ino, etat.st_size)
+    return Repere(etat.st_dev, etat.st_ino, etat.st_size)

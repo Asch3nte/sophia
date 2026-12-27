@@ -1,7 +1,9 @@
 """Bancs de `sophia.transcription_claude_code`, ecrits depuis le contrat du registre
 (`sophia-v0-3.md`, « Implementation V0-3c » -> CONTRAT OBSERVABLE, et le releve de
-structure V0-3a sur echantillon). Fixtures synthetiques fideles a la forme relevee ;
-aucun contenu reel."""
+structure V0-3a sur echantillon), puis depuis le registre `sophia-memoire-auto.md`,
+« CONTRAT DU SOUS-LOT M-a », point A (2026-12-27) : une forme de message inconnue est
+une lacune comptee, le reste est rendu. Fixtures synthetiques fideles a la forme
+relevee ; aucun contenu reel."""
 
 # Instantanes de descripteurs : `gc.collect()` avant l'instantane `avant`, et lui
 # seul. Un objet d'un banc anterieur tenu par un cycle (trace d'exception,
@@ -12,6 +14,7 @@ aucun contenu reel."""
 
 import dataclasses
 import gc
+import itertools
 import json
 import os
 import random
@@ -20,6 +23,7 @@ import traceback
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from test_resumeur_claude_code import monde  # noqa: F401 - fixture partagee
 
 import sophia.transcription_claude_code as mod
 from sophia.transcription_claude_code import (
@@ -269,6 +273,17 @@ def code(dossier, contenu, **kw):
     return refus(dossier, contenu, **kw).code
 
 
+def lu(dossier, contenu):
+    """`(tours, lacunes)` : contrat M-a, point A."""
+    ecrire(dossier, contenu)
+    t = lire(dossier)
+    return [(x.role, x.texte) for x in t.tours], t.lacunes
+
+
+BONJOUR = ("utilisateur", "Bonjour")
+SALUT = ("sophia", "Salut")
+
+
 # ---------------------------------------------------------------- nominal
 
 
@@ -293,6 +308,7 @@ def test_nominal_ordre_chaine_pas_fichier_ni_timestamps(tmp_path, inverse, grain
     ecrire(tmp_path, lignes)
     t = lire(tmp_path)
     assert roles_textes(t) == ATTENDU
+    assert t.lacunes == 0
     assert t.session == SESSION
     assert isinstance(t.tours, tuple)
 
@@ -389,7 +405,7 @@ def test_metadonnees_a_flottants_acceptees(tmp_path):
     assert len(lire(tmp_path).tours) == 2
 
 
-def test_blocs_text_dune_ligne_fusionnes_et_blocs_inconnus_ignores(tmp_path):
+def test_blocs_text_dune_ligne_fusionnes_et_bloc_inconnu_en_lacune(tmp_path):
     lignes = base()
     lignes[2] = sophia(
         3,
@@ -400,8 +416,7 @@ def test_blocs_text_dune_ligne_fusionnes_et_blocs_inconnus_ignores(tmp_path):
             {"type": "text", "text": "B"},
         ],
     )
-    ecrire(tmp_path, lignes)
-    assert roles_textes(lire(tmp_path))[1] == ("sophia", "A\n\nB")
+    assert lu(tmp_path, lignes) == ([BONJOUR, ("sophia", "A\n\nB")], 1)
 
 
 def test_ligne_assistant_sans_bloc_text_ignoree(tmp_path):
@@ -821,14 +836,14 @@ def test_json_refus_durs(tmp_path, ligne):
     assert code(tmp_path, lignes) is C.JSON
 
 
-def test_en_cours_derniere_ligne_sans_newline_meme_valide(tmp_path):
+def test_derniere_ligne_sans_newline_lacune_meme_valide(tmp_path):
     donnees = octets(base()) + b'{"type":"mode","mode":"normal"}'
-    assert code(tmp_path, donnees) is C.EN_COURS
+    assert lu(tmp_path, donnees) == ([BONJOUR, SALUT], 1)
 
 
-def test_en_cours_distinct_de_json(tmp_path):
+def test_derniere_ligne_coupee_lacune_pas_json(tmp_path):
     donnees = octets(base()) + b'{"type":"mo'
-    assert code(tmp_path, donnees) is C.EN_COURS
+    assert lu(tmp_path, donnees) == ([BONJOUR, SALUT], 1)
 
 
 def test_fichier_sans_aucun_newline_en_cours(tmp_path):
@@ -842,7 +857,7 @@ def test_ligne_trop_longue_prime_sur_en_cours(tmp_path, monkeypatch):
 
 
 def test_ordre_des_lignes_premiere_erreur_gagne(tmp_path):
-    forme = sans(humain(2, 1, "x"), "timestamp")
+    forme = sans(humain(2, 1, "x"), "uuid")
     assert code(tmp_path, [lg(1, None, "attachment"), forme, b"{json casse"]) is C.FORME
     assert code(tmp_path, [lg(1, None, "attachment"), b"{json casse", forme]) is C.JSON
 
@@ -877,6 +892,10 @@ FORMES = {
     "sessionid-absent": _mut(1, lambda d: sans(d, "sessionId")),
     "version-hors-grammaire": _mut(2, lambda d: {**d, "version": "v 1!"}),
     "version-non-str": _mut(2, lambda d: {**d, "version": 2}),
+}
+
+# Structure saine, message illisible : lacune (M-a, A5), plus un refus.
+FORMES_LACUNE = {
     "user-sans-message": _mut(1, lambda d: sans(d, "message")),
     "user-message-non-objet": _mut(1, lambda d: {**d, "message": "texte"}),
     "user-sans-content": _mut(1, lambda d: {**d, "message": {"role": "user"}}),
@@ -935,6 +954,15 @@ def test_forme(tmp_path, nom):
     assert code(tmp_path, FORMES[nom]()) is C.FORME
 
 
+@pytest.mark.parametrize("nom", list(FORMES_LACUNE))
+def test_message_illisible_une_lacune_et_le_reste_rendu(tmp_path, nom):
+    # Chaque cas n'abime que l'une des deux lignes de message : l'autre est rendue.
+    lignes = FORMES_LACUNE[nom]()
+    humain_abime = lignes[1] != base()[1]
+    assert humain_abime != (lignes[2] != base()[2])
+    assert lu(tmp_path, lignes) == ([SALUT] if humain_abime else [BONJOUR], 1)
+
+
 def test_forme_ligne_sans_uuid_valide_meme_de_type_inconnu(tmp_path):
     assert code(tmp_path, base() + [{"type": "futur", "uuid": "pas-uuid"}]) is C.FORME
 
@@ -965,19 +993,15 @@ def test_drapeaux_false_toleres_sur_tour_humain(tmp_path):
     "ligne",
     [
         humain(2, 1, "x", sessionId=uid(99)),
-        humain(2, 1, "x", session_id=uid(99)),
-        sans(lg(2, 1, "attachment"), "sessionId") | {"session_id": uid(99)},
         {"type": "last-prompt", "sessionId": uid(99), "leafUuid": uid(3)},
-        {"type": "mode", "mode": "x", "session_id": uid(99)},
         lg(2, 1, "system", sessionId="autre"),
+        humain(2, 1, "x", sessionId=uid(99), session_id=SESSION),
     ],
     ids=[
         "user-sessionId",
-        "user-session_id",
-        "attachment-session_id",
         "meta-sessionId",
-        "meta-session_id",
         "system",
+        "sessionId-autre-malgre-session_id-juste",
     ],
 )
 def test_session_differente(tmp_path, ligne):
@@ -985,6 +1009,40 @@ def test_session_differente(tmp_path, ligne):
         lignes = [lg(1, None, "attachment"), ligne, sophia(3, 2, "ok")]
     else:
         lignes = base() + [ligne]
+    assert code(tmp_path, lignes) is C.SESSION
+
+
+@pytest.mark.parametrize("rang", [0, 1, 2], ids=["attachment", "user", "assistant"])
+def test_session_id_autre_uuid_admis_sessionid_fait_foi(tmp_path, rang):
+    lignes = base()
+    lignes[rang] = {**lignes[rang], "session_id": uid(99)}
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
+    assert lire(tmp_path).session == SESSION
+
+
+def test_session_id_autre_uuid_admis_sur_metadonnee(tmp_path):
+    ligne = {"type": "mode", "mode": "x", "session_id": uid(99)}
+    assert lu(tmp_path, base() + [ligne]) == ([BONJOUR, SALUT], 0)
+
+
+def test_session_id_ne_remplace_pas_un_sessionid_absent(tmp_path):
+    ligne = sans(lg(4, 3, "attachment"), "sessionId")
+    for valeur in (uid(99), SESSION):
+        assert code(tmp_path, base() + [{**ligne, "session_id": valeur}]) is C.FORME
+
+
+@pytest.mark.parametrize(
+    "valeur",
+    [None, 5, "", "autre", SESSION.upper(), SESSION + "\n", [SESSION]],
+    ids=["null", "int", "vide", "libre", "majuscules", "saut-de-ligne", "liste"],
+)
+@pytest.mark.parametrize("sur", ["user", "metadonnee"])
+def test_session_id_non_uuid_refuse(tmp_path, sur, valeur):
+    if sur == "user":
+        lignes = base()
+        lignes[1] = {**lignes[1], "session_id": valeur}
+    else:
+        lignes = base() + [{"type": "mode", "session_id": valeur}]
     assert code(tmp_path, lignes) is C.SESSION
 
 
@@ -1014,7 +1072,7 @@ def test_sidechain_true_sur_system(tmp_path):
     )
 
 
-# ---------------------------------------------------------------- tours user, FORME_INCONNUE / CONTENU
+# ---------------------------------------------------------------- tours user, origine non prouvee, contenu
 
 
 def user_str(texte, **extra):
@@ -1052,8 +1110,8 @@ def avec_user(ligne):
         "visible-seul",
     ],
 )
-def test_forme_inconnue(tmp_path, ligne):
-    assert code(tmp_path, avec_user(ligne)) is C.FORME_INCONNUE
+def test_origine_non_prouvee_lacune_jamais_rendue(tmp_path, ligne):
+    assert lu(tmp_path, avec_user(ligne)) == ([("sophia", "R")], 1)
 
 
 @pytest.mark.parametrize(
@@ -1076,8 +1134,7 @@ def test_forme_inconnue(tmp_path, ligne):
     ],
 )
 def test_user_str_ecarte_sans_erreur(tmp_path, ligne):
-    ecrire(tmp_path, avec_user(ligne))
-    assert roles_textes(lire(tmp_path)) == [("sophia", "R")]
+    assert lu(tmp_path, avec_user(ligne)) == ([("sophia", "R")], 0)
 
 
 @pytest.mark.parametrize(
@@ -1093,9 +1150,9 @@ def test_user_str_ecarte_sans_erreur(tmp_path, ligne):
     ],
     ids=["image", "text", "tool_result+image", "inconnu"],
 )
-def test_contenu_liste_autre_que_tool_result(tmp_path, contenu):
+def test_contenu_liste_sans_origine_prouvee_une_lacune(tmp_path, contenu):
     ligne = lg(2, 1, "user", message={"role": "user", "content": contenu})
-    assert code(tmp_path, avec_user(ligne)) is C.CONTENU
+    assert lu(tmp_path, avec_user(ligne)) == ([("sophia", "R")], 1)
 
 
 def test_user_liste_tool_result_seuls_ignores(tmp_path):
@@ -1103,8 +1160,7 @@ def test_user_liste_tool_result_seuls_ignores(tmp_path):
         {"type": "tool_result", "tool_use_id": "t", "content": "ok", "is_error": True}
     ] * 2
     ligne = lg(2, 1, "user", message={"role": "user", "content": contenu})
-    ecrire(tmp_path, avec_user(ligne))
-    assert roles_textes(lire(tmp_path)) == [("sophia", "R")]
+    assert lu(tmp_path, avec_user(ligne)) == ([("sophia", "R")], 0)
 
 
 # ---------------------------------------------------------------- chaine
@@ -1207,8 +1263,9 @@ def last_prompt(feuille):
 
 
 def test_leaf_uuid_dans_la_chaine_accepte(tmp_path):
-    ecrire(tmp_path, base() + [last_prompt(uid(2))])
-    assert len(lire(tmp_path).tours) == 2
+    # Un ancetre annonce en dernier : retour en arriere (F2), pas une ramification.
+    assert lu(tmp_path, base() + [last_prompt(uid(2))]) == ([BONJOUR], 1)
+    assert lu(tmp_path, base() + [last_prompt(uid(3))]) == ([BONJOUR, SALUT], 0)
 
 
 def test_leaf_uuid_hors_chaine_ramification(tmp_path):
@@ -1316,21 +1373,11 @@ CAS_SECRET = {
     "json-utf8": lambda: [b'{"type":"mode","x":"' + SECRET.encode() + b'\xff"}'],
     "forme": lambda: [
         lg(1, None, "attachment"),
-        sans(humain(2, 1, SECRET), "timestamp"),
+        sans(humain(2, 1, SECRET), "uuid"),
     ],
     "forme-type-inconnu": lambda: [{"type": "Type " + SECRET}],
     "forme-version": lambda: [lg(1, None, "attachment", version="v " + SECRET)],
     "session": lambda: base() + [humain(9, 3, SECRET, sessionId=SECRET)],
-    "forme-inconnue": lambda: avec_user(user_str(SECRET)),
-    "forme-inconnue-origine": lambda: avec_user(user_str("x", turnOrigin=SECRET)),
-    "contenu": lambda: avec_user(
-        lg(
-            2,
-            1,
-            "user",
-            message={"role": "user", "content": [{"type": "image", "data": SECRET}]},
-        )
-    ),
     "orphelin": lambda: [lg(1, None, "attachment"), humain(2, 77, SECRET)],
     "doublon": lambda: base() + [humain(2, 1, SECRET)],
     "ramification": lambda: [
@@ -1339,7 +1386,7 @@ CAS_SECRET = {
         humain(3, 1, "b"),
     ],
     "leaf": lambda: base() + [{"type": "last-prompt", "leafUuid": SECRET}],
-    "en-cours": lambda: octets(base()) + b'{"type":"x","t":"' + SECRET.encode(),
+    "en-cours": lambda: b'{"type":"x","t":"' + SECRET.encode(),
     "sidechain": lambda: [lg(1, None, "attachment", isSidechain=True, texte=SECRET)],
 }
 
@@ -1354,6 +1401,32 @@ def test_exception_sans_contenu_ni_chaine(tmp_path, nom):
     complet = "".join(traceback.format_exception(exc))
     for forme in (str(exc), repr(exc), repr(exc.args), complet):
         assert not secret_dans(forme)
+
+
+LACUNES_SECRET = {
+    "horodatage": lambda: avec_user(sans(humain(2, 1, SECRET), "timestamp")),
+    "origine-absente": lambda: avec_user(user_str(SECRET)),
+    "origine-inconnue": lambda: avec_user(user_str("x", turnOrigin=SECRET)),
+    "image": lambda: avec_user(
+        lg(
+            2,
+            1,
+            "user",
+            message={"role": "user", "content": [{"type": "image", "data": SECRET}]},
+        )
+    ),
+    "ligne-coupee": lambda: (
+        octets([lg(1, None, "attachment"), sophia(3, 1, "R")])
+        + b'{"type":"x","t":"'
+        + SECRET.encode()
+    ),
+}
+
+
+@pytest.mark.parametrize("nom", list(LACUNES_SECRET))
+def test_lacune_comptee_sans_contenu(tmp_path, nom):
+    assert lu(tmp_path, LACUNES_SECRET[nom]()) == ([("sophia", "R")], 1)
+    assert not secret_dans(repr(lire(tmp_path)))
 
 
 def test_exception_secret_jamais_dans_le_tour_texte_trop_long(tmp_path, monkeypatch):
@@ -1383,7 +1456,7 @@ def test_exception_ouverture_sans_contenu(tmp_path):
 def test_codes_ensemble_ferme():
     attendus = {
         "VIDE", "ENTREE", "TYPE", "LIEN", "MODE", "REMPLACE", "TAILLE", "LIGNE", "EN_COURS", "JSON",
-        "FORME", "SESSION", "SIDECHAIN", "FORME_INCONNUE", "CONTENU", "DOUBLON", "ORPHELIN",
+        "FORME", "SESSION", "SIDECHAIN", "FORME_INCONNUE", "DOUBLON", "ORPHELIN",
         "RACINE", "CYCLE", "RAMIFICATION", "TOURS", "TEXTE",
     }  # fmt: skip
     assert {c.name for c in C} == attendus
@@ -1790,12 +1863,12 @@ def test_k7_tour_humain_vide_ne_compte_pas_dans_tours_max(tmp_path, monkeypatch)
 
 def test_k7_tour_humain_vide_garde_les_controles_de_forme(tmp_path):
     # le tour vide est ignore APRES les controles de forme : un drapeau a
-    # type faux ou un turnOrigin autre reste refuse.
+    # type faux ou un turnOrigin autre reste signale (lacune).
     lignes = base()
     lignes[1] = humain(2, 1, " ", isMeta="oui")
-    assert code(tmp_path, lignes) is C.FORME
+    assert lu(tmp_path, lignes) == ([SALUT], 1)
     lignes[1] = {**humain(2, 1, " "), "turnOrigin": "autre"}
-    assert code(tmp_path, lignes) is C.FORME_INCONNUE
+    assert lu(tmp_path, lignes) == ([SALUT], 1)
 
 
 # ================================================================ correctifs hostile 1 V0-3c
@@ -1827,7 +1900,7 @@ def test_h1_constantes_publiques():
     assert mod.MODELE_SYNTHETIQUE == "<synthetic>"
     assert mod.OUTIL_QUESTION == "AskUserQuestion"
     assert mod.ORIGINE_HUMAINE == "human"
-    assert set(mod.SOURCES_HUMAINES) == {"typed", "queued"}
+    assert set(mod.SOURCES_HUMAINES) == {"typed", "queued", "suggestion_accepted"}
 
 
 @pytest.mark.parametrize(
@@ -1854,25 +1927,36 @@ def test_h1_drapeau_faux_ou_absent_garde_le_texte(tmp_path):
 
 
 @pytest.mark.parametrize("valeur", ["true", 1, None, [], "", 0], ids=repr)
-def test_h1_drapeau_non_booleen_forme(tmp_path, valeur):
-    ligne = synthetique(3, 2, "x", isApiErrorMessage=valeur)
-    assert code(tmp_path, _chaine_voisine(ligne)) is C.FORME
+def test_h1_drapeau_non_booleen_lacune(tmp_path, valeur):
+    # Rien ne dit si la ligne est de Sophia ou du moteur : lacune, texte non rendu.
+    attendu = [("utilisateur", "Q"), ("sophia", "Texte normal voisin")]
+    ligne = sophia(3, 2, SECRET, isApiErrorMessage=valeur)
+    assert lu(tmp_path, _chaine_voisine(ligne)) == (attendu, 1)
+    # `<synthetic>` suffit a prouver une ligne du moteur (H1) : rien n'est perdu.
+    ligne = synthetique(3, 2, SECRET, isApiErrorMessage=valeur)
+    assert lu(tmp_path, _chaine_voisine(ligne)) == (attendu, 0)
 
 
 # ---- H2 : AskUserQuestion
 
 
-def test_h2_tool_use_question_forme_inconnue(tmp_path):
+def test_h2_tool_use_question_lacune_texte_voisin_rendu(tmp_path):
     blocs = [
         {"type": "text", "text": "Je demande"},
         {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {}},
     ]
-    assert code(tmp_path, _chaine_voisine(sophia(3, 2, blocs))) is C.FORME_INCONNUE
+    assert lu(tmp_path, _chaine_voisine(sophia(3, 2, blocs))) == (
+        [("utilisateur", "Q"), ("sophia", "Je demande\n\nTexte normal voisin")],
+        1,
+    )
 
 
-def test_h2_tool_use_question_seul_forme_inconnue(tmp_path):
+def test_h2_tool_use_question_seul_lacune(tmp_path):
     blocs = [{"type": "tool_use", "id": "t1", "name": "AskUserQuestion"}]
-    assert code(tmp_path, _chaine_voisine(sophia(3, 2, blocs))) is C.FORME_INCONNUE
+    assert lu(tmp_path, _chaine_voisine(sophia(3, 2, blocs))) == (
+        [("utilisateur", "Q"), ("sophia", "Texte normal voisin")],
+        1,
+    )
 
 
 def test_h2_autre_tool_use_pas_de_refus(tmp_path):
@@ -1897,7 +1981,6 @@ def _humain_sans(*cles, **remplace):
     "lignes",
     [
         _humain_sans("promptSource"),
-        _humain_sans(promptSource="suggestion_accepted"),
         _humain_sans(promptSource="autre"),
         _humain_sans(promptSource=None),
         _humain_sans(promptSource=["typed"]),
@@ -1911,7 +1994,6 @@ def _humain_sans(*cles, **remplace):
     ],
     ids=[
         "source-absente",
-        "suggestion",
         "source-autre",
         "source-null",
         "source-liste",
@@ -1924,21 +2006,23 @@ def _humain_sans(*cles, **remplace):
         "ni-l-un-ni-l-autre",
     ],
 )
-def test_r2_tour_human_sans_marques_forme_inconnue(tmp_path, lignes):
-    assert code(tmp_path, lignes) is C.FORME_INCONNUE
+def test_r2_tour_human_sans_marques_lacune_pas_rendu(tmp_path, lignes):
+    assert lu(tmp_path, lignes) == ([("sophia", "R")], 1)
 
 
-@pytest.mark.parametrize("source", ["typed", "queued"])
-def test_r2_typed_et_queued_kind_human_rendus(tmp_path, source):
-    t = tours_de(tmp_path, _humain_sans(promptSource=source))
-    assert t == [("utilisateur", "Q"), ("sophia", "R")]
+@pytest.mark.parametrize("source", ["typed", "queued", "suggestion_accepted"])
+def test_r2_sources_humaines_kind_human_rendues(tmp_path, source):
+    assert lu(tmp_path, _humain_sans(promptSource=source)) == (
+        [("utilisateur", "Q"), ("sophia", "R")],
+        0,
+    )
 
 
-def test_r2_bash_stdout_human_sans_source_refuse_pas_rendu(tmp_path):
+def test_r2_bash_stdout_human_sans_source_lacune_pas_rendu(tmp_path):
     lignes = _humain_sans("promptSource", "origin")
     lignes[1]["message"] = {"role": "user", "content": "<bash-stdout>" + SECRET}
-    exc = refus(tmp_path, lignes)
-    assert exc.code is C.FORME_INCONNUE
+    assert lu(tmp_path, lignes) == ([("sophia", "R")], 1)
+    assert not secret_dans(repr(lire(tmp_path)))
 
 
 # ---- H4 : descripteur hors plage
@@ -2152,18 +2236,18 @@ def test_constantes_file_attente():
     assert mod.ORIGINES_NON_HUMAINES == frozenset({"task-notification", "peer"})
 
 
-def test_file_attente_humaine_refusee_forme(tmp_path):
-    assert code(tmp_path, [*base(), _en_file({"kind": "human"})]) is C.FORME
+def test_file_attente_humaine_sans_humanturn_lacune(tmp_path):
+    # Un critere du contrat (A3) manque : origine non prouvee.
+    lignes = [*base(), _en_file({"kind": "human"})]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
 
 
 @pytest.mark.parametrize("kind", ["task-notification", "peer"])
 def test_file_attente_non_humaine_ignoree(tmp_path, kind):
-    ecrire(tmp_path, [*base(), _en_file({"kind": kind})])
-    t = lire(tmp_path)
-    assert roles_textes(t) == roles_textes(
-        (ecrire(tmp_path, base()), lire(tmp_path))[1]
-    )
-    assert "HUMAIN-ANNULE" not in repr(t)
+    # `humanTurn` vrai ne suffit pas : c'est l'origine qui ecarte.
+    for piece in ({}, {"humanTurn": True}):
+        lignes = [*base(), _en_file({"kind": kind}, **piece)]
+        assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
 
 
 @pytest.mark.parametrize(
@@ -2197,13 +2281,15 @@ def test_file_attente_non_humaine_ignoree(tmp_path, kind):
         "kind-vide",
     ],
 )
-def test_file_attente_origine_non_conforme_forme(tmp_path, origine):
-    assert code(tmp_path, [*base(), _en_file(origine)]) is C.FORME
+def test_file_attente_origine_non_conforme_lacune(tmp_path, origine):
+    # Tout le reste est conforme : seule l'origine manque.
+    lignes = [*base(), _en_file(origine, humanTurn=True)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
 
 
 def test_autre_sous_type_attachment_non_concerne(tmp_path):
-    ecrire(tmp_path, [*base(), _en_file({"kind": "human"}, type="date")])
-    lire(tmp_path)
+    lignes = [*base(), _en_file({"kind": "human"}, type="date", humanTurn=True)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
 
 
 # ------------------------------------------- hostile 2 V0-3c : N3 (horodatage)
@@ -2257,8 +2343,8 @@ def test_horodatage_valeurs(tmp_path, horo, attendu):
         "2026-11-16T10:60:00.000Z",
     ],
 )
-def test_horodatage_impossible_forme(tmp_path, horo):
-    assert code(tmp_path, _avec_horo(horo)) is C.FORME
+def test_horodatage_impossible_lacune(tmp_path, horo):
+    assert lu(tmp_path, _avec_horo(horo)) == ([SALUT], 1)
 
 
 def test_aucun_strptime_pendant_la_lecture(tmp_path, monkeypatch):
@@ -2386,3 +2472,1066 @@ def test_ligne_pathologique_proche_de_ligne_max_borne_en_temps(tmp_path, motif):
     duree = time.monotonic() - t0
     print(f"DUREE {motif!r}: {duree:.2f}s")
     assert duree < 5
+
+
+# ================================================================ M-a, point A
+
+
+def file_humaine(n, parent, texte, source=None, **piece):
+    """Message tape pendant un tour : piece jointe, tous criteres du contrat A3."""
+    p = {
+        "type": "queued_command",
+        "prompt": texte,
+        "commandMode": "prompt",
+        "origin": {"kind": "human"},
+        "humanTurn": True,
+    }
+    if source is not None:
+        p["source_uuid"] = source
+    p.update(piece)
+    return lg(n, parent, "attachment", attachment=p)
+
+
+def fin_de_tache(n, parent, texte, **extra):
+    return lg(
+        n,
+        parent,
+        "user",
+        **{
+            "message": {"role": "user", "content": texte},
+            "turnOrigin": "task_notification",
+            "promptSource": "system",
+            "origin": {"kind": "task-notification"},
+            **extra,
+        },
+    )
+
+
+def outil(n, parent):
+    """Un appel d'outil et son resultat : lignes `n` et `n + 1`."""
+    return [
+        sophia(
+            n, parent, [{"type": "tool_use", "id": "t", "name": "Read", "input": {}}]
+        ),
+        lg(
+            n + 1,
+            n,
+            "user",
+            message={
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t", "content": SECRET}
+                ],
+            },
+        ),
+    ]
+
+
+IMAGE = {"type": "image", "source": {"type": "base64", "data": SECRET}}
+
+
+def texte_bloc(texte):
+    return {"type": "text", "text": texte}
+
+
+# ---- A2, A3 : les tours humains admis
+
+
+def test_a3_message_en_file_rendu_a_sa_place_avec_son_horodatage(tmp_path):
+    lignes = [
+        lg(1, None, "attachment"),
+        humain(2, 1, "Q"),
+        sophia(3, 2, "Avant"),
+        file_humaine(4, 3, "  Pendant \n"),
+        sophia(5, 4, "Apres"),
+    ]
+    assert lu(tmp_path, lignes) == (
+        [
+            ("utilisateur", "Q"),
+            ("sophia", "Avant"),
+            ("utilisateur", "  Pendant \n"),
+            ("sophia", "Apres"),
+        ],
+        0,
+    )
+    h = lire(tmp_path).tours[2].horodatage
+    assert h == datetime(2026, 11, 16, 13, 4, 0, 4000, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("texte", ["", " \n\t"], ids=["vide", "blanc"])
+def test_a3_message_en_file_blanc_ni_tour_ni_lacune(tmp_path, texte):
+    lignes = [*base(), file_humaine(4, 3, texte)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        {"humanTurn": False},
+        {"humanTurn": None},
+        {"humanTurn": 1},
+        {"humanTurn": "true"},
+        {"commandMode": "bash"},
+        {"commandMode": "task-notification"},
+        {"commandMode": None},
+        {"isMeta": True},
+        {"prompt": None},
+        {"prompt": 5},
+        {"prompt": []},
+    ],
+    ids=lambda p: "-".join(f"{k}={v}" for k, v in p.items()),
+)
+def test_a3_un_critere_manque_lacune_pas_rendu(tmp_path, piece):
+    lignes = [*base(), file_humaine(4, 3, SECRET, **piece)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
+
+
+@pytest.mark.parametrize("cle", mod.DRAPEAUX_NON_HUMAINS)
+def test_a3_drapeau_non_humain_sur_la_ligne_lacune_pas_rendu(tmp_path, cle):
+    lignes = [*base(), {**file_humaine(4, 3, SECRET), cle: True}]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
+
+
+@pytest.mark.parametrize("cle", ["humanTurn", "commandMode", "origin", "prompt"])
+def test_a3_un_champ_absent_lacune_pas_rendu(tmp_path, cle):
+    ligne = file_humaine(4, 3, SECRET)
+    ligne["attachment"] = sans(ligne["attachment"], cle)
+    assert lu(tmp_path, [*base(), ligne]) == ([BONJOUR, SALUT], 1)
+
+
+def test_a3_message_en_file_a_image_texte_rendu_image_en_lacune(tmp_path):
+    lignes = [*base(), file_humaine(4, 3, [texte_bloc("Vois"), IMAGE])]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Vois")], 1)
+
+
+@pytest.mark.parametrize("ordre", ["file-avant", "user-avant"])
+def test_a3_meme_message_en_file_et_en_ligne_user_compte_une_fois(tmp_path, ordre):
+    if ordre == "file-avant":
+        suite = [file_humaine(4, 3, "Encore", source=uid(5)), humain(5, 4, "Encore")]
+    else:
+        suite = [humain(4, 3, "Encore"), file_humaine(5, 4, "Encore", source=uid(4))]
+    lignes = [*base(), *suite, sophia(6, 5, "Fin")]
+    assert lu(tmp_path, lignes) == (
+        [BONJOUR, SALUT, ("utilisateur", "Encore"), ("sophia", "Fin")],
+        0,
+    )
+
+
+def test_a3_meme_message_deux_fois_en_file_compte_une_fois(tmp_path):
+    lignes = [
+        *base(),
+        file_humaine(4, 3, "Encore", source=uid(50)),
+        file_humaine(5, 4, "Encore", source=uid(50)),
+    ]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Encore")], 0)
+
+
+def test_a3_source_uuid_sans_retour_garde_le_message(tmp_path):
+    lignes = [*base(), file_humaine(4, 3, "Encore", source=uid(50))]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Encore")], 0)
+
+
+def test_a3_meme_texte_sans_lien_par_source_uuid_reste_deux_messages(tmp_path):
+    # Le double compte se juge a l'identifiant, jamais au texte.
+    lignes = [
+        *base(),
+        file_humaine(4, 3, "oui", source=uid(50)),
+        file_humaine(5, 4, "oui", source=uid(51)),
+        file_humaine(6, 5, "oui"),
+        humain(7, 6, "oui"),
+    ]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT] + [("utilisateur", "oui")] * 4, 0)
+
+
+def test_a3_source_uuid_d_une_ligne_non_rendue_garde_le_message(tmp_path):
+    # La ligne `user` n'a rien donne (origine non prouvee) : le message en file
+    # reste la seule trace de ce que la personne a tape.
+    ligne = lg(4, 3, "user", message={"role": "user", "content": SECRET})
+    lignes = [*base(), ligne, file_humaine(5, 4, "Encore", source=uid(4))]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Encore")], 1)
+
+
+def test_a3_source_uuid_d_une_ligne_de_sophia_ne_perd_pas_le_message(tmp_path):
+    # Le contrat ne retire que « le meme message en ligne `user` ».
+    lignes = [*base(), file_humaine(4, 3, "Encore", source=uid(3))]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Encore")], 0)
+
+
+def test_a3_message_en_file_hors_chaine_jamais_perdu_en_silence(tmp_path):
+    lignes = base()
+    lignes.insert(2, file_humaine(9, 2, SECRET))
+    assert code(tmp_path, lignes) is C.RAMIFICATION
+
+
+def test_a3_bornes_et_encodage_valent_pour_un_message_en_file(tmp_path, monkeypatch):
+    assert code(tmp_path, [*base(), file_humaine(4, 3, "a\ud800")]) is C.JSON
+    monkeypatch.setattr(mod, "TOUR_MAX", 10)
+    lignes = [*base(), file_humaine(4, 3, "x" * 10)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "x" * 10)], 0)
+    assert code(tmp_path, [*base(), file_humaine(4, 3, "x" * 11)]) is C.TEXTE
+    monkeypatch.setattr(mod, "TOURS_MAX", 2)
+    assert code(tmp_path, lignes) is C.TOURS
+
+
+# ---- A4 : fin de delegation
+
+
+def test_a4_fin_de_tache_jamais_rendue_ni_comptee(tmp_path):
+    lignes = [
+        *base(),
+        fin_de_tache(4, 3, SECRET),
+        sophia(5, 4, "Suite"),
+        fin_de_tache(6, 5, [texte_bloc(SECRET)]),
+    ]
+    assert lu(tmp_path, lignes) == ([BONJOUR, ("sophia", "Salut\n\nSuite")], 0)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"origin": {"kind": "human"}},
+        {"origin": {"kind": "peer"}},
+        {"origin": None},
+        {"turnOrigin": "human"},
+        {"turnOrigin": "human", "promptSource": "typed"},
+        {"turnOrigin": "task-notification"},
+        {"origin": {"kind": "human"}, "promptSource": "typed"},
+    ],
+    ids=[
+        "origine-human",
+        "origine-peer",
+        "origine-null",
+        "turnorigin-human",
+        "turnorigin-human-typed",
+        "turnorigin-tiret",
+        "seul-turnorigin-la-trahit",
+    ],
+)
+def test_a4_marques_de_tache_incoherentes_lacune_jamais_rendues(tmp_path, extra):
+    lignes = [*base(), fin_de_tache(4, 3, SECRET, **extra)]
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
+
+
+# ---- A5 : jamais rendu comme humain sans preuve
+
+
+def _melanges_user():
+    absent = object()
+    for tour in (absent, None, "human", "Human", "agent", "task_notification"):
+        for source in (
+            absent,
+            None,
+            "typed",
+            "queued",
+            "suggestion_accepted",
+            "system",
+        ):
+            for kind in (absent, None, "human", "task-notification", "peer"):
+                for drapeau in (
+                    None,
+                    "isMeta",
+                    "isCompactSummary",
+                    "isVisibleInTranscriptOnly",
+                ):
+                    extra = {}
+                    if tour is not absent:
+                        extra["turnOrigin"] = tour
+                    if source is not absent:
+                        extra["promptSource"] = source
+                    if kind is not absent:
+                        extra["origin"] = {"kind": kind}
+                    if drapeau:
+                        extra[drapeau] = True
+                    prouve = (
+                        tour == "human"
+                        and source in ("typed", "queued", "suggestion_accepted")
+                        and kind == "human"
+                        and drapeau is None
+                    )
+                    yield extra, prouve
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [SECRET, "<bash-stdout>" + SECRET + "</bash-stdout>", [texte_bloc(SECRET)]],
+    ids=["texte", "sortie-de-commande", "bloc"],
+)
+def test_a5_texte_rendu_comme_humain_si_et_seulement_si_l_origine_est_prouvee(
+    tmp_path, contenu
+):
+    rendus = 0
+    for extra, prouve in _melanges_user():
+        ligne = lg(2, 1, "user", message={"role": "user", "content": contenu}, **extra)
+        tours, lacunes = lu(tmp_path, avec_user(ligne))
+        if prouve:
+            rendus += 1
+            texte = contenu if isinstance(contenu, str) else SECRET
+            assert (tours, lacunes) == ([("utilisateur", texte), ("sophia", "R")], 0)
+        else:
+            assert tours == [("sophia", "R")], extra
+    assert rendus == 3
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    ["<bash-input>ls</bash-input>", "<bash-stdout>x</bash-stdout><bash-stderr>"],
+    ids=["commande", "sortie"],
+)
+@pytest.mark.parametrize("marques", [{}, {"turnOrigin": "human"}], ids=["nue", "human"])
+def test_a5_commande_locale_bang_lacune_jamais_rendue(tmp_path, contenu, marques):
+    assert lu(tmp_path, avec_user(user_str(contenu, **marques))) == (
+        [("sophia", "R")],
+        1,
+    )
+
+
+# ---- A5 : blocs non textuels
+
+
+@pytest.mark.parametrize(
+    "contenu, textes, lacunes",
+    [
+        ([texte_bloc("Vois"), IMAGE], ["Vois"], 1),
+        ([IMAGE, texte_bloc("Vois"), IMAGE], ["Vois"], 2),
+        ([IMAGE], [], 1),
+        ([IMAGE, texte_bloc(" ")], [], 1),
+        ([texte_bloc("Un"), texte_bloc("Deux")], ["Un\n\nDeux"], 0),
+        ([texte_bloc("Un"), {"type": "text", "text": 5}], ["Un"], 1),
+        ([texte_bloc("Un"), {"type": "futur", "x": SECRET}], ["Un"], 1),
+    ],
+    ids=[
+        "texte+image",
+        "deux-images",
+        "image-seule",
+        "image+blanc",
+        "deux-textes",
+        "texte-non-str",
+        "bloc-inconnu",
+    ],
+)
+def test_a5_message_humain_en_blocs(tmp_path, contenu, textes, lacunes):
+    lignes = avec_user(humain(2, 1, contenu))
+    attendu = [("utilisateur", t) for t in textes] + [("sophia", "R")]
+    assert lu(tmp_path, lignes) == (attendu, lacunes)
+    assert not secret_dans(repr(lire(tmp_path)))
+
+
+def test_a5_question_a_choix_et_sa_reponse_une_lacune_par_appel(tmp_path):
+    question = {
+        "type": "tool_use",
+        "id": "q",
+        "name": "AskUserQuestion",
+        "input": {"questions": [SECRET]},
+    }
+    reponse = {"type": "tool_result", "tool_use_id": "q", "content": SECRET}
+    lignes = [
+        *base(),
+        sophia(4, 3, [texte_bloc("Je demande"), question, question]),
+        lg(5, 4, "user", message={"role": "user", "content": [reponse, reponse]}),
+        sophia(6, 5, "Compris"),
+    ]
+    assert lu(tmp_path, lignes) == (
+        [BONJOUR, ("sophia", "Salut\n\nJe demande\n\nCompris")],
+        2,
+    )
+
+
+@pytest.mark.parametrize("genre", ["thinking", "redacted_thinking", "tool_use"])
+def test_a5_blocs_ecartes_par_decision_ne_sont_pas_des_lacunes(tmp_path, genre):
+    lignes = [*base(), sophia(4, 3, [{"type": genre, "x": SECRET}, texte_bloc("B")])]
+    assert lu(tmp_path, lignes) == ([BONJOUR, ("sophia", "Salut\n\nB")], 0)
+
+
+def test_a5_les_lacunes_s_additionnent(tmp_path):
+    lignes = [
+        *base(),
+        lg(4, 3, "user", message={"role": "user", "content": SECRET}),
+        humain(5, 4, [texte_bloc("Vois"), IMAGE, IMAGE]),
+        sophia(6, 5, [{"type": "tool_use", "id": "q", "name": "AskUserQuestion"}]),
+        file_humaine(7, 6, SECRET, humanTurn=False),
+        sophia(8, 7, "Fin"),
+    ]
+    attendu = [BONJOUR, SALUT, ("utilisateur", "Vois"), ("sophia", "Fin")]
+    assert lu(tmp_path, lignes) == (attendu, 5)
+    assert lu(tmp_path, octets(lignes) + b'{"type"') == (attendu, 6)
+
+
+# ---- A5 : derniere ligne coupee
+
+
+def test_a5_derniere_ligne_coupee_ou_que_tombe_la_coupe(tmp_path):
+    # Coupe apres chaque octet de la derniere ligne, y compris dans un caractere
+    # UTF-8, et juste avant son `\n` : jamais rendue, meme entiere.
+    ligne = json.dumps(humain(4, 3, "é" + SECRET), ensure_ascii=False).encode()
+    entier = octets(base())
+    for n in range(1, len(ligne) + 1):
+        assert lu(tmp_path, entier + ligne[:n]) == ([BONJOUR, SALUT], 1), n
+    complet = ([BONJOUR, SALUT, ("utilisateur", "é" + SECRET)], 0)
+    assert lu(tmp_path, entier + ligne + b"\n") == complet
+
+
+def test_a5_ligne_invalide_terminee_reste_un_refus(tmp_path):
+    # Avec son `\n`, ce n'est plus une ecriture interrompue ; ailleurs qu'a la fin
+    # non plus.
+    entier = octets(base())
+    assert code(tmp_path, entier + b'{"type":"mo\n') is C.JSON
+    suite = octets([humain(4, 3, "x")])
+    assert code(tmp_path, entier + b'{"type":"mo\n' + suite) is C.JSON
+
+
+# ---- A5 : les refus entiers restent, meme avec des lacunes
+
+
+REFUS_ENTIERS = {
+    "sidechain": (lambda: [humain(5, 4, "x", isSidechain=True)], C.SIDECHAIN),
+    "sidechain-en-file": (
+        lambda: [{**file_humaine(5, 4, "x"), "isSidechain": True}],
+        C.SIDECHAIN,
+    ),
+    "session": (lambda: [humain(5, 4, "x", sessionId=uid(99))], C.SESSION),
+    "session-en-file": (
+        lambda: [{**file_humaine(5, 4, "x"), "sessionId": uid(99)}],
+        C.SESSION,
+    ),
+    "json": (lambda: [b"{casse", humain(5, 4, "x")], C.JSON),
+    "orphelin": (lambda: [humain(5, 77, "x")], C.ORPHELIN),
+    "ramification": (lambda: [humain(5, 2, "x")], C.RAMIFICATION),
+}
+
+
+@pytest.mark.parametrize("coupee", [False, True], ids=["entiere", "coupee"])
+@pytest.mark.parametrize("nom", list(REFUS_ENTIERS))
+def test_a5_une_lacune_ne_masque_pas_un_refus_entier(tmp_path, nom, coupee):
+    lacune = lg(4, 3, "user", message={"role": "user", "content": SECRET})
+    suite, attendu = REFUS_ENTIERS[nom]
+    donnees = octets([*base(), lacune, *suite()]) + (b'{"type"' if coupee else b"")
+    assert code(tmp_path, donnees) is attendu
+
+
+def test_a5_droits_et_bornes_refusent_malgre_une_lacune(tmp_path, monkeypatch):
+    donnees = octets(base()) + b'{"type"'
+    assert code(tmp_path, donnees, mode=0o644) is C.MODE
+    monkeypatch.setattr(mod, "TAILLE_MAX", len(donnees) - 1)
+    assert code(tmp_path, donnees) is C.TAILLE
+
+
+# ---- Formes des sessions mesurees sur la VM (registre, mesures 1 et 2) ; contenus
+# ---- inventes.
+
+
+def test_forme_2b3ed9a1_suggestion_file_et_fin_de_tache(tmp_path):
+    lignes = [
+        lg(1, None, "attachment", attachment={"type": "hook_additional_context"}),
+        humain(2, 1, "Premiere question"),
+        *outil(3, 2),
+        file_humaine(5, 4, "Ajout en cours de route", source=uid(50)),
+        sophia(6, 5, "Je delegue"),
+        fin_de_tache(7, 6, "<task-notification>" + SECRET),
+        sophia(8, 7, "Resultat"),
+        {
+            **humain(9, 8, "le mot de passage est brindille"),
+            "promptSource": "suggestion_accepted",
+        },
+        sophia(10, 9, "Note"),
+        last_prompt(uid(10)),
+    ]
+    assert lu(tmp_path, lignes) == (
+        [
+            ("utilisateur", "Premiere question"),
+            ("utilisateur", "Ajout en cours de route"),
+            ("sophia", "Je delegue\n\nResultat"),
+            ("utilisateur", "le mot de passage est brindille"),
+            ("sophia", "Note"),
+        ],
+        0,
+    )
+
+
+def test_forme_c19a3a88_suggestion_en_dernier_message(tmp_path):
+    lignes = [
+        lg(1, None, "attachment", attachment={"type": "hook_additional_context"}),
+        humain(2, 1, "Te souviens-tu ?"),
+        sophia(3, 2, [{"type": "thinking", "thinking": SECRET}]),
+        sophia(4, 3, "Non"),
+        *outil(5, 4),
+        fin_de_tache(7, 6, SECRET),
+        sophia(8, 7, "Proposition"),
+        {**humain(9, 8, "ok, vas-y"), "promptSource": "suggestion_accepted"},
+    ]
+    assert lu(tmp_path, lignes) == (
+        [
+            ("utilisateur", "Te souviens-tu ?"),
+            ("sophia", "Non\n\nProposition"),
+            ("utilisateur", "ok, vas-y"),
+        ],
+        0,
+    )
+
+
+def test_forme_6309798b_apres_clear_43_lignes(tmp_path):
+    # `sessionId` : la session elle-meme partout ; `session_id`, l'ancienne, sur les
+    # pieces jointes et les lignes de Sophia.
+    ancienne = uid(99)
+    lignes = [
+        lg(1, None, "attachment", session_id=ancienne, attachment={"type": "date"}),
+        lg(
+            2,
+            1,
+            "user",
+            message={"role": "user", "content": "<command-name>/clear</command-name>"},
+        ),
+    ]
+    attendu = []
+    for n in range(3, 43, 2):
+        lignes += [
+            humain(n, n - 1, f"Question {n}", ts(3)),
+            sophia(n + 1, n, f"Reponse {n}", ts(4), session_id=ancienne),
+        ]
+        attendu += [("utilisateur", f"Question {n}"), ("sophia", f"Reponse {n}")]
+    lignes.append(last_prompt(uid(42)))
+    assert len(lignes) == 43
+    assert lu(tmp_path, lignes) == (attendu, 0)
+    assert lire(tmp_path).session == SESSION
+
+
+# ------------------------------- correctifs M-a : K1, un doublon doit etre prouve
+
+
+def _enchainer(*fabriques):
+    """`base()`, puis une ligne par fabrique `(n, parent)`, a partir de n4."""
+    return [*base(), *(f(n, n - 1) for n, f in enumerate(fabriques, 4))]
+
+
+def _user(texte):
+    return lambda n, p: humain(n, p, texte)
+
+
+def _file(texte, source):
+    return lambda n, p: file_humaine(n, p, texte, source=uid(source))
+
+
+K1_PAIRES = {
+    "file-puis-user": lambda a, b: _enchainer(_file(a, 5), _user(b)),
+    "user-puis-file": lambda a, b: _enchainer(_user(a), _file(b, 4)),
+    "file-puis-file": lambda a, b: _enchainer(_file(a, 50), _file(b, 50)),
+}
+
+
+@pytest.mark.parametrize("paire", K1_PAIRES)
+def test_k1_meme_uuid_meme_texte_un_seul_rendu(tmp_path, paire):
+    lignes = K1_PAIRES[paire]("Encore", "Encore")
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT, ("utilisateur", "Encore")], 0)
+
+
+@pytest.mark.parametrize("paire", K1_PAIRES)
+@pytest.mark.parametrize(
+    "a, b",
+    [("un", "deux"), ("deux", "un"), ("Encore", "Encore "), ("Encore", "encore")],
+)
+def test_k1_meme_uuid_texte_different_deux_rendus(tmp_path, paire, a, b):
+    # Rien ne prouve le meme message : aucun des deux ne se perd.
+    assert lu(tmp_path, K1_PAIRES[paire](a, b)) == (
+        [BONJOUR, SALUT, ("utilisateur", a), ("utilisateur", b)],
+        0,
+    )
+
+
+@pytest.mark.parametrize("paire", K1_PAIRES)
+@pytest.mark.parametrize("image", ["premiere", "seconde"])
+def test_k1_meme_uuid_meme_texte_et_image_deux_rendus_et_une_lacune(
+    tmp_path, paire, image
+):
+    # L'image n'est que sur l'une des deux lignes : sa perte se compte.
+    avec_image = [texte_bloc("Vois"), IMAGE]
+    a, b = (avec_image, "Vois") if image == "premiere" else ("Vois", avec_image)
+    assert lu(tmp_path, K1_PAIRES[paire](a, b)) == (
+        [BONJOUR, SALUT, ("utilisateur", "Vois"), ("utilisateur", "Vois")],
+        1,
+    )
+
+
+def test_k1_un_troisieme_exemplaire_se_juge_contre_tous_les_rendus(tmp_path):
+    # Meme `source_uuid` partout : « un » revient apres « deux ».
+    lignes = _enchainer(_file("un", 50), _file("deux", 50), _file("un", 50))
+    assert lu(tmp_path, lignes) == (
+        [BONJOUR, SALUT, ("utilisateur", "un"), ("utilisateur", "deux")],
+        0,
+    )
+
+
+# ------------------------------- correctifs M-a : K2, piece en file hors de la chaine
+
+
+def _hors_chaine(piece):
+    """`piece` pend sous n2 ; la chaine passe de n2 a n3."""
+    lignes = base()
+    lignes.insert(2, piece)
+    return lignes
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        {"humanTurn": False},
+        {"humanTurn": None},
+        {"origin": {"kind": "inconnue"}},
+        {"origin": None},
+        {"commandMode": "bash"},
+        {"isMeta": True},
+    ],
+    ids=["non-humain", "sans-preuve", "origine", "sans-origine", "mode", "meta"],
+)
+def test_k2_file_non_prouvee_hors_chaine_lacune_et_reste_rendu(tmp_path, piece):
+    lignes = _hors_chaine(file_humaine(9, 2, SECRET, **piece))
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 1)
+
+
+@pytest.mark.parametrize(
+    "contenu, horo",
+    [
+        (SECRET, None),
+        ([IMAGE], None),
+        ([{"type": "text", "text": SECRET}, IMAGE], None),
+        (SECRET, "hier"),
+    ],
+    ids=["texte", "image-seule", "texte-et-image", "horodatage-illisible"],
+)
+def test_k2_file_prouvee_hors_chaine_refus_maintenu(tmp_path, contenu, horo):
+    piece = file_humaine(9, 2, contenu)
+    if horo is not None:
+        piece["timestamp"] = horo
+    exc = refus(tmp_path, _hors_chaine(piece))
+    assert exc.code is C.RAMIFICATION
+    assert SECRET not in repr(exc)
+
+
+# ------------------------------- correctifs M-a : K3, la commande `/clear`
+
+CLEAR = "<command-name>/clear</command-name>"
+SUITE_CLEAR = (
+    "\n<command-message>clear</command-message>\n<command-args></command-args>"
+)
+
+
+def _ligne_user(contenu, **extra):
+    return lambda n, p: lg(
+        n, p, "user", message={"role": "user", "content": contenu}, **extra
+    )
+
+
+def _effacee(dossier, *fabriques):
+    ecrire(dossier, _enchainer(*fabriques))
+    return lire(dossier).effacee
+
+
+@pytest.mark.parametrize("suite", ["", SUITE_CLEAR], ids=["nue", "complete"])
+def test_k3_la_commande_clear_est_reconnue_sans_tour_ni_lacune(tmp_path, suite):
+    lignes = _enchainer(_ligne_user(CLEAR + suite), _ligne_user("<local-command-x>"))
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
+    assert lire(tmp_path).effacee is True
+
+
+K3_CITATIONS = {
+    "tape": _user(CLEAR),
+    "tape-au-milieu": _user(f"que fait {CLEAR} ?"),
+    "colle": _user(f"journal :\n{CLEAR}{SUITE_CLEAR}\n"),
+    "colle-en-tete": _user(CLEAR + SUITE_CLEAR),
+    "en-blocs": _user([{"type": "text", "text": CLEAR}]),
+    "en-file": _file(CLEAR, 50),
+    "origine-non-prouvee": _ligne_user(CLEAR, turnOrigin="human"),
+    "origine-seule": _ligne_user(CLEAR, origin={"kind": "peer"}),
+    "source-seule": _ligne_user(CLEAR, promptSource="system"),
+    "sortie-de-commande": _ligne_user(
+        f"<local-command-stdout>{CLEAR}</local-command-stdout>"
+    ),
+    "argument-d-une-autre": _ligne_user(
+        f"<command-name>/login</command-name>\n<command-args>{CLEAR}</command-args>"
+    ),
+    "autre-commande": _ligne_user("<command-name>/status</command-name>"),
+    "prefixe": _ligne_user("<command-name>/clearance</command-name>"),
+    "meta": _ligne_user(CLEAR, isMeta=True),
+    "resume-de-compaction": _ligne_user(CLEAR, isCompactSummary=True),
+    "resultat-d-outil": _ligne_user(
+        [{"type": "tool_result", "tool_use_id": "t", "content": CLEAR}]
+    ),
+    "sophia": lambda n, p: sophia(n, p, CLEAR),
+}
+
+
+@pytest.mark.parametrize("cas", K3_CITATIONS)
+def test_k3_citer_la_balise_clear_n_efface_rien(tmp_path, cas):
+    assert _effacee(tmp_path, K3_CITATIONS[cas]) is False
+
+
+# ------------------------------- correctifs M-a : H2, delegations paralleles
+
+
+def _appel(n, parent, nom="Agent", **bloc):
+    bloc = {"type": "tool_use", "id": f"t{n}", "name": nom, "input": {}} | bloc
+    return sophia(n, parent, [bloc])
+
+
+def _resultat(n, appel_):
+    """Le resultat pend sous la ligne de son appel, pas sous le resultat precedent."""
+    bloc = {"type": "tool_result", "tool_use_id": f"t{appel_}", "content": SECRET}
+    return lg(n, appel_, "user", message={"role": "user", "content": [bloc]})
+
+
+def _delegations(ordre, total):
+    """`base()`, `total` appels paralleles (n4...), puis leurs resultats dans l'`ordre`
+    donne ; un resultat absent d'`ordre` n'est jamais arrive. Rend (lignes, feuille)."""
+    lignes = [*base(), *(_appel(4 + i, 3 + i) for i in range(total))]
+    for i in ordre:
+        lignes.append(_resultat(4 + total + len(lignes), 4 + i))
+    return lignes, int(lignes[-1]["uuid"][:8], 16)
+
+
+ORDRES = [
+    pytest.param(ordre, total, id=f"{total}-{''.join(map(str, ordre)) or 'aucun'}")
+    for total in (2, 3)
+    for recus in range(total + 1)
+    for ordre in itertools.permutations(range(total), recus)
+]
+
+
+@pytest.mark.parametrize("ordre, total", ORDRES)
+def test_h2_delegations_paralleles_conversation_rendue(tmp_path, ordre, total):
+    # Tous les ordres de retour ; moins de resultats que d'appels : terminal ferme
+    # pendant la delegation.
+    lignes, feuille = _delegations(ordre, total)
+    assert lu(tmp_path, lignes) == ([BONJOUR, SALUT], 0)
+    # La conversation continue sous la derniere ligne ecrite.
+    lignes += [
+        sophia(30, feuille, "Voici", ts(4)),
+        humain(31, 30, "Merci"),
+        last_prompt(uid(31)),
+    ]
+    attendu = [BONJOUR, ("sophia", "Salut\n\nVoici"), ("utilisateur", "Merci")]
+    assert lu(tmp_path, lignes) == (attendu, 0)
+    assert SECRET not in repr(lire(tmp_path))
+
+
+H2_REFUSES = {
+    "texte-de-sophia": lambda: sophia(20, 4, SECRET),
+    "texte-avec-l-appel": lambda: sophia(
+        20,
+        4,
+        [
+            texte_bloc(SECRET),
+            {"type": "tool_use", "id": "t", "name": "Agent", "input": {}},
+        ],
+    ),
+    "message-humain": lambda: humain(20, 4, SECRET),
+    "message-en-file": lambda: file_humaine(20, 4, SECRET),
+    "question": lambda: _appel(20, 4, nom="AskUserQuestion"),
+    "bloc-inconnu": lambda: sophia(20, 4, [{"type": "futur", "x": SECRET}]),
+    "origine-non-prouvee": lambda: lg(
+        20, 4, "user", message={"role": "user", "content": SECRET}
+    ),
+    "resultat-et-texte": lambda: lg(
+        20,
+        4,
+        "user",
+        message={
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t4", "content": "x"},
+                texte_bloc(SECRET),
+            ],
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("cas", H2_REFUSES)
+def test_h2_un_texte_ou_une_lacune_hors_chaine_refuse_toujours(tmp_path, cas):
+    # La meme forme de delegation, plus une ligne qui porte quelque chose.
+    lignes, feuille = _delegations((1, 0), 2)
+    lignes.append(sophia(30, feuille, "Voici", ts(4)))
+    assert lu(tmp_path, lignes)[1] == 0  # temoin
+    lignes.insert(-1, H2_REFUSES[cas]())
+    exc = refus(tmp_path, lignes)
+    assert exc.code is C.RAMIFICATION
+    assert SECRET not in repr(exc)
+
+
+# ------------------------------- correctifs M-a : H3, textes de Sophia eloignes
+
+H3_DEBUT = datetime(2026, 12, 27, 22, 55, tzinfo=UTC)
+
+
+def _a(ecart: timedelta) -> str:
+    moment = H3_DEBUT + ecart
+    return f"{moment:%Y-%m-%dT%H:%M:%S}.{moment.microsecond // 1000:03d}Z"
+
+
+def _dates(dossier, *lignes):
+    """`(role, texte, ecart au debut)` de chaque tour rendu."""
+    ecrire(dossier, [lg(1, None, "attachment"), *lignes])
+    t = lire(dossier)
+    assert t.lacunes == 0
+    return [(x.role, x.texte, x.horodatage - H3_DEBUT) for x in t.tours]
+
+
+ZERO = timedelta()
+MS = timedelta(milliseconds=1)
+DIX = timedelta(minutes=10)
+
+
+@pytest.mark.parametrize(
+    "ecart, fusion",
+    [
+        (ZERO, True),
+        (DIX - MS, True),
+        (DIX, True),
+        (DIX + MS, False),
+        (timedelta(hours=3), False),
+        # Exactement un jour, puis un jour et une minute : pas l'heure seule.
+        (timedelta(days=1), False),
+        (timedelta(days=1, minutes=1), False),
+        # Horodatage inverse : meme regle dans l'autre sens.
+        (-DIX, True),
+        (-DIX - MS, False),
+        (timedelta(days=-1), False),
+    ],
+    ids=str,
+)
+def test_h3_deux_textes_de_sophia_de_part_et_d_autre_de_dix_minutes(
+    tmp_path, ecart, fusion
+):
+    lignes = [
+        humain(2, 1, "Bonjour", _a(ZERO)),
+        sophia(3, 2, "Un", _a(ZERO)),
+        sophia(4, 3, "Deux", _a(ecart)),
+    ]
+    suite = (
+        [("sophia", "Un\n\nDeux", ZERO)]
+        if fusion
+        else [("sophia", "Un", ZERO), ("sophia", "Deux", ecart)]
+    )
+    assert _dates(tmp_path, *lignes) == [("utilisateur", "Bonjour", ZERO), *suite]
+
+
+def test_h3_un_appel_d_outil_entre_les_deux_ne_rapproche_pas_les_textes(tmp_path):
+    # L'outil a repondu a mi-chemin : ce sont les textes qui comptent.
+    lignes = [
+        sophia(2, 1, "Un", _a(ZERO)),
+        _appel(3, 2) | {"timestamp": _a(timedelta(minutes=1))},
+        _resultat(4, 3) | {"timestamp": _a(timedelta(minutes=9))},
+        sophia(5, 4, "Deux", _a(timedelta(minutes=18))),
+    ]
+    assert _dates(tmp_path, *lignes) == [
+        ("sophia", "Un", ZERO),
+        ("sophia", "Deux", timedelta(minutes=18)),
+    ]
+
+
+def test_h3_une_fois_separes_les_textes_suivants_fusionnent_a_leur_tour(tmp_path):
+    minutes = [0, 5, 60, 65, 200]
+    lignes = [
+        sophia(n, n - 1, f"T{m}", _a(timedelta(minutes=m)))
+        for n, m in enumerate(minutes, 2)
+    ]
+    assert _dates(tmp_path, *lignes) == [
+        ("sophia", "T0\n\nT5", ZERO),
+        ("sophia", "T60\n\nT65", timedelta(minutes=60)),
+        ("sophia", "T200", timedelta(minutes=200)),
+    ]
+
+
+@pytest.mark.parametrize("ecart", [timedelta(minutes=1), timedelta(hours=5)], ids=str)
+def test_h3_un_tour_humain_entre_les_deux_separe_toujours(tmp_path, ecart):
+    lignes = [
+        sophia(2, 1, "Un", _a(ZERO)),
+        humain(3, 2, "Et ?", _a(ecart)),
+        sophia(4, 3, "Deux", _a(2 * ecart)),
+    ]
+    assert _dates(tmp_path, *lignes) == [
+        ("sophia", "Un", ZERO),
+        ("utilisateur", "Et ?", ecart),
+        ("sophia", "Deux", 2 * ecart),
+    ]
+
+
+def test_h3_le_resumeur_accepte_deux_tours_de_sophia_consecutifs(
+    tmp_path,
+    monde,  # noqa: F811 - la fixture importee
+):
+    # Le vrai `resumer`, moteur factice : 22:55Z est le 27 a Bruxelles, 23:30Z le 28.
+    dossier = tmp_path / "transcriptions"
+    dossier.mkdir()
+    ecart = timedelta(minutes=35)
+    lignes = [
+        lg(1, None, "attachment"),
+        humain(2, 1, "Bonjour", _a(ZERO)),
+        sophia(3, 2, "Un", _a(ZERO)),
+        sophia(4, 3, "Deux", _a(ecart)),
+        humain(5, 4, "Je prefere le train", _a(ecart)),
+    ]
+    ecrire(dossier, lignes)
+    transcription = lire(dossier)
+    assert [t.role for t in transcription.tours] == [
+        "utilisateur",
+        "sophia",
+        "sophia",
+        "utilisateur",
+    ]
+    monde.repondre(
+        so={
+            "resume": "Le train.",
+            "positions_sophia": [
+                {"texte": "Position un.", "tour": 1},
+                {"texte": "Position deux.", "tour": 2},
+            ],
+            "affirmations_utilisateur": [{"texte": "le train", "tour": 3}],
+        }
+    )
+    souvenir = monde.resumer(transcription)
+    assert souvenir.date == "2026-12-27"
+    assert souvenir.positions_sophia == ("Position un.", "Position deux.")
+    (affirmation,) = souvenir.affirmations_utilisateur
+    assert affirmation.date == "2026-12-28"
+
+
+@pytest.mark.parametrize(
+    "minutes, tours",
+    [
+        ([0, 5, 10], [[0, 5, 10]]),
+        ([0, 6, 12], [[0, 6], [12]]),
+        # Le tour ouvert compte depuis son propre premier texte.
+        ([0, 9, 18, 27, 36], [[0, 9], [18, 27], [36]]),
+        ([0, -6, -12], [[0, -6], [-12]]),
+    ],
+    ids=str,
+)
+def test_f3_l_ecart_se_compte_aussi_depuis_le_premier_texte(tmp_path, minutes, tours):
+    lignes = [
+        sophia(n, n - 1, f"T{m}", _a(timedelta(minutes=m)))
+        for n, m in enumerate(minutes, 2)
+    ]
+    assert _dates(tmp_path, *lignes) == [
+        ("sophia", "\n\n".join(f"T{m}" for m in tour), timedelta(minutes=tour[0]))
+        for tour in tours
+    ]
+
+
+F3_PAS = [ZERO, MS, DIX / 2, DIX / 2 + MS, DIX - MS, DIX, DIX + MS]
+
+
+@pytest.mark.parametrize("graine", range(20))
+def test_f3_aucun_tour_de_sophia_ne_s_etend_au_dela_de_dix_minutes(tmp_path, graine):
+    # Chaque texte est le numero de son moment : les tours rendus disent qui est ou.
+    alea = random.Random(graine)
+    moments = [ZERO]
+    for _ in range(30):
+        signe = -1 if alea.random() < 0.2 else 1
+        moments.append(moments[-1] + signe * alea.choice(F3_PAS))
+    lignes = [sophia(n + 2, n + 1, str(n), _a(m)) for n, m in enumerate(moments)]
+    rendus = _dates(tmp_path, *lignes)
+    tours = [[int(x) for x in texte.split("\n\n")] for _, texte, _ in rendus]
+    assert [n for tour in tours for n in tour] == list(range(len(moments)))
+    for (_, _, date), tour in zip(rendus, tours, strict=True):
+        assert date == moments[tour[0]]
+        assert all(abs(moments[n] - date) <= DIX for n in tour)
+        assert all(abs(moments[n] - moments[n - 1]) <= DIX for n in tour[1:])
+    # Et rien n'est separe sans raison.
+    for avant, apres in itertools.pairwise(tours):
+        n = apres[0]
+        assert (
+            abs(moments[n] - moments[n - 1]) > DIX
+            or abs(moments[n] - moments[avant[0]]) > DIX
+        )
+
+
+# ------------------------------- correctifs M-a : F2, retour en arriere annonce
+
+RETIRE = "RETIRE-par-la-personne"
+
+
+def _avec_retires():
+    """`base()`, puis un echange que la personne retire (n4, n5)."""
+    return [*base(), humain(4, 3, RETIRE), sophia(5, 4, f"Sur {RETIRE}")]
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        lambda: [last_prompt(uid(3))],
+        # Rien de ce qui suit l'annonce ne porte un texte.
+        lambda: [last_prompt(uid(3)), {"type": "mode", "mode": "normal"}],
+        lambda: [last_prompt(uid(3)), lg(6, 5, "system", subtype="x")],
+        lambda: [last_prompt(uid(3)), _appel(6, 5), _resultat(7, 6)],
+        # Plusieurs annonces : la derniere fait foi.
+        lambda: [last_prompt(uid(5)), last_prompt(uid(3))],
+        lambda: [last_prompt(uid(2)), last_prompt(uid(3))],
+    ],
+    ids=["seule", "metadonnee", "systeme", "outil", "apres_feuille", "apres_ancetre"],
+)
+def test_f2_retour_en_arriere_annonce_texte_retire_et_une_lacune(tmp_path, suite):
+    lignes = _avec_retires()
+    assert len(lu(tmp_path, lignes)[0]) == 4  # temoin : sans annonce, tout est rendu
+    assert lu(tmp_path, lignes + suite()) == ([BONJOUR, SALUT], 1)
+    assert RETIRE not in repr(lire(tmp_path))
+
+
+def test_f2_la_lacune_du_retour_s_ajoute_aux_autres(tmp_path):
+    image = humain(3, 2, [{"type": "image", "source": {}}])
+    lignes = [*base()[:2], image, sophia(4, 3, RETIRE), last_prompt(uid(3))]
+    assert lu(tmp_path, lignes) == ([BONJOUR], 2)
+
+
+def test_f2_retour_avant_une_compaction(tmp_path):
+    lignes = [
+        *base(),
+        lg(4, None, "system", subtype="compact_boundary", logicalParentUuid=uid(3)),
+        humain(5, 4, RETIRE),
+    ]
+    assert lu(tmp_path, [*lignes, last_prompt(uid(2))]) == ([BONJOUR], 1)
+    assert lu(tmp_path, [*lignes, last_prompt(uid(4))]) == ([BONJOUR, SALUT], 1)
+
+
+@pytest.mark.parametrize(
+    "rang, cible", [(r, c) for r in range(1, 5) for c in range(1, r + 1)]
+)
+def test_f2_une_annonce_en_retard_est_lue_entiere(tmp_path, rang, cible):
+    # L'annonce, ecrite apres la ligne n`rang`, designe celle-ci ou une ligne d'avant ;
+    # un texte au moins la suit.
+    lignes = _avec_retires()
+    entiere = lu(tmp_path, lignes)
+    lignes.insert(rang, last_prompt(uid(cible)))
+    assert lu(tmp_path, lignes) == entiere
+    assert entiere[1] == 0
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        lambda: [lg(4, 3, "system", subtype="x")],
+        lambda: [lg(4, 3, "attachment", attachment={"type": "date"})],
+        lambda: [_appel(4, 3), _resultat(5, 4)],
+        lambda: [sophia(4, 3, [{"type": "thinking", "thinking": "P"}])],
+    ],
+    ids=["systeme", "piece_jointe", "outil", "reflexion"],
+)
+def test_f2_une_annonce_qui_ne_retire_aucun_texte_n_est_pas_une_lacune(tmp_path, suite):
+    lignes = [*base(), *suite()]
+    for annonce in (lignes[-1]["uuid"], uid(3)):
+        lignes_ = [*lignes, last_prompt(annonce)]
+        assert lu(tmp_path, lignes_) == ([BONJOUR, SALUT], 0)
+
+
+def test_f2_une_annonce_sur_un_noeud_sans_texte_coupe_les_textes_suivants(tmp_path):
+    lignes = [*base(), lg(4, 3, "system", subtype="x"), humain(5, 4, RETIRE)]
+    assert lu(tmp_path, [*lignes, last_prompt(uid(4))]) == ([BONJOUR, SALUT], 1)
+
+
+def test_f2_la_derniere_annonce_fait_foi_meme_si_elle_ne_retire_rien(tmp_path):
+    lignes = _avec_retires()
+    attendu = lu(tmp_path, lignes)
+    lignes += [last_prompt(uid(3)), last_prompt(uid(5))]
+    assert lu(tmp_path, lignes) == attendu
+
+
+def test_f2_retour_au_tout_debut_aucun_tour_et_une_lacune(tmp_path):
+    # Sans tour mais avec une lacune : l'appelant la dit illisible, pas vide.
+    assert lu(tmp_path, [*base(), last_prompt(uid(1))]) == ([], 1)

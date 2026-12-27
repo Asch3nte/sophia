@@ -8629,9 +8629,21 @@ def exiger_refus_memoire(
 
 
 # C14 : deux hooks sous --memoire, un seul sous --sans-memoire, Lecteur jamais.
+# M-a (registre sophia-memoire-auto, B et C) : sous --memoire, un troisieme, `--reprise`,
+# au repertoire des transcriptions du config dir.
 
 
-def test_v0_3e2_c14_main_avec_memoire_rend_deux_hooks_sessionstart(
+def transcriptions_de(monde) -> Path:
+    """`<config>/projects/<encodage>` : le chemin d'execution, tout caractere hors
+    lettres et chiffres ASCII en `-` (mesure VM : `/srv/sophia/run` -> `-srv-sophia-run`).
+    Oracle du banc, ecrit sans `lanceur.repertoire_transcriptions`."""
+    encode = "".join(
+        c if c.isascii() and c.isalnum() else "-" for c in str(monde.execution)
+    )
+    return monde.config / "projects" / encode
+
+
+def test_v0_3e2_c14_main_avec_memoire_rend_trois_hooks_sessionstart(
     monde, faux_moteur, depot_et_home_factices, capsys
 ):
     m = memoire_privee(monde)
@@ -8641,7 +8653,7 @@ def test_v0_3e2_c14_main_avec_memoire_rend_deux_hooks_sessionstart(
     assert capsys.readouterr().err == ""
     (groupe,) = hooks_session(monde.execution)
     assert groupe["matcher"] == "*"
-    h_s, h_m = groupe["hooks"]
+    h_s, h_m, h_r = groupe["hooks"]
     assert cc._arguments(argv_crochet(h_s))[5:] == (monde.sorties, None)
     assert cc._arguments(argv_crochet(h_m)) == (
         "SessionStart",
@@ -8653,7 +8665,14 @@ def test_v0_3e2_c14_main_avec_memoire_rend_deux_hooks_sessionstart(
         m,
     )
     assert h_m["args"][-2:] == ["--memoire", str(m)]
-    assert "--memoire" not in (monde.lecteur / ".claude" / "settings.json").read_text()
+    # M-a : le troisieme ne differe du second que par son option.
+    assert h_r == {
+        **h_m,
+        "args": [*h_m["args"][:-2], "--reprise", str(transcriptions_de(monde))],
+    }
+    assert cc._argument_reprise(argv_crochet(h_r)) == transcriptions_de(monde)
+    du_lecteur = (monde.lecteur / ".claude" / "settings.json").read_text()
+    assert "--memoire" not in du_lecteur and "--reprise" not in du_lecteur
     assert etat_memoire(m) == avant
 
 
@@ -8666,14 +8685,16 @@ def test_v0_3e2_c14_main_sans_memoire_rend_un_seul_hook_sans_memoire(
     (h_s,) = groupe["hooks"]
     assert "--sorties" in h_s["args"]
     for execution in (monde.execution, monde.lecteur):
-        assert "--memoire" not in (execution / ".claude" / "settings.json").read_text()
+        reglages = (execution / ".claude" / "settings.json").read_text()
+        assert "--memoire" not in reglages and "--reprise" not in reglages
 
 
 def test_v0_3e2_c14_une_memoire_relative_est_portee_absolue(monde, monkeypatch):
     m = memoire_privee(monde)
     monkeypatch.chdir(m.parent)
     monde.preparer_puis_liberer(memoire=Path(NOM_MEMOIRE))
-    (_, h_m) = hooks_session(monde.execution)[0]["hooks"]
+    (_, h_m, h_r) = hooks_session(monde.execution)[0]["hooks"]
+    assert h_m["args"][-2] == "--memoire" and h_r["args"][-2] == "--reprise"
     assert h_m["args"][-1] == str(m)
     assert Path(h_m["args"][-1]).is_absolute()
 
@@ -8683,8 +8704,67 @@ def test_v0_3e2_l7_un_lien_dans_un_ancetre_est_resolu(monde):
     lien = monde.racine / "lien_m"
     lien.symlink_to(m.parent)
     monde.preparer_puis_liberer(memoire=lien / NOM_MEMOIRE)
-    (_, h_m) = hooks_session(monde.execution)[0]["hooks"]
+    (_, h_m, h_r) = hooks_session(monde.execution)[0]["hooks"]
+    assert h_m["args"][-2] == "--memoire" and h_r["args"][-2] == "--reprise"
     assert h_m["args"][-1] == str(m)
+
+
+def test_ma_les_reglages_rendus_sont_les_memes_a_chaque_lancement(monde):
+    m = memoire_privee(monde)
+    reglages = monde.execution / ".claude" / "settings.json"
+    monde.preparer_puis_liberer(memoire=m)
+    premier = reglages.read_bytes()
+    # Le repertoire des transcriptions apparait entre les deux, comme sur la VM.
+    transcriptions_de(monde).mkdir(parents=True, mode=0o700)
+    monde.preparer_puis_liberer(memoire=m)
+    assert reglages.read_bytes() == premier
+    assert str(transcriptions_de(monde)).encode() in premier
+
+
+def test_ma_le_repertoire_des_transcriptions_n_est_ni_exige_ni_cree(monde):
+    monde.preparer_puis_liberer(memoire=memoire_privee(monde))
+    assert not transcriptions_de(monde).exists()
+    assert not (monde.config / "projects").exists()
+
+
+@pytest.mark.parametrize(
+    ("execution", "nom"),
+    [
+        ("/srv/sophia/run", "-srv-sophia-run"),  # releve sur la VM
+        ("/srv/a_b.c d/é1", "-srv-a-b-c-d--1"),
+    ],
+)
+def test_ma_l_encodage_du_repertoire_des_transcriptions(execution, nom):
+    config = Path("/srv/sophia/config")
+    rendu = lanceur.repertoire_transcriptions(config, Path(execution))
+    assert rendu == config / "projects" / nom
+
+
+@pytest.mark.parametrize("forme", ["nom", "ancetre", "lien"])
+def test_ma_un_dollar_dans_config_dir_est_refuse_sous_memoire(monde, forme):
+    # Le crochet de reprise porte ce chemin, et le moteur substitue `${...}`.
+    m = memoire_privee(monde)
+    reel = monde.srv / "c$HOME"
+    config = {"nom": reel, "ancetre": reel / "config", "lien": monde.srv / "lien_c"}[
+        forme
+    ]
+    if forme == "lien":
+        reel.mkdir(mode=0o700)
+        config.symlink_to(reel)
+    monde.poser_confiance(reel if forme == "lien" else config)
+    avant = monde.arbre(monde.srv, monde.home, monde.depot)
+    with pytest.raises(LancementRefuse) as exc:
+        monde.preparer(config=config, memoire=m)
+    assert "$" not in str(exc.value).replace("`$`", "")
+    if forme != "lien":  # un lien peut etre refuse plus tot, pour lui-meme
+        assert str(exc.value) == "--config-dir : `$` interdit dans le chemin"
+    assert monde.arbre(monde.srv, monde.home, monde.depot) == avant
+
+
+def test_ma_un_dollar_dans_config_dir_reste_admis_sans_memoire(monde):
+    # Aucun hook ne porte alors le config dir.
+    monde.preparer_puis_liberer(config=monde.srv / "c$HOME", memoire=None)
+    assert "$HOME" not in (monde.execution / ".claude" / "settings.json").read_text()
 
 
 def test_v0_3e2_l8_le_lecteur_ne_recoit_jamais_memoire(monde):
@@ -9134,7 +9214,7 @@ def test_v0_3e2_qe_les_doublons_s_annoncent_et_le_lancement_continue(
     with pytest.raises(Exec):
         main(args_memoire(monde, m))
     assert capsys.readouterr().err == AVERTISSEMENT.format(attendu)
-    assert len(hooks_session(monde.execution)[0]["hooks"]) == 2
+    assert len(hooks_session(monde.execution)[0]["hooks"]) == 3
 
 
 def test_v0_3e2_qe_l_avertissement_sort_avant_la_prise_du_verrou(
@@ -9555,7 +9635,7 @@ def test_v0_3e2h_s3_le_lancement_continue_quand_stderr_est_inutilisable(
     with pytest.raises(Exec):
         main(args_memoire(monde, m))
     assert capsys.readouterr().out == ""
-    assert len(hooks_session(monde.execution)[0]["hooks"]) == 2
+    assert len(hooks_session(monde.execution)[0]["hooks"]) == 3
 
 
 def test_v0_3e2h_s3_fd_2_reellement_ferme_aucune_exception_rien_sur_stdout():

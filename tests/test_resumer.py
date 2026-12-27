@@ -49,7 +49,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pytest
 from aide_echeance import echeance
 from test_journal_relecture import _ajouter, _entree, _lignes, _rechainer, avec_append
-from test_transcription_claude_code import SESSION, base
+from test_transcription_claude_code import SESSION, base, octets, user_str
 from test_transcription_claude_code import ecrire as ecrire_transcription
 
 from sophia import journal, souvenirs
@@ -1104,6 +1104,70 @@ def test_transcription_illisible_rend_son_code_sans_contenu(monde, capfd, cas):
     ILLISIBLES[cas](monde)
     attendu = _illisible(monde.projet)
     refus(monde.lancer(capfd), 1, attendu)
+    assert monde.faux.appels == []
+
+
+# --- Lacunes (registre sophia-memoire-auto, contrat M-a, A6) --------------------
+
+
+def _a_lacunes(monde, coupee: bool = False) -> int:
+    """Pose une transcription a lacunes ; rend leur nombre, compte a la main : un
+    message sans origine prouvee et, si `coupee`, la derniere ligne."""
+    inconnue = user_str(SECRET) | {"parentUuid": base()[2]["uuid"]}
+    inconnue["uuid"] = inconnue["uuid"].replace("0", "a")
+    donnees = octets([*base(), inconnue])
+    if coupee:
+        donnees += b'{"type":"user","x":"' + SECRET.encode()
+    ecrire_transcription(monde.projet, donnees)
+    return 1 + coupee
+
+
+@pytest.mark.parametrize("coupee", [False, True], ids=["une", "deux"])
+def test_lacunes_annoncees_sur_stderr_sans_contenu_et_le_resume_continue(
+    monde, capfd, coupee
+):
+    n = _a_lacunes(monde, coupee)
+    assert monde.lancer(capfd) == (
+        0,
+        f"ecrit {nom_souvenir(souvenir())}\n",
+        f"{PREFIXE}transcription lacunes {n}\n",
+    )
+    ((transcription, _),) = monde.faux.appels
+    assert transcription.lacunes == n
+    assert [t.texte for t in transcription.tours] == ["Bonjour", "Salut"]
+    assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
+
+
+def test_lacunes_annoncees_avant_le_modele_et_gardees_si_le_resume_est_refuse(
+    monde, capfd
+):
+    n = _a_lacunes(monde)
+    pendant = []
+    monde.faux.action = lambda: pendant.append(capfd.readouterr().err)
+    monde.faux.refus = ResumeRefuse(CodeResume.ECHEANCE)
+    refus(monde.lancer(capfd), 1, "resume echeance")
+    assert pendant == [f"{PREFIXE}transcription lacunes {n}\n"]
+
+
+def test_lacunes_stderr_rompu_n_empeche_pas_le_resume(monde, capfd, monkeypatch):
+    _a_lacunes(monde)
+
+    class Rompu:
+        def write(self, texte):
+            raise OSError(errno.EPIPE, "tube rompu")
+
+        def flush(self):
+            raise OSError(errno.EPIPE, "tube rompu")
+
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stderr", Rompu())
+        code, out, _ = monde.lancer(capfd)
+    assert (code, out) == (0, f"ecrit {nom_souvenir(souvenir())}\n")
+
+
+def test_transcription_reduite_a_une_ligne_coupee_reste_refusee(monde, capfd):
+    ecrire_transcription(monde.projet, b'{"type":"user","x":"' + SECRET.encode())
+    refus(monde.lancer(capfd), 1, "transcription en_cours")
     assert monde.faux.appels == []
 
 

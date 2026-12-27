@@ -2320,3 +2320,102 @@ def test_v0_3e2_le_profil_du_lecteur_ne_porte_jamais_memoire():
         [hooks_rendus(principal="lecteur"), rendre_settings_projet("lecteur")]
     )
     assert "--memoire" not in texte
+
+
+# --- M-a : le troisieme hook SessionStart, `--reprise` ---------------------------------
+#
+# Contrat : registre sophia-memoire-auto, contrat M-a, B et C : seulement sous
+# `--memoire`, les deux hooks existants inchanges, un rendu deterministe.
+
+REPRISE = Path("/srv/sophia/config/projects/-srv-sophia-run")
+
+
+def hooks_reprise(**kw):
+    return rendre_hooks(
+        COMMANDE,
+        **{
+            "execution": EXECUTION,
+            "journal": JOURNAL,
+            "principal": "sophia",
+            "sorties": SORTIES,
+            "memoire": MEMOIRE,
+            "reprise": REPRISE,
+            **kw,
+        },
+    )
+
+
+def test_ma_avec_reprise_un_troisieme_hook_les_deux_autres_inchanges():
+    avec, sans = hooks_reprise(), hooks_memoire()
+    *existants, h_r = avec[DEBUT][0]["hooks"]
+    assert json.dumps(existants) == json.dumps(sans[DEBUT][0]["hooks"])
+    h_m = existants[1]
+    assert h_r == {**h_m, "args": [*h_m["args"][:-2], "--reprise", str(REPRISE)]}
+    assert "onFailure" not in h_r
+    # Ce hook retire, le rendu est celui d'avant, a l'octet et dans le meme ordre.
+    avec[DEBUT][0]["hooks"].pop()
+    assert json.dumps(avec) == json.dumps(sans)
+
+
+def test_ma_sans_reprise_aucun_hook_ne_la_porte():
+    for rendu in (hooks_rendus(), hooks_memoire(), hooks_reprise(reprise=None)):
+        assert "--reprise" not in json.dumps(rendu)
+    assert hooks_reprise(reprise=None) == hooks_memoire()
+
+
+@pytest.mark.parametrize(
+    "reprise",
+    [REPRISE, Path("/"), Path("/srv/é b/--memoire"), Path("/srv/" + "p" * 200)],
+    ids=["nominal", "racine", "accent-espace-option", "long"],
+)
+def test_ma_le_hook_de_reprise_rendu_est_admis_par_le_crochet(reprise):
+    # Le crochet qui n'admettrait pas l'argv rendu priverait Sophia de l'extrait.
+    vus = []
+    for evenement, crochet in _commandes(hooks_reprise(reprise=reprise)):
+        admis = _cc._argument_reprise(crochet["args"][len(COMMANDE) - 1 :])
+        if admis is not None:
+            vus.append((evenement, admis))
+    assert vus == [(DEBUT, reprise)]
+
+
+@pytest.mark.parametrize("par", ["profil", "settings_projet"])
+def test_ma_les_reglages_portent_les_trois_hooks_et_sont_deterministes(par):
+    def rendre():
+        kw = {
+            "principal": "sophia",
+            "commande_crochet": COMMANDE,
+            "execution": EXECUTION,
+            "journal": JOURNAL,
+            "sorties": SORTIES,
+            "memoire": MEMOIRE,
+            "reprise": REPRISE,
+        }
+        if par == "profil":
+            profil = rendre_profil_pour(None, **kw)
+            return profil.fichiers_execution[".claude/settings.json"]
+        return rendre_settings_projet_pour(**kw)
+
+    texte = rendre()
+    assert json.loads(texte)["hooks"] == hooks_reprise()
+    assert rendre() == texte
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"memoire": None},
+        {"principal": "lecteur", "sorties": None},
+        {"principal": "lecteur", "sorties": None, "memoire": None},
+        {"reprise": Path("projects/x")},
+        {"reprise": str(REPRISE)},
+        {"reprise": Path("/srv/$HOME/projects/x")},
+        {"reprise": Path("/srv/x$")},
+    ],
+    ids=["sans-memoire", "lecteur", "lecteur-seul", "relative", "chaine", "dollar",
+         "dollar-fin"],
+)  # fmt: skip
+def test_ma_une_reprise_invalide_est_refusee(kw):
+    hooks_reprise()  # temoin
+    with pytest.raises(DefinitionInvalide) as exc:
+        hooks_reprise(**kw)
+    assert "/srv/" not in str(exc.value)
