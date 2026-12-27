@@ -305,7 +305,9 @@ def test_les_listes_vides_sont_admises():
 
 
 def test_les_champs_du_souvenir_sont_exactement_ceux_du_schema():
-    assert {f.name for f in fields(Souvenir)} == CHAMPS_ATTENDUS
+    # `dernier_tour` : champ facultatif du contrat M-b (§2.3, point 1) ; les autres
+    # restent obligatoires (`CHAMPS_ATTENDUS`, banc du champ manquant).
+    assert {f.name for f in fields(Souvenir)} == CHAMPS_ATTENDUS | {"dernier_tour"}
     assert {f.name for f in fields(Affirmation)} == {"texte", "date"}
 
 
@@ -1007,17 +1009,20 @@ def test_maximum_zero_ne_lit_rien_et_compte_tous_les_candidats(memoire, espion):
     assert espion.ouvertures == []
 
 
-def test_ne_lit_pas_plus_que_le_maximum_demande(memoire, espion):
-    jours = [f"2026-10-{j:02d}" for j in range(1, 11)]
-    for i, jour in enumerate(jours):
-        ecrire(memoire, souvenir(i + 1, jour))
+def test_ne_lit_pas_plus_que_lectures_max_et_ne_rend_que_le_maximum(memoire, espion):
+    # Contrat M-b §2.3 point 6 : au plus LECTURES_MAX candidats lus, les plus recents
+    # par le nom, puis le tri ; `maximum` ne borne plus que le rendu.
+    total = LECTURES_MAX + 5
+    noms = [
+        ecrire(memoire, souvenir(i + 1, f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}"))
+        for i in range(total)
+    ]
     espion.ouvertures.clear()
     releve = relire(memoire, maximum=2)
-    assert [s.date for s in releve.souvenirs] == ["2026-10-10", "2026-10-09"]
-    assert sorted(espion.ouvertures) == sorted(
-        [f"2026-10-10_{sess(10)}.json", f"2026-10-09_{sess(9)}.json"]
-    )
-    assert releve.non_lus == 8
+    assert [nom_souvenir(s) for s in releve.souvenirs] == [noms[-1], noms[-2]]
+    assert sorted(espion.ouvertures) == sorted(noms[-LECTURES_MAX:])
+    assert releve.ecartes == ()
+    assert releve.non_lus == total - 2
 
 
 def test_au_plus_lectures_max_fichiers_lus_meme_s_ils_sont_tous_invalides(
@@ -1799,6 +1804,14 @@ SURFACE = {
     # la session par la regle de la relecture (`_lire`) et rend absent / valide /
     # code d'ecart ; ne rend aucun contenu, n'agrege rien. Nom inchange.
     "souvenir_present",
+    # Lot M-b1 (contrat M-b §2.3) : souvenir remplacable. `souvenir_de_session` et
+    # `refus_de_remplacement` servent le code 3 avant l'appel au modele ;
+    # `horodatage_de_tour` ecrit `dernier_tour`. Aucun ne fusionne deux souvenirs :
+    # le nouveau est recalcule (point 2), l'ancien ne donne que sa date.
+    "remplacer_souvenir",
+    "refus_de_remplacement",
+    "souvenir_de_session",
+    "horodatage_de_tour",
     # V0-3d2a : verrou du repertoire de memoire entre oubli et ecriture (cadrage
     # expert V0-3d2 §4, `souvenirs.verrouiller_memoire`). Ne lit ni n'agrege rien.
     # `CodeVerrou`/`VerrouRefuse` : ecart au cadrage declare par l'implementeur
@@ -1874,21 +1887,34 @@ def test_une_entree_retiree_avant_ouverture_est_retire(memoire, espion):
     assert releve.ecartes == (Ecart(cible, C.RETIRE),)
 
 
-def test_une_entree_remplacee_avant_ouverture_est_remplace(memoire, espion, tmp_path):
+@pytest.mark.parametrize("remplacements", [1, 2])
+def test_une_entree_remplacee_avant_ouverture_est_relue_une_seule_fois(
+    memoire, espion, tmp_path, remplacements
+):
+    # Contrat M-b §2.3, table des pannes : `REMPLACE` se relit une fois ; remplacee
+    # encore a la seconde lecture, l'entree est ecartee (pas de boucle).
     voisin = _voisin(memoire)
     cible = ecrire(memoire, souvenir(1))
     ailleurs = tmp_path / "ailleurs"
     ailleurs.mkdir(mode=0o700)
-    ecrire(ailleurs, souvenir(1))
+    faits = []
 
     def remplacer(nom):
-        if nom == cible:
+        if nom == cible and len(faits) < remplacements:
+            faits.append(ecrire(ailleurs, souvenir(1)))
             os.rename(ailleurs / nom, memoire / nom)
 
     _avant_ouverture(espion, remplacer)
+    espion.ouvertures.clear()
     releve = relire(memoire)
-    assert releve.souvenirs == (voisin,)
-    assert releve.ecartes == (Ecart(cible, C.REMPLACE),)
+    assert len(faits) == remplacements
+    assert espion.ouvertures.count(cible) == 2
+    if remplacements == 1:
+        assert set(releve.souvenirs) == {voisin, souvenir(1)}
+        assert releve.ecartes == ()
+    else:
+        assert releve.souvenirs == (voisin,)
+        assert releve.ecartes == (Ecart(cible, C.REMPLACE),)
 
 
 def test_une_autre_panne_a_l_ouverture_traverse_telle_quelle(memoire, espion):
@@ -3225,35 +3251,38 @@ def test_souvenir_present_vraie_eacces_a_l_ouverture_est_memoire_panne(
 
 
 def _armer_remplacement(espion, memoire: Path, tmp_path: Path):
-    """Arme l'espion : au prochain `open` de `_nom()`, une copie valide de meme nom
-    est renommee par-dessus `memoire/_nom()` (autre inode). Rend `armer()`, a
-    rappeler avant chaque passage ; chaque armement sert une seule fois."""
+    """Arme l'espion : aux `fois` prochains `open` de `_nom()`, une copie valide de
+    meme nom est renommee par-dessus `memoire/_nom()` (autre inode). Rend
+    `armer(fois)`, a rappeler avant chaque passage."""
     loin = _ailleurs(tmp_path, f"remplacant-{memoire.name}")
     armes = []
 
     def remplacer(nom):
         if nom == _nom() and armes:
-            armes.clear()
+            armes.pop()
+            deposer(loin, nom, canonique_souvenir(souvenir(1)))
             os.rename(loin / nom, memoire / nom)
 
     _avant_ouverture(espion, remplacer)
 
-    def armer():
-        assert ecrire(loin, souvenir(1)) == _nom()
-        armes.append(1)
+    def armer(fois):
+        armes.extend([1] * fois)
 
     return armer, armes
 
 
-def test_souvenir_present_remplace_pendant_l_ouverture_est_remplace_puis_vrai(
+def test_souvenir_present_remplace_pendant_l_ouverture_est_relu_une_fois(
     memoire, tmp_path, espion
 ):
-    # H1 : rename par-dessus le nom entre stat et open -> REMPLACE ; transitoire :
-    # la relance, sans substitution, rend True.
+    # H1 : rename par-dessus le nom entre stat et open -> relu une fois (contrat M-b
+    # §2.3) ; remplace encore, REMPLACE, transitoire : la relance rend True.
     _voisin(memoire)
     ecrire(memoire, souvenir(1))
     armer, armes = _armer_remplacement(espion, memoire, tmp_path)
-    armer()
+    armer(1)
+    assert present(memoire, sess(1)) is True
+    assert armes == []
+    armer(2)
     fd_avant = descripteurs()
     resultat = present(memoire, sess(1))
     assert descripteurs() == fd_avant
@@ -3272,9 +3301,17 @@ def test_souvenir_present_remplace_vaut_la_relecture_au_meme_jour(
     _voisin(memoire)
     ecrire(memoire, souvenir(1))
     armer, armes = _armer_remplacement(espion, memoire, tmp_path)
-    armer()
+    # un seul remplacement : relu, rendu des deux cotes
+    armer(1)
+    assert present(memoire, sess(1), jour) is True
+    armer(1)
+    releve = relire(memoire, aujourd_hui=jour)
+    assert armes == []
+    assert [x for x in releve.souvenirs if x.session == sess(1)] == [souvenir(1)]
+    # deux de suite : ecarte des deux cotes
+    armer(2)
     resultat = present(memoire, sess(1), jour)
-    armer()
+    armer(2)
     releve = relire(memoire, aujourd_hui=jour)
     assert armes == []
     rendus = [x for x in releve.souvenirs if x.session == sess(1)]

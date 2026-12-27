@@ -1639,3 +1639,196 @@ def test_f2_sans_message_humain_restant_la_conversation_est_dite_illisible(
     deposer(lr, sid(2), contenu + annonce(sid(2), len(debut)))
     fini, _ = reprendre(lr, tmp_path)
     exiger_echec_processus(fini, "reprise_refusee")
+
+
+# --- M-b : les numeros d'identite et de paiement sont masques avant la coupe -----------
+
+# Synthetiques et a cle juste (`tests/test_masquage.py` en donne les regles), poses
+# dans un texte sans aucun chiffre : un chiffre montre vient forcement d'un numero.
+MB_NUMEROS = {
+    "registre": ("85.07.30-033.28", "[RN masque]"),
+    "iban": ("BE68 5390 0754 7034", "[IBAN masque]"),
+    "carte": ("4111 1111 1111 1111", "[CB masquee]"),
+}
+
+
+def mb_montre(lr):
+    """Le texte du seul tour de l'extrait."""
+    texte = tcs.contexte(appel(lr))
+    (tour,), _ = lire_extrait(texte)
+    return tour
+
+
+@pytest.mark.parametrize("nom", MB_NUMEROS)
+def test_mb_un_numero_a_cheval_sur_la_coupe_ne_sort_pas_meme_en_morceau(lr, nom):
+    numero, marque = MB_NUMEROS[nom]
+    remplissage = "mot " * 3000
+    converser(lr, sid(1), (H, remplissage))
+    coupe = len(mb_montre(lr)[1])
+    assert 1000 < coupe < len(remplissage)
+    vues = set()
+    for debut in range(coupe - len(numero) - 4, coupe + 5):
+        long = remplissage[: debut - 1] + " " + numero + " " + remplissage
+        deposer(lr, sid(1), octets(sid(1), lignes_de([(H, long)])))
+        montre = mb_montre(lr)[1]
+        assert not any(c.isdigit() for c in montre), (debut - coupe, montre[-40:])
+        vues.add((marque in montre, montre.endswith(marque[:4])))
+    # Le balayage a bien traverse la coupe : marque entiere, puis marque tronquee.
+    assert any(entiere for entiere, _ in vues)
+    assert any(tronquee for _, tronquee in vues)
+
+
+def test_mb_chaque_tour_des_deux_roles_est_masque(lr):
+    numeros = [n for n, _ in MB_NUMEROS.values()]
+    tours = [
+        (H, f"mon registre : {numeros[0]}"),
+        (S, f"note, le compte {numeros[1]} et la carte {numeros[2]}."),
+        (H, f"encore {numeros[2]}"),
+    ]
+    converser(lr, sid(1), *tours)
+    exiger(
+        tcs.contexte(appel(lr)),
+        [
+            (H, "mon registre : [RN masque]"),
+            (S, "note, le compte [IBAN masque] et la carte [CB masquee]."),
+            (H, "encore [CB masquee]"),
+        ],
+    )
+
+
+def test_mb_un_message_en_file_est_masque(lr):
+    ouvrir(lr, sid(1))
+    lignes = [ligne_file(f"compte {MB_NUMEROS['iban'][0]}"), ligne_sophia("Ok")]
+    deposer(lr, sid(1), octets(sid(1), lignes))
+    exiger(tcs.contexte(appel(lr)), [(H, "compte [IBAN masque]"), (S, "Ok")])
+
+
+def test_mb_un_masquage_en_panne_n_injecte_aucun_texte(lr, monkeypatch):
+    def casse(*_, **__):
+        raise RuntimeError("masquage en panne")
+
+    converser(lr, sid(1), (H, f"{TEMOIN} {MB_NUMEROS['iban'][0]}"))
+    monkeypatch.setattr("sophia.masquage.masquer", casse)
+    issue = appel(lr)
+    exiger_echec(issue, "erreur_interne")
+    assert "5390" not in issue.stdout
+
+
+# --- M-b1, S4 : une exception imprevue du crochet n'efface pas la session de la ligne ------
+#
+# Constats hostiles E1 et B4 : la ligne `erreur_interne` d'un debut portait « - », la
+# conversation `--sans-memoire` gardait donc l'allure d'une session saine.
+
+
+def epoque(lr, mode):
+    """La ligne `ouverture` que le lanceur ecrit avant le moteur."""
+    ecrire(
+        lr["journal"],
+        Entree(
+            evenement=Evenement.OUVERTURE,
+            session=ABSENT,
+            principal="sophia",
+            appelant=ABSENT,
+            outil=ABSENT,
+            classe=SansObjet.SANS_OBJET,
+            verdict=Constat.CONSTATE,
+            motif=None,
+            mode=mode,
+            empreinte_entree=ABSENT,
+            tool_use_id=ABSENT,
+        ),
+        lire_attributs=tcs.avec_append,
+    )
+
+
+# Ou l'exception imprevue frappe le hook des sorties : le rendu, ou la ligne elle-meme.
+PANNES_S4 = {"rendu": "_rendre", "ligne": "_entree_session"}
+
+
+def demarrer_en_panne(lr, tmp_path, session, source, point):
+    """L'unique hook d'une ouverture `--sans-memoire`, casse, par le vrai `main`."""
+    fini = tcs.lancer(
+        lr,
+        tmp_path,
+        argv_reprise(lr, "--sorties", "sorties"),
+        tcs.brut(tcs.donnees(session_id=session, source=source)),
+        point=("sophia.crochet_claude_code", PANNES_S4[point]),
+        sortie="exception",
+    )
+    assert (fini.returncode, fini.stderr) == (0, b"")
+    ligne = tcs.lignes_journal(lr)[-1]
+    # Sa session se juge a l'effet : ce que rend l'ouverture suivante.
+    assert (ligne["evenement"], ligne["motif"]) == ("debut_session", "erreur_interne")
+
+
+@pytest.mark.parametrize("point", list(PANNES_S4))
+def test_s4_e1_une_reprise_sans_memoire_au_hook_casse_ne_ressort_pas(
+    lr, tmp_path, point
+):
+    epoque(lr, "avec_memoire")
+    demarrer(lr, tmp_path, sid(1))
+    deposer(lr, sid(1), octets(sid(1), lignes_de(SAINS)))
+    epoque(lr, "avec_memoire")
+    demarrer(lr, tmp_path, sid(2))
+    epoque(lr, "sans_memoire")
+    demarrer_en_panne(lr, tmp_path, sid(2), "resume", point)
+    deposer(lr, sid(2), octets(sid(2), lignes_de([(H, SECRET), (S, f"b {SECRET}")])))
+    epoque(lr, "avec_memoire")
+    exiger(demarrer(lr, tmp_path, sid(3)), SAINS)
+
+
+@pytest.mark.parametrize("point", list(PANNES_S4))
+def test_s4_b4_une_session_nee_sans_memoire_au_hook_casse_ne_ressort_pas(
+    lr, tmp_path, point
+):
+    epoque(lr, "avec_memoire")
+    demarrer(lr, tmp_path, sid(1))
+    deposer(lr, sid(1), octets(sid(1), lignes_de(SAINS)))
+    epoque(lr, "sans_memoire")
+    demarrer_en_panne(lr, tmp_path, sid(2), "startup", point)
+    deposer(lr, sid(2), octets(sid(2), lignes_de([(H, SECRET), (S, f"b {SECRET}")])))
+    # Rouverte avec memoire, tous ses hooks sains : elle reste ecartee.
+    epoque(lr, "avec_memoire")
+    demarrer(lr, tmp_path, sid(2), "resume")
+    epoque(lr, "avec_memoire")
+    exiger(demarrer(lr, tmp_path, sid(3)), SAINS)
+
+
+@pytest.mark.parametrize("option", list(HOOKS))
+def test_s4_chaque_debut_en_erreur_interne_dit_sa_session_et_rien_d_autre(lr, option):
+    lieu = lr[HOOKS[option]]
+
+    def horodater():
+        raise RuntimeError(TEMOIN)
+
+    def debut(session_id):
+        issue = appel(
+            lr,
+            tcs.donnees(session_id=session_id),
+            horodater=horodater,
+            **{"reprise": None, option.removeprefix("--"): lieu},
+        )
+        assert TEMOIN not in issue.stdout
+        ligne = tcs.lignes_journal(lr)[-1]
+        assert ligne["motif"] == "erreur_interne"
+        for champ in ("appelant", "outil", "mode", "empreinte_entree", "tool_use_id"):
+            assert ligne[champ] == ABSENT, champ
+        return ligne["session"]
+
+    assert debut(sid(1)) == sid(1)
+    # Hors grammaire : ni la valeur recue, ni un identifiant qu'elle imiterait.
+    for hostile in (TEMOIN, f"{sid(1)}\n", sid(0xABCDEF).upper(), 3, None, [sid(1)]):
+        rendue = debut(hostile)
+        assert rendue == ABSENT or re.fullmatch("h:[0-9a-f]{64}", rendue), hostile
+    assert TEMOIN.encode() not in tcs.octets_journal(lr)
+
+
+def test_s4_une_entree_non_validee_ne_donne_aucune_session(lr):
+    def horodater():
+        raise RuntimeError(TEMOIN)
+
+    # Un agent_type hors forme : l'entree nomme une session, mais n'est pas validee.
+    entree = tcs.donnees(session_id=sid(1), hook_event_name="PreToolUse")
+    assert appel(lr, entree, horodater=horodater).stdout == ""
+    (ligne,) = tcs.lignes_journal(lr)
+    assert (ligne["motif"], ligne["session"]) == ("erreur_interne", ABSENT)

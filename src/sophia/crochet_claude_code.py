@@ -80,7 +80,7 @@ import time
 import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType, MappingProxyType
 from typing import TYPE_CHECKING, TextIO
@@ -561,10 +561,12 @@ def _journaliser_erreur(
     horodater: Horodateur,
     *,
     debut: Evenement = Evenement.DEBUT_SESSION,
+    session: str = ABSENT,
 ) -> None:
-    """Au mieux, la ligne qui dit qu'une ligne manque : enumerations fixes, rien recu.
+    """Au mieux, la ligne qui dit qu'une ligne manque : enumerations fixes, rien recu
+    que `session`, celle d'un `SessionStart` dont l'entree est validee.
 
-    Aucun champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
+    Aucun autre champ ne vient de l'entree : ce qui a fait echouer la ligne attendue ne
     peut pas faire echouer celle-ci. `principal` n'y entre que s'il est dans
     `PRINCIPAUX`, `ABSENT` sinon. `debut` : l'evenement de la ligne d'un
     `SessionStart` ; sans effet sur tout autre evenement. `t` :
@@ -585,7 +587,7 @@ def _journaliser_erreur(
                 evenement=(
                     debut if evenement == DEBUT_SESSION else EVENEMENTS[evenement]
                 ),
-                session=ABSENT,
+                session=session,
                 principal=(
                     principal
                     if type(principal) is str and principal in PRINCIPAUX
@@ -1415,6 +1417,10 @@ def _rendre_reprise(
     extrait sans tour, qui le dit (`MENTION_EFFACEE`), jamais la conversation que la
     personne a effacee (K3) ; elle n'est pas comptee dans `passees`.
 
+    Les numeros d'identite et de paiement de chaque tour sont masques
+    (`masquage.masquer`) avant `_extrait`, donc avant toute coupe : tronque, un numero
+    n'a plus de cle valide et sortirait en clair (contrat M-b, §2.2).
+
     L'oubli : la liste vient du journal, toute sa chaine verifiee, et les lignes
     ecrites depuis sont relues une fois le texte pret ; une session oubliee entre les
     deux est ecartee comme les autres. Reste la fenetre entre cette relecture et
@@ -1424,6 +1430,7 @@ def _rendre_reprise(
     Import ici, comme `_rendre_memoire` : seul ce debut de session lit une
     transcription.
     """
+    from sophia.masquage import masquer
     from sophia.transcription_claude_code import (
         ROLE_UTILISATEUR,
         CodeTranscription,
@@ -1464,7 +1471,11 @@ def _rendre_reprise(
                     return _extrait((), 0, passees, MENTION_EFFACEE)
                 passees += 1
                 continue
-            rendu = _extrait(transcription.tours, transcription.lacunes, passees)
+            tours = [
+                replace(tour, texte=masquer(tour.texte)[0])
+                for tour in transcription.tours
+            ]
+            rendu = _extrait(tours, transcription.lacunes, passees)
             recentes = relire_depuis(
                 journal,
                 repere,
@@ -1634,6 +1645,7 @@ def _debut(
             lire_attributs,
             horodater,
             debut=evenement,
+            session=_champ(donnees, "session_id", SESSION),
         )
     else:
         try:

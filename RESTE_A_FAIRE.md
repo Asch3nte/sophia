@@ -34,15 +34,22 @@
     personne** le 2026-12-27 (mot donne, `/exit`, reouverture : Sophia le retrouve et l'attribue a l'extrait, pas a un
     souvenir). Vrai moteur : les trois crochets `SessionStart`, code 0. Aucun nouveau souvenir : attendu (M-c non fait).
     Reste : sortir la PR #99 puis la PR #100 du brouillon, fusionner.
-  - **M-b** souvenir remplacable, masquage, mode confidentiel, oubli de la transcription : a faire.
+  - **M-b** souvenir remplacable, masquage, mode confidentiel, oubli de la transcription : EN COURS.
+    - **M-b1** (epoques `ouverture`, une seule Sophia par journal, masquage, souvenir remplacable) : ecrit sur
+      `lot-mb1-memoire`, correctifs de la passe hostile 1 compris ; **ni fusionne ni deploye**. Reste : bancs adaptes
+      et suite complete a passer apres ces correctifs, passe hostile 2 sur le delta, PR ; roue de retour = main@2ad57df + `mb1-grammaire.patch` (registres), a garder avant le deploiement.
+    - Mesures VM restantes de M-b1 : ligne `ouverture` sur le vrai journal `+a` ; verrou du journal avec le moteur 2.1.322
+      (non herite par crochets et Bash, libre a sa fin) ; V5, nombre de masquages sur le souvenir reel, compte seul.
+    - Residus acceptes de M-b1 : EXPLOITATION §2.2 (session sans aucune ligne sous `--sans-memoire`) et §3.14
+      (masquage, message futur, meme milliseconde, 32 dates).
+    - **M-b2** (demandes, confidentialite, effacement, `.remplacement.tmp`) : a faire, apres les mesures V1 et V2.
   - **M-c** resumes automatiques par un timer de la VM, seuils, plafond, alertes : a faire.
   - **M-d** « retiens ca » : a faire.
   - **M-e** conversations de plus de 100 000 caracteres : a faire.
   - **Retour arriere** : une fois une ligne `debut_reprise` ecrite au journal, l'ancien code refuse le journal.
 - [ ] **Restes de M-a pour les sous-lots suivants** (registre `sophia-memoire-auto`) :
-  - M-b : marque explicite des sessions sans memoire (ou repertoire propre) ; le solde `debut_session` / `debut_memoire` laisse
-    deux limites (F1/D1) : une `debut_session` manquante peut faire rendre du texte dit sous `--sans-memoire`, des hooks tues
-    a l'ouverture ecartent durablement une session saine.
+  - M-b1 : limites F1/D1 du solde `debut_session` / `debut_memoire` traitees par les epoques, **pas encore en service** (la VM
+    les a toujours, EXPLOITATION §2.2).
   - M-b : revoir la coupe d'un long texte de Sophia (seul le debut est garde).
   - M-c : conditions d'usage automatise de l'abonnement (Q8) a verifier ; jeton d'un an a poser par la personne ; jeu V0-5 a
     trancher ; ne pas reprendre le critere « une ligne `debut_memoire` » seul.

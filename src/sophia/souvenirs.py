@@ -11,7 +11,9 @@ caractere refuse par `sortie_lecteur.texte_admis` (decision D10) font refuser le
 souvenir entier, jamais le tronquer.
 
 Le repertoire de memoire est fourni par l'appelant, existant et prive, jamais cree.
-Un souvenir s'y publie sous `<date>_<session>.json`, 0400, sans ecrasement, et s'en
+Un souvenir s'y publie sous `<date>_<session>.json`, 0400, sans ecrasement
+(`ecrire_souvenir`) ; il se remplace sous le meme nom par un souvenir de la meme
+session (`remplacer_souvenir`, si `refus_de_remplacement` ne s'y oppose pas), et s'en
 retire par `oublier_souvenir` (`sophia-oublier`, geste de la personne), apres une
 ligne de journal que l'appelant ecrit. Ce module n'appelle aucun modele, n'ouvre
 aucun reseau et ne touche rien hors de ce repertoire ; le moyen de pousser un
@@ -24,10 +26,18 @@ entree) porte dans son texte le nom de l'entree, `<date>_<session>.json` (mesure
 2026-11-15, Python 3.14.7 : `os.stat(nom, dir_fd=...)` leve `[Errno 2] ...: 'x'`) :
 pas le chemin du repertoire, pas de contenu.
 
+`dernier_tour`, facultatif, est l'horodatage du dernier apport que le souvenir couvre
+(`Transcription.dernier_apport`, pas celui de la premiere ligne du dernier tour) :
+pose par le code, jamais par le modele, absent des souvenirs d'avant le contrat M-b
+(registre `sophia-memoire-auto`, §2.3), qui restent canoniques sans lui. Il n'entre pas
+dans le rendu.
+
 La date d'un souvenir et celles de ses affirmations ne sont jamais apres le jour de
 reference (`aujourd_hui`, date locale du jour par defaut) : refus a l'ecriture,
 ecart a la relecture (`FUTUR`). Sans cette borne, un souvenir date `9999-12-31`
-resterait en tete du tri pour toujours (relecture normale V0-3b, R1).
+resterait en tete du tri pour toujours (relecture normale V0-3b, R1). Un `dernier_tour`
+futur (horloge en avance, puis corrigee) n'est pas refuse : pour le tri seul, il est
+ignore tant qu'il est apres le jour de reference (`_recence`).
 
 Le rendu d'un souvenir (`rendre_souvenir`), une fois echappe en ASCII, tient en
 `RENDU_MAX` octets : la place de l'objet ou le crochet le pousse. Plus long, il est
@@ -47,14 +57,21 @@ import re
 import stat
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from datetime import date as Date
 from pathlib import Path
 from typing import NamedTuple
 
 from sophia.journal import SESSION
-from sophia.magasin import MODE_SORTIE, CodePublication, _fermer, _lier_sortie
-from sophia.repertoires import exiger_repertoire_prive, ouvrir_repertoire
+from sophia.magasin import (
+    MODE_SORTIE,
+    CodePublication,
+    _fermer,
+    _lier_sortie,
+)
+from sophia.repertoires import ecrire_tout, exiger_repertoire_prive, ouvrir_repertoire
 from sophia.sortie_lecteur import SortieRejetee, decoder_strict, texte_admis
 
 # Bornes de VALIDATION, en caracteres (decision de l'implementeur V0-3b, registre
@@ -120,14 +137,27 @@ LIBELLE_MEMOIRE = "memoire"
 CHAMPS = frozenset(
     {"session", "date", "resume", "positions_sophia", "affirmations_utilisateur"}
 )
+# Absent, sa cle n'est pas ecrite ; `null` est refuse.
+CHAMP_DERNIER_TOUR = "dernier_tour"
 CHAMPS_AFFIRMATION = frozenset({"texte", "date"})
 # A appliquer par `fullmatch` : `$` laisserait passer un saut de ligne final.
 DATE_ISO = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+# `AAAA-MM-JJTHH:MM:SS.mmmZ`, UTC : la grammaire des horodatages du moteur, redite ici
+# parce que ce module n'importe aucun adaptateur (tests/test_definitions_neutres.py).
+# Longueur fixe : l'ordre du texte est celui du temps. Il sert au tri (`_recence`) et, a un
+# remplacement, seulement si l'ancien n'est plus parmi les apports (`refus_de_remplacement`).
+HORODATAGE = re.compile(
+    rf"{DATE_ISO.pattern}T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}\.[0-9]{{3}}Z", re.ASCII
+)
 # `<date>_<session>.json` : `SESSION` n'a pas de `_`, le nom se coupe sans ambiguite.
 NOM_SOUVENIR = re.compile(
     rf"({DATE_ISO.pattern})_({SESSION.pattern}){re.escape(SUFFIXE_SOUVENIR)}",
     re.ASCII,
 )
+# Le nouveau souvenir pendant `remplacer_souvenir`, sous le verrou de la memoire. Hors de
+# `NOM_SOUVENIR` : laisse par un arret, il est compte `NOM`, jamais lu. Nom fixe : le
+# remplacement suivant le retire, il n'en reste jamais deux.
+NOM_TEMPORAIRE = ".remplacement.tmp"
 
 
 class CodeSouvenir(enum.Enum):
@@ -163,7 +193,11 @@ class CodeEcriture(enum.Enum):
     `CONTROLE_PANNE`, celle du controle final apres une publication reussie.
     Apres une publication (`MEMOIRE_RETIREE`, `CONTROLE_PANNE`), le souvenir a ete
     publie dans le repertoire ouvert, mais rien n'affirme s'il est dans `memoire`
-    ni s'il a survecu : root peut avoir renomme, deplace ou detruit `memoire`."""
+    ni s'il a survecu : root peut avoir renomme, deplace ou detruit `memoire`.
+
+    De `ABSENT` a `SYNCHRONISATION` : `remplacer_souvenir` seul. Tous laissent
+    l'ancien souvenir intact, sauf `SYNCHRONISATION` : le nouveau est en place, sa
+    survie a une coupure n'est pas acquise."""
 
     MEMOIRE_ABSENTE = "memoire_absente"
     MEMOIRE = "memoire"
@@ -174,12 +208,18 @@ class CodeEcriture(enum.Enum):
     TROP_ENTREES = "trop_entrees"
     PRESENT = "present"
     ECRITURE = "ecriture"
+    ABSENT = "absent"
+    ECARTE = "ecarte"
+    A_JOUR = "a_jour"
+    COUVRE_MOINS = "couvre_moins"
+    DATE_ANTERIEURE = "date_anterieure"
+    SYNCHRONISATION = "synchronisation"
 
 
 class EcritureRefusee(Exception):
     """L'ecriture d'un souvenir est refusee. `args == (code,)` ; `errno` est le
-    numero de l'`OSError` en cause pour `MEMOIRE_PANNE`, `CONTROLE_PANNE` et `ECRITURE` (`None` si
-    elle n'en porte pas), `None` pour les autres codes. Le numero ne porte pas de
+    numero de l'`OSError` en cause pour `MEMOIRE_PANNE`, `CONTROLE_PANNE`, `ECRITURE` et
+    `SYNCHRONISATION` (`None` si elle n'en porte pas), `None` pour les autres codes. Le numero ne porte pas de
     chemin ; l'`OSError` elle-meme n'est pas enchainee."""
 
     def __init__(self, code: CodeEcriture, cause: int | None = None) -> None:
@@ -322,7 +362,8 @@ class Souvenir:
     `journal.SESSION`), `date` le jour de la conversation (AAAA-MM-JJ). Chaque texte
     tient dans `texte_admis` a sa borne et n'est pas fait que de blancs ; une
     affirmation n'est pas datee d'avant la conversation ; le rendu
-    (`rendre_souvenir`) tient en `RENDU_MAX` (`longueur_echappee`).
+    (`rendre_souvenir`) tient en `RENDU_MAX` (`longueur_echappee`). `dernier_tour` :
+    `HORODATAGE` du dernier apport couvert, `None` s'il n'est pas connu.
     """
 
     session: str
@@ -330,6 +371,7 @@ class Souvenir:
     resume: str
     positions_sophia: tuple[str, ...]
     affirmations_utilisateur: tuple[Affirmation, ...]
+    dernier_tour: str | None = None
 
     def __post_init__(self) -> None:
         _verifier(self)
@@ -347,7 +389,8 @@ class Ecart:
 @dataclass(frozen=True)
 class Releve:
     """Ce que rend `relire_souvenirs` : les souvenirs valides, les plus recents
-    d'abord ; les entrees ecartees ; les candidats que la relecture n'a pas lus."""
+    d'abord ; les entrees ecartees ; `non_lus`, les candidats que la relecture n'a pas
+    lus et les souvenirs valides lus au-dela de `maximum`."""
 
     souvenirs: tuple[Souvenir, ...]
     ecartes: tuple[Ecart, ...]
@@ -366,6 +409,23 @@ def _date_valide(valeur: object) -> bool:
     except ValueError:
         return False
     return True
+
+
+def horodatage_de_tour(moment: datetime) -> str:
+    """`moment`, muni d'un fuseau, dans la grammaire `HORODATAGE`."""
+    utc = moment.astimezone(UTC).replace(tzinfo=None)
+    return utc.isoformat(timespec="milliseconds") + "Z"
+
+
+def _horodatage_valide(valeur: str) -> bool:
+    """Vrai si `valeur` est un instant reel ecrit dans `HORODATAGE`. Reecrit, il doit
+    etre le meme : `fromisoformat` pourrait admettre `24:00` pour le lendemain."""
+    if HORODATAGE.fullmatch(valeur) is None:
+        return False
+    try:
+        return horodatage_de_tour(datetime.fromisoformat(valeur)) == valeur
+    except ValueError, OverflowError:
+        return False
 
 
 def _texte(valeur: object, maximum: int, chemin: str) -> None:
@@ -416,6 +476,12 @@ def _verifier(souvenir: Souvenir) -> None:
         # calendrier.
         if affirmation.date < souvenir.date:
             raise SouvenirInvalide(CodeSouvenir.COHERENCE, f"{chemin}.date")
+    if souvenir.dernier_tour is not None:
+        chemin = f"$.{CHAMP_DERNIER_TOUR}"
+        if type(souvenir.dernier_tour) is not str:
+            raise SouvenirInvalide(CodeSouvenir.TYPE, chemin)
+        if not _horodatage_valide(souvenir.dernier_tour):
+            raise SouvenirInvalide(CodeSouvenir.DATE, chemin)
     # En dernier : le rendu suppose chaque champ valide.
     if longueur_echappee(_rendu(souvenir)) > RENDU_MAX:
         raise SouvenirInvalide(CodeSouvenir.TROP_LONG, "$")
@@ -441,7 +507,8 @@ def _liste(donnees: dict[object, object], cle: str, maximum: int) -> list[object
 def valider_souvenir(donnees: object) -> Souvenir:
     """Le `Souvenir` que porte `donnees`, objet JSON decode. Leve `SouvenirInvalide`.
 
-    `donnees` est un `dict` (`ENTREE`) aux cles exactement `CHAMPS` (`CHAMPS`) ;
+    `donnees` est un `dict` (`ENTREE`) aux cles exactement `CHAMPS`, `dernier_tour` en
+    plus ou non (`CHAMPS`), mais jamais `null` (`TYPE`) ;
     `positions_sophia` et `affirmations_utilisateur` sont des listes (`TYPE`) d'au
     plus `POSITIONS_MAX` et `AFFIRMATIONS_MAX` elements (`NOMBRE`), chaque
     affirmation un `dict` aux cles exactement `CHAMPS_AFFIRMATION` ; puis la regle de
@@ -450,8 +517,10 @@ def valider_souvenir(donnees: object) -> Souvenir:
     """
     if type(donnees) is not dict:
         raise SouvenirInvalide(CodeSouvenir.ENTREE, "$")
-    if set(donnees) != CHAMPS:
+    if set(donnees) - {CHAMP_DERNIER_TOUR} != CHAMPS:
         raise SouvenirInvalide(CodeSouvenir.CHAMPS, "$")
+    if CHAMP_DERNIER_TOUR in donnees and donnees[CHAMP_DERNIER_TOUR] is None:
+        raise SouvenirInvalide(CodeSouvenir.TYPE, f"$.{CHAMP_DERNIER_TOUR}")
     positions = _liste(donnees, "positions_sophia", POSITIONS_MAX)
     brutes = _liste(donnees, "affirmations_utilisateur", AFFIRMATIONS_MAX)
     affirmations = []
@@ -468,12 +537,14 @@ def valider_souvenir(donnees: object) -> Souvenir:
         resume=donnees["resume"],
         positions_sophia=tuple(positions),
         affirmations_utilisateur=tuple(affirmations),
+        dernier_tour=donnees.get(CHAMP_DERNIER_TOUR),
     )
 
 
 def canonique_souvenir(souvenir: Souvenir) -> bytes:
     """JSON canonique de `souvenir` en UTF-8 : cles triees, sans espace, non-ASCII
-    ecrit tel quel (Q6 : accents permis), listes dans l'ordre du souvenir.
+    ecrit tel quel (Q6 : accents permis), listes dans l'ordre du souvenir ;
+    `dernier_tour` absent, sans cle.
 
     Les caracteres que `json.dumps(ensure_ascii=False)` echappe (guillemet,
     oblique inverse, controles) : seuls les deux premiers peuvent figurer dans un
@@ -488,6 +559,8 @@ def canonique_souvenir(souvenir: Souvenir) -> bytes:
         "resume": souvenir.resume,
         "session": souvenir.session,
     }
+    if souvenir.dernier_tour is not None:
+        donnees[CHAMP_DERNIER_TOUR] = souvenir.dernier_tour
     return json.dumps(
         donnees,
         ensure_ascii=False,
@@ -516,6 +589,7 @@ def _taille_max() -> int:
             Affirmation(texte=plein * AFFIRMATION_MAX, date="2026-11-15"),
         )
         * AFFIRMATIONS_MAX,
+        "dernier_tour": "2026-11-15T00:00:00.000Z",
     }
     for nom, valeur in champs.items():
         object.__setattr__(souvenir, nom, valeur)
@@ -726,7 +800,8 @@ def _jour(aujourd_hui: Date | None) -> str:
 
 
 def _futur(souvenir: Souvenir, jour: str) -> bool:
-    """Vrai si `souvenir` ou l'une de ses affirmations est datee apres `jour`.
+    """Vrai si `souvenir` ou l'une de ses affirmations est datee apres `jour`. Le dernier
+    tour n'y entre pas (`_recence`).
 
     Dates AAAA-MM-JJ de l'an 1 a 9999 (`date.isoformat` les ecrit sur quatre
     chiffres) : l'ordre du texte est celui du calendrier."""
@@ -764,6 +839,19 @@ def _refus_de_publication(
     if code is CodePublication.ECRITURE:
         return CodeEcriture.ECRITURE, cause
     raise AssertionError("_lier_sortie : code de publication inattendu")
+
+
+def _refus_du_controle(
+    memoire: Path, repertoire: int
+) -> tuple[CodeEcriture, int | None] | None:
+    """Le refus que vaut `_memoire_retiree` une fois le souvenir publie : la panne du
+    controle n'est pas celle de l'ouverture (`MEMOIRE_PANNE`, rien d'ecrit)."""
+    retrait = _memoire_retiree(memoire, repertoire)
+    if retrait is None:
+        return None
+    if retrait.code == CodeIllisible.MEMOIRE_PANNE.value:
+        return CodeEcriture.CONTROLE_PANNE, retrait.cause
+    return CodeEcriture(retrait.code), retrait.cause
 
 
 def ecrire_souvenir(
@@ -828,16 +916,7 @@ def ecrire_souvenir(
         else:
             refus = _refus_de_publication(_lier_sortie(repertoire, nom, octets))
             if refus is None:
-                retrait = _memoire_retiree(memoire, repertoire)
-                if retrait is not None:
-                    # Le souvenir est publie : la panne du controle n'est pas
-                    # celle de l'ouverture (`MEMOIRE_PANNE`, rien d'ecrit).
-                    code = (
-                        CodeEcriture.CONTROLE_PANNE
-                        if retrait.code == CodeIllisible.MEMOIRE_PANNE.value
-                        else CodeEcriture(retrait.code)
-                    )
-                    refus = code, retrait.cause
+                refus = _refus_du_controle(memoire, repertoire)
     finally:
         _fermer(repertoire)
     if refus is not None:
@@ -915,7 +994,12 @@ def _lire(repertoire: int, nom: str, date: str, session: str, jour: str) -> Souv
     octets = None
     try:
         etat = os.fstat(descripteur)
-        if (etat.st_dev, etat.st_ino) != (avant.st_dev, avant.st_ino):
+        if (
+            (etat.st_dev, etat.st_ino) != (avant.st_dev, avant.st_ino)
+            # Ouvert, puis remplace par `remplacer_souvenir` (ou retire) : l'inode lu
+            # n'a plus de nom. Pas `LIEN`, que `_classer` rendrait.
+            or etat.st_nlink == 0
+        ):
             code = CodeIllisible.REMPLACE
         else:
             code = _classer(etat)
@@ -950,6 +1034,30 @@ def _lire(repertoire: int, nom: str, date: str, session: str, jour: str) -> Souv
     if _futur(souvenir, jour):
         raise SouvenirIllisible(CodeIllisible.FUTUR)
     return souvenir
+
+
+def _relire_remplace(
+    repertoire: int, nom: str, date: str, session: str, jour: str
+) -> Souvenir:
+    """`_lire`, une seconde fois s'il rend `REMPLACE` : `remplacer_souvenir` a mis un
+    nouveau fichier sous ce nom pendant la lecture. Un second `REMPLACE` traverse."""
+    try:
+        return _lire(repertoire, nom, date, session, jour)
+    except SouvenirIllisible as refus:
+        if refus.code is not CodeIllisible.REMPLACE:
+            raise
+    return _lire(repertoire, nom, date, session, jour)
+
+
+def _recence(souvenir: Souvenir, jour: str) -> tuple[str, str, str]:
+    """Cle de tri : le dernier tour, a defaut la date a minuit ; puis `(date,
+    session)`, l'ordre des noms. Un dernier tour date apres `jour` vaut la date a
+    minuit, comme absent : ramene a `jour`, il reviendrait en tete a chaque lecture
+    (R1)."""
+    dernier = souvenir.dernier_tour
+    if dernier is None or dernier[: len(jour)] > jour:
+        dernier = f"{souvenir.date}T00:00:00.000Z"
+    return dernier, souvenir.date, souvenir.session
 
 
 def _candidats(
@@ -992,18 +1100,22 @@ def relire_souvenirs(
     """Les `maximum` souvenirs valides les plus recents de `memoire`, et le releve
     de ce qui a ete ecarte.
 
-    Ordre : `(date, session)` decroissant, lus du nom de fichier ; le contenu doit
-    porter les memes (`COHERENCE`). `maximum` : entier de 0 a `MAX_RENDUS`, sinon
-    `ValueError`. `aujourd_hui` : jour de reference, date locale du jour si `None`,
+    Lecture : par `(date, session)` decroissant, lus du nom de fichier ; le contenu
+    doit porter les memes (`COHERENCE`). Rendu : par dernier tour decroissant ; la
+    date a minuit s'il est absent ou date apres `aujourd_hui` (`_recence`) ; deux
+    sessions du meme jour ne se classent donc pas par leur identifiant. `maximum` :
+    entier de 0 a `MAX_RENDUS`, sinon `ValueError` ; a 0, aucun fichier n'est lu. `aujourd_hui` : jour de reference, date locale du jour si `None`,
     `TypeError` s'il n'est pas une `datetime.date` exacte. Au plus `LECTURES_MAX`
-    fichiers lus : les candidats restants, comme ceux qui suivent le `maximum`-ieme
-    souvenir valide, sont comptes dans `non_lus`, jamais lus. Un souvenir ecarte ne
-    remplit pas sa place : le suivant est lu. Chaque ecart est un `Ecart` : nom hors
+    fichiers lus, et tous ceux-la : l'ordre du rendu est dans leur contenu. Les
+    candidats restants, jamais lus, et les souvenirs valides au-dela de `maximum`
+    sont comptes dans `non_lus`. Une session ancienne reprise recemment, au-dela des
+    `LECTURES_MAX` dates les plus recentes, n'est donc pas vue. Chaque ecart est un `Ecart` : nom hors
     grammaire (`NOM`, sans nom), session portee par plusieurs noms (`DOUBLON`, aucun
     d'eux lu), nom date apres `aujourd_hui` (`FUTUR`, non lu), retire entre listage
     et lecture (`RETIRE`), puis les refus de `_lire` (`LIEN`, `TYPE`, `MODE`,
-    `REMPLACE`, `TAILLE`, `JSON`, `SCHEMA`, `COHERENCE`, `CANONIQUE`, `FUTUR` :
-    affirmation datee apres `aujourd_hui`). Rien n'est deplace ni retire.
+    `REMPLACE`, apres une seconde lecture, `TAILLE`, `JSON`, `SCHEMA`, `COHERENCE`,
+    `CANONIQUE`, `FUTUR` : affirmation datee apres `aujourd_hui`). Rien n'est deplace ni
+    retire.
 
     Leve `SouvenirIllisible` : `MEMOIRE_ABSENTE`, `MEMOIRE`, `MEMOIRE_PANNE` (voir
     `_ouvrir_memoire`) ; `TROP_ENTREES` (plus de `MAX_ENTREES` entrees) ;
@@ -1035,16 +1147,19 @@ def relire_souvenirs(
         noms = _noms(repertoire)
         if noms is not None:
             candidats, ecartes = _candidats(noms, jour)
-            for rang, (nom, date, session) in enumerate(candidats):
-                if len(souvenirs) == maximum or rang == LECTURES_MAX:
-                    non_lus = len(candidats) - rang
-                    break
+            a_lire = candidats[: LECTURES_MAX if maximum else 0]
+            for nom, date, session in a_lire:
                 try:
-                    souvenirs.append(_lire(repertoire, nom, date, session, jour))
+                    souvenirs.append(
+                        _relire_remplace(repertoire, nom, date, session, jour)
+                    )
                 except SouvenirIllisible as refus:
                     ecartes.append(Ecart(nom, refus.code))
                 except FileNotFoundError:
                     ecartes.append(Ecart(nom, CodeIllisible.RETIRE))
+            souvenirs.sort(key=lambda lu: _recence(lu, jour), reverse=True)
+            non_lus = len(candidats) - len(a_lire) + len(souvenirs[maximum:])
+            del souvenirs[maximum:]
             retrait = _memoire_retiree(memoire, repertoire)
     finally:
         _fermer(repertoire)
@@ -1078,10 +1193,10 @@ def souvenir_present(
     ferait. Un code est vrai en contexte booleen : un appelant qui ne teste que la
     verite refuse aussi un souvenir ecarte. Sans rien ecrire ni retirer, sans verrou.
 
-    Sert a refuser avant tout appel au modele une session deja resumee (V0-3d), et
+    Sert a savoir avant tout appel au modele si la session est deja resumee (V0-3d), et
     a distinguer d'elle une session dont le souvenir est present mais ecarte : la
-    relecture ne la rendrait pas, et `ecrire_souvenir` (`PRESENT`, par le nom)
-    refuserait tout nouveau souvenir. Meme regle que la relecture, par les memes
+    relecture ne la rendrait pas, et ni `ecrire_souvenir` (`PRESENT`, par le nom)
+    ni `remplacer_souvenir` (`ECARTE`) n'ecriraient de nouveau souvenir. Meme regle que la relecture, par les memes
     fonctions : `_candidats` sur les noms de la session (plusieurs noms : `DOUBLON`,
     aucun lu ; un nom date apres `aujourd_hui` : `FUTUR`, non lu), puis `_lire`
     (`LIEN`, `TYPE`, `MODE` sans rien ouvrir ; `REMPLACE`, `TAILLE`, `JSON`,
@@ -1104,6 +1219,17 @@ def souvenir_present(
     de mauvais type) traverse. Les descripteurs sont fermes par `magasin._fermer`,
     qui ne leve pas. Aucun contenu, nom ni date ne sort : seul le code.
     """
+    etat = souvenir_de_session(memoire, session, aujourd_hui=aujourd_hui)
+    if etat is None:
+        return False
+    return etat if type(etat) is CodeIllisible else True
+
+
+def souvenir_de_session(
+    memoire: Path, session: str, *, aujourd_hui: Date | None = None
+) -> Souvenir | CodeIllisible | None:
+    """`souvenir_present`, qui rend le souvenir lui-meme la ou celui-ci rend `True`, et
+    `None` la ou il rend `False` : memes regles, memes exceptions."""
     if type(session) is not str or SESSION.fullmatch(session) is None:
         raise ValueError("session hors grammaire")
     jour = _jour(aujourd_hui)
@@ -1111,7 +1237,7 @@ def souvenir_present(
     if type(repertoire) is _RefusMemoire:
         raise SouvenirIllisible(CodeIllisible(repertoire.code), repertoire.cause)
     copies: list[str] | None = None
-    etat: bool | CodeIllisible = False
+    etat: Souvenir | CodeIllisible | None = None
     panne: int | None = None
     erreur_lecture = False
     try:
@@ -1137,12 +1263,11 @@ def souvenir_present(
                 elif candidats:
                     nom, date, _ = candidats[0]
                     try:
-                        _lire(repertoire, nom, date, session, jour)
-                        etat = True
+                        etat = _relire_remplace(repertoire, nom, date, session, jour)
                     except SouvenirIllisible as refus:
                         etat = refus.code
                     except FileNotFoundError:
-                        etat = False
+                        etat = None
         except OSError as erreur:
             erreur_lecture = True
             panne = erreur.errno
@@ -1155,6 +1280,173 @@ def souvenir_present(
     if copies is None:
         raise SouvenirIllisible(CodeIllisible.TROP_ENTREES)
     return etat
+
+
+def refus_de_remplacement(
+    ancien: Souvenir, date: str, dernier_tour: str, apports: AbstractSet[str]
+) -> CodeEcriture | None:
+    """Pourquoi un souvenir dont la conversation commence le jour `date`, dont le dernier
+    apport date de `dernier_tour` et dont `apports` sont les horodatages de tous les
+    apports (`HORODATAGE`) ne remplacerait pas `ancien` ; `None` s'il le remplacerait.
+
+    `A_JOUR` : meme `dernier_tour`. `COUVRE_MOINS` : celui d'`ancien` n'est pas dans
+    `apports` ET `dernier_tour` lui est anterieur. L'un sans l'autre ne refuse rien :
+    l'horloge peut reculer pendant une conversation (l'ancien est alors encore dans
+    `apports`), et la fin d'une transcription peut se perdre avant que la conversation
+    continue (l'ancien n'y revient jamais) (registre `sophia-memoire-auto`, S2, S8).
+    Residus : fin perdue PUIS horloge reculee, refus jusqu'a ce que l'heure depasse
+    l'ancien `dernier_tour` ; horloge reculee dans la partie deja resumee, PUIS fin
+    perdue ou retour en arriere annonce, un souvenir complet peut etre remplace par
+    son propre debut ; apres une fin perdue, le souvenir remplace perd ce que
+    seule cette fin disait ; deux `sophia-resumer` simultanes avec horloge reculee, le
+    moins complet peut passer le dernier, la relance suivante repare ; deux apports a la meme milliseconde se confondent. `DATE_ANTERIEURE` :
+    `ancien` commence apres `date`, et une affirmation precederait la date du fichier.
+    Un `ancien` sans `dernier_tour` se remplace.
+    Pur : `sophia-resumer` l'appelle avant de payer le modele, `remplacer_souvenir`
+    sous le verrou."""
+    if ancien.dernier_tour is not None:
+        if dernier_tour == ancien.dernier_tour:
+            return CodeEcriture.A_JOUR
+        if ancien.dernier_tour not in apports and dernier_tour < ancien.dernier_tour:
+            return CodeEcriture.COUVRE_MOINS
+    if date < ancien.date:
+        return CodeEcriture.DATE_ANTERIEURE
+    return None
+
+
+def remplacer_souvenir(
+    memoire: Path,
+    souvenir: Souvenir,
+    *,
+    apports: AbstractSet[str],
+    aujourd_hui: Date | None = None,
+) -> str:
+    """Remplace dans `memoire` le souvenir de la session de `souvenir`, sous le meme
+    nom ; rend ce nom (registre `sophia-memoire-auto`, contrat M-b, §2.3).
+
+    L'appelant tient `verrouiller_memoire` autour de l'appel, et a relu la liste
+    d'oubli sous ce verrou ; il est l'ecrivain unique de `NOM_TEMPORAIRE`. Dans
+    l'ordre : l'ancien relu (`_lire`) et compare (`refus_de_remplacement`) ; le
+    nouveau ecrit dans `NOM_TEMPORAIRE`, 0400, synchronise ; `rename` sur le nom de
+    l'ancien ; repertoire synchronise. Jamais un second nom de souvenir : un arret
+    entre les deux donnerait `DOUBLON`, et les deux seraient perdus. A tout instant
+    le nom porte l'ancien ou le nouveau, entier.
+
+    `apports` : les horodatages de tous les apports que `souvenir` couvre
+    (`refus_de_remplacement`), sans defaut : l'oublier ferait tout refuser, ou tout
+    admettre. La date reste celle de l'ancien si la nouvelle est posterieure (premier
+    message retire de la conversation) : le nom ne change jamais.
+
+    `souvenir` d'un autre type que `Souvenir`, ou sans `dernier_tour` :
+    `SouvenirInvalide` ; `aujourd_hui` : comme `ecrire_souvenir`. Leve
+    `EcritureRefusee`, l'ancien intact : `FUTUR`, les codes du repertoire et
+    `TROP_ENTREES` (plus de `MAX_ENTREES`), comme `ecrire_souvenir` ; `ABSENT` (aucun
+    souvenir de la session) ; `ECARTE` (la relecture ecarte l'ancien, `DOUBLON`
+    compris) ; ceux de `refus_de_remplacement` ; `ECRITURE` (`OSError` du temporaire
+    ou du `rename`, errno conserve). Un temporaire deja la, reste d'un arret, est
+    retire d'abord ; celui de cet appel l'est au mieux si le `rename` n'a pas eu lieu.
+    Puis, le nouveau en place et jamais retire : `SYNCHRONISATION` (`fsync` du
+    repertoire en echec, errno conserve : une coupure rendrait l'ancien ou le
+    nouveau), `MEMOIRE_RETIREE` et `CONTROLE_PANNE` (`ecrire_souvenir`). Une autre
+    exception (`KeyboardInterrupt`, `OSError` du listage ou de la lecture) traverse.
+    """
+    if type(souvenir) is not Souvenir:
+        raise SouvenirInvalide(CodeSouvenir.ENTREE, "$")
+    if souvenir.dernier_tour is None:
+        raise SouvenirInvalide(CodeSouvenir.CHAMPS, f"$.{CHAMP_DERNIER_TOUR}")
+    reference = _jour(aujourd_hui)
+    if _futur(souvenir, reference):
+        raise EcritureRefusee(CodeEcriture.FUTUR)
+    repertoire = _ouvrir_memoire(memoire)
+    if type(repertoire) is _RefusMemoire:
+        raise EcritureRefusee(CodeEcriture(repertoire.code), repertoire.cause)
+    try:
+        ancien = _ancien(repertoire, souvenir.session, reference)
+        refus: tuple[CodeEcriture, int | None] | None = None
+        if type(ancien) is CodeEcriture:
+            refus = ancien, None
+        else:
+            code = refus_de_remplacement(
+                ancien, souvenir.date, souvenir.dernier_tour, apports
+            )
+            if code is not None:
+                refus = code, None
+        if refus is None:
+            nouveau = replace(souvenir, date=ancien.date)
+            nom = nom_souvenir(nouveau)
+            refus = _substituer(repertoire, nom, canonique_souvenir(nouveau))
+        if refus is None:
+            refus = _refus_du_controle(memoire, repertoire)
+    finally:
+        _fermer(repertoire)
+    if refus is not None:
+        raise EcritureRefusee(*refus)
+    return nom
+
+
+def _ancien(repertoire: int, session: str, jour: str) -> Souvenir | CodeEcriture:
+    """Le souvenir de `session` que la relecture au jour `jour` rendrait, sinon
+    `TROP_ENTREES`, `ABSENT` ou `ECARTE`. Une `OSError` autre que l'absence traverse."""
+    copies = _copies(repertoire, session)
+    if copies is None:
+        return CodeEcriture.TROP_ENTREES
+    candidats, ecartes = _candidats(copies, jour)
+    if ecartes:
+        return CodeEcriture.ECARTE
+    if not candidats:
+        return CodeEcriture.ABSENT
+    try:
+        return _lire(repertoire, *candidats[0], jour)
+    except SouvenirIllisible:
+        return CodeEcriture.ECARTE
+    except FileNotFoundError:
+        return CodeEcriture.ABSENT
+
+
+def _substituer(
+    repertoire: int, nom: str, octets: bytes
+) -> tuple[CodeEcriture, int | None] | None:
+    """Met `octets` sous `nom` par `rename` de `NOM_TEMPORAIRE` ; le refus d'une
+    `OSError`, `ECRITURE` avant le `rename`, `SYNCHRONISATION` apres."""
+    renomme = False
+    cree = False
+    try:
+        _retirer_temporaire(repertoire)
+        temporaire = os.open(
+            NOM_TEMPORAIRE,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            MODE_SOUVENIR,
+            dir_fd=repertoire,
+        )
+        cree = True
+        try:
+            ecrire_tout(temporaire, octets)
+            os.fchmod(temporaire, MODE_SOUVENIR)
+            os.fsync(temporaire)
+        finally:
+            _fermer(temporaire)
+        os.rename(NOM_TEMPORAIRE, nom, src_dir_fd=repertoire, dst_dir_fd=repertoire)
+        renomme = True
+        os.fsync(repertoire)
+    except OSError as erreur:
+        code = CodeEcriture.SYNCHRONISATION if renomme else CodeEcriture.ECRITURE
+        return code, erreur.errno
+    finally:
+        # Interruption comprise. Apres un `rename` fait mais non constate, le nom
+        # temporaire n'existe plus : rien n'est retire.
+        if cree and not renomme:
+            try:
+                _retirer_temporaire(repertoire)
+            except OSError:
+                pass
+    return None
+
+
+def _retirer_temporaire(repertoire: int) -> None:
+    try:
+        os.unlink(NOM_TEMPORAIRE, dir_fd=repertoire)
+    except FileNotFoundError:
+        pass
 
 
 def _retirable(etat: os.stat_result) -> bool:

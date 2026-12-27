@@ -11,6 +11,7 @@ import hashlib
 import itertools
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -39,6 +40,7 @@ from sophia.journal import (
     JournalAltere,
     JournalIndisponible,
     MotifInterne,
+    Repere,
     SansObjet,
     borner,
     empreinte,
@@ -687,6 +689,10 @@ def test_c2_ecrivains_simultanes_avec_des_arrets_en_erreur(rep):
 #     debut_memoire, motifs absent, entree_invalide, appelant_inconnu, erreur_interne,
 #     journal_indisponible, et, sur lui seul, reprise_refusee, reprise_panne et
 #     journal_altere.
+#   - ouverture, demande_memoire (registre sophia-memoire-auto, contrat M-b, §1) :
+#     constate + sans_objet, motif absent, sans comptes ; un `mode` de leur liste ;
+#     l'une sans session ni appelant, l'autre avec un UUID complet et l'appelant
+#     principal ; le principal de Sophia ; tout autre champ a « - ».
 
 APRES = {Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL}
 FIXES = {Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG}
@@ -777,6 +783,27 @@ BORNES_OUBLI = {
     "empreinte_entree": ABSENT,
     "tool_use_id": ABSENT,
 }
+# M-b (contrat §1) : ecrits depuis la table du contrat, pas depuis le code. La grille
+# les pose comme celles d'`oubli` ; leurs autres champs varient dans
+# test_mb_toute_combinaison_hors_de_la_table_du_contrat_est_refusee.
+SESSION_ENTIERE = "0b5e77aa-1c2d-4e3f-8a9b-0123456789ab"
+BORNES_OUVERTURE = {
+    **BORNES_ABSENTES,
+    "principal": "sophia",
+    "mode": "avec_memoire",
+}
+BORNES_DEMANDE = {
+    **BORNES_ABSENTES,
+    "session": SESSION_ENTIERE,
+    "principal": "sophia",
+    "appelant": APPELANT_PRINCIPAL,
+    "mode": "confidentiel",
+}
+BORNES_PROPRES = {
+    Evenement.OUBLI: BORNES_OUBLI,
+    Evenement.OUVERTURE: BORNES_OUVERTURE,
+    Evenement.DEMANDE_MEMOIRE: BORNES_DEMANDE,
+}
 
 
 def _attendue(
@@ -790,8 +817,8 @@ def _attendue(
 ):
     # `erreur_interne` pose tous les champs bornes a « - », l'empreinte comprise.
     presente = empreinte_presente and motif is not MotifInterne.ERREUR_INTERNE
-    if evenement is Evenement.OUBLI:
-        # Contrat V0-3f2 : constat sans objet, sans motif, sans type d'erreur.
+    if evenement in BORNES_PROPRES:
+        # Contrats V0-3f2 et M-b : constat sans objet, sans motif ni type d'erreur.
         return (
             verdict is Constat.CONSTATE
             and classe is SansObjet.SANS_OBJET
@@ -895,8 +922,7 @@ def _champs(
         # identifiant d'appel.
         champs["outil"] = ABSENT
         champs["tool_use_id"] = ABSENT
-    if evenement is Evenement.OUBLI:
-        champs.update(BORNES_OUBLI)
+    champs.update(BORNES_PROPRES.get(evenement, {}))
     if ecart is not None:
         champs[ecart] = ECART_POSE[ecart]
     if not empreinte_presente:
@@ -936,6 +962,8 @@ def test_les_enumerations_du_journal_ne_recoupent_aucune_valeur_de_la_politique(
     assert Evenement.DEBUT_SESSION.value == "debut_session"
     assert Evenement.DEBUT_MEMOIRE.value == "debut_memoire"
     assert Evenement.DEBUT_REPRISE.value == "debut_reprise"
+    assert Evenement.OUVERTURE.value == "ouverture"
+    assert Evenement.DEMANDE_MEMOIRE.value == "demande_memoire"
 
 
 def test_toute_combinaison_incoherente_est_refusee_a_la_construction():
@@ -984,8 +1012,7 @@ def test_toute_combinaison_incoherente_posee_a_la_main_est_alteree_a_la_relectur
         if evenement in _A_ECARTS:
             champs["outil"] = ABSENT
             champs["tool_use_id"] = ABSENT
-        if evenement is Evenement.OUBLI:
-            champs.update(BORNES_OUBLI)
+        champs.update(BORNES_PROPRES.get(evenement, {}))
         if ecart is not None:
             champs[ecart] = ECART_POSE[ecart]
         if not presente:
@@ -2086,6 +2113,16 @@ def test_c2_un_type_d_erreur_hors_arret_en_erreur_est_refuse(rep, evenement):
             "verdict": Constat.CONSTATE,
             **BORNES_OUBLI,
         },
+        Evenement.OUVERTURE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUVERTURE,
+        },
+        Evenement.DEMANDE_MEMOIRE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_DEMANDE,
+        },
     }
     champs = {"evenement": evenement, **formes[evenement]}
     ecrire(rep, _entree(**champs))  # temoin : coherente a « - »
@@ -2277,6 +2314,16 @@ def test_f2_un_principal_absent_reste_refuse_hors_oubli_et_erreur_interne(rep):
             "empreinte_entree": ABSENT,
             "erreur": TYPE_ERREUR,
         },
+        Evenement.OUVERTURE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUVERTURE,
+        },
+        Evenement.DEMANDE_MEMOIRE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_DEMANDE,
+        },
     }
     assert set(formes) == set(Evenement) - {Evenement.OUBLI}
     for evenement, forme in formes.items():
@@ -2285,7 +2332,12 @@ def test_f2_un_principal_absent_reste_refuse_hors_oubli_et_erreur_interne(rep):
         for appelant in (APPELANT_PRINCIPAL, ABSENT):
             with pytest.raises(ValueError):
                 _entree(
-                    evenement=evenement, principal=ABSENT, appelant=appelant, **forme
+                    **{
+                        **forme,
+                        "evenement": evenement,
+                        "principal": ABSENT,
+                        "appelant": appelant,
+                    }
                 )
     for ligne in _lignes(rep):
         donnees = json.loads(ligne)
@@ -2663,6 +2715,16 @@ def test_v0_3e1c_des_comptes_sur_tout_autre_evenement_sont_refuses():
             "classe": SansObjet.SANS_OBJET,
             "verdict": Constat.CONSTATE,
             **BORNES_OUBLI,
+        },
+        Evenement.OUVERTURE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUVERTURE,
+        },
+        Evenement.DEMANDE_MEMOIRE: {
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_DEMANDE,
         },
     }  # fmt: skip
     # Les deux debuts a comptes : leurs formes se croisent dans
@@ -3062,12 +3124,8 @@ def test_h1_les_autres_lignes_ne_changent_pas_le_solde(rep):
 
 
 def _echecs(lignes):
-    """Les lignes d'echec qui portent une session."""
-    return [
-        x
-        for x in lignes
-        if x.motif not in (None, MotifInterne.ERREUR_INTERNE, Motif.APPELANT_INCONNU)
-    ]
+    """Les lignes d'echec qui portent une session : S4, `erreur_interne` en est."""
+    return [x for x in lignes if x.motif not in (None, Motif.APPELANT_INCONNU)]
 
 
 def test_h1_une_ligne_de_sorties_en_echec_compte(rep):
@@ -3090,3 +3148,695 @@ def test_h1_une_ligne_de_souvenirs_en_echec_compte(rep):
         assert _uuid(i) not in _sous_memoire(rep)[0]  # temoin
         ecrire(rep, dataclasses.replace(echec, session=_uuid(i)))
         assert _uuid(i) in _sous_memoire(rep)[0], echec.motif
+
+
+# --- M-b1 : lignes `ouverture` et `demande_memoire` (contrat M-b, §1, J1-J3) -----------
+#
+# Les listes viennent de la table du contrat, pas des constantes du code.
+
+MODES_OUVERTURE_CONTRAT = ("avec_memoire", "sans_memoire")
+MODES_DEMANDE_CONTRAT = (
+    "confidentiel",
+    "confidentiel_annule",
+    "oubli",
+    "oubli_annule",
+)
+# Un journal d'avant M-b1, 55 lignes, ecrit une fois par `journal.py` de main@313a342
+# (v1 et v2 figees plus haut, rechainees, puis v3 : sessions avec et sans memoire,
+# `debut_reprise` a comptes et en echec, refus, arret en erreur, oubli). Fige : J1 se
+# juge sur ce que l'ancien code a vraiment ecrit.
+JOURNAL_AVANT_MB = (
+    (Path(__file__).parent / "donnees" / "journal_avant_mb.jsonl")
+    .read_bytes()
+    .splitlines(keepends=True)
+)
+
+
+def _ouverture(mode="avec_memoire", **champs):
+    return _entree(
+        **{
+            "evenement": Evenement.OUVERTURE,
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_OUVERTURE,
+            "mode": mode,
+            **champs,
+        }
+    )
+
+
+def _demande(mode="confidentiel", **champs):
+    return _entree(
+        **{
+            "evenement": Evenement.DEMANDE_MEMOIRE,
+            "classe": SansObjet.SANS_OBJET,
+            "verdict": Constat.CONSTATE,
+            **BORNES_DEMANDE,
+            "mode": mode,
+            **champs,
+        }
+    )
+
+
+def _nouvelles():
+    return [
+        *(_ouverture(m) for m in MODES_OUVERTURE_CONTRAT),
+        *(_demande(m) for m in MODES_DEMANDE_CONTRAT),
+    ]
+
+
+def test_mb_j2_chaque_ligne_nouvelle_s_ecrit_dans_la_forme_du_contrat(rep):
+    for entree in _nouvelles():
+        ecrire(rep, entree)
+    lignes = [json.loads(x) for x in _lignes(rep)]
+    modes = [*MODES_OUVERTURE_CONTRAT, *MODES_DEMANDE_CONTRAT]
+    for donnees, mode in zip(lignes, modes, strict=True):
+        assert tuple(donnees) == CLES_V3
+        ouverture = mode in MODES_OUVERTURE_CONTRAT
+        attendu = {
+            "v": 3,
+            "evenement": "ouverture" if ouverture else "demande_memoire",
+            "session": "-" if ouverture else SESSION_ENTIERE,
+            "principal": "sophia",
+            "appelant": "-" if ouverture else "principal",
+            "outil": "-",
+            "classe": "sans_objet",
+            "verdict": "constate",
+            "motif": "-",
+            "erreur": "-",
+            "mode": mode,
+            "empreinte_entree": "-",
+            "tool_use_id": "-",
+        }
+        assert {k: v for k, v in donnees.items() if k not in ("t", "prec")} == attendu
+    assert verifier_chaine(rep / FICHIER) == 6
+
+
+def test_mb_j1_le_journal_d_avant_se_relit_octet_pour_octet_puis_recoit_les_nouvelles(
+    rep,
+):
+    # Le banc couvre bien ce que J1 nomme.
+    versions = [json.loads(x)["v"] for x in JOURNAL_AVANT_MB]
+    assert len(JOURNAL_AVANT_MB) >= 49 and set(versions) == {1, 2, 3}
+    assert sum(b'"debut_reprise"' in x for x in JOURNAL_AVANT_MB) >= 3
+
+    f = _poser(rep, b"".join(JOURNAL_AVANT_MB))
+    assert verifier_chaine(f) == len(JOURNAL_AVANT_MB)
+    for entree in _nouvelles():
+        ecrire(rep, entree)
+    ecrire(rep, _debut_reprise())
+    lignes = _lignes(rep)
+    assert lignes[: len(JOURNAL_AVANT_MB)] == JOURNAL_AVANT_MB
+    assert verifier_chaine(f) == len(JOURNAL_AVANT_MB) + 7
+
+    # Chaque champ relu est celui de la ligne. La fenetre part apres les v1, que
+    # `relire_depuis` refuse par contrat ; `verifier_chaine` les a relues plus haut.
+    st = f.stat()
+    v2 = versions.index(2)
+    debut = len(b"".join(lignes[:v2]))
+    relues = relire_depuis(
+        rep,
+        Repere(st.st_dev, st.st_ino, debut),
+        maximum=2**20,
+        lire_attributs=avec_append,
+    )
+    for ligne, entree in zip(lignes[v2:], relues, strict=True):
+        donnees = json.loads(ligne)
+        for cle in set(donnees) - {"v", "prec", "motif", "comptes"}:
+            valeur = getattr(entree, cle)
+            assert getattr(valeur, "value", valeur) == donnees[cle], (cle, ligne)
+        assert (entree.motif.value if entree.motif else ABSENT) == donnees["motif"]
+
+    # Reecrites telles que relues, les lignes v3 redonnent les memes octets.
+    v3 = versions.index(3)
+    f.write_bytes(b"".join(lignes[:v3]))
+    for entree in relues[v3 - v2 :]:
+        ecrire(rep, entree)
+    assert _lignes(rep) == lignes
+
+
+def test_mb_j1_le_resultat_d_un_journal_d_avant_ne_change_pas(rep):
+    # Valeurs rendues par le `sessions_sous_memoire` de main@313a342 sur ce fichier.
+    f = _poser(rep, b"".join(JOURNAL_AVANT_MB))
+    ouvertes, oubliees, repere = _sous_memoire(rep)
+    assert ouvertes == (_uuid(3), _uuid(5), _uuid(1))
+    assert oubliees == frozenset({_uuid(1)})
+    assert repere == reperer(rep, lire_attributs=avec_append)
+    assert repere.taille == f.stat().st_size
+
+
+def test_mb_j2_une_ligne_nouvelle_en_v1_ou_v2_est_une_alteration(rep):
+    for entree in _nouvelles():
+        f = _poser(rep, b"")
+        ecrire(rep, entree)
+        (ligne,) = _lignes(rep)
+        assert verifier_chaine(f) == 1  # temoin
+        assert _altere(rep, _vers_v2(ligne)) == 1
+        assert _altere(rep, _vers_v1(ligne)) == 1
+
+
+def test_mb_toute_combinaison_hors_de_la_table_du_contrat_est_refusee(rep):
+    """J2, a la construction et a la relecture : un seul jeu de champs passe par mode."""
+    valeurs = {
+        "session": (ABSENT, SESSION_ENTIERE, "0b5e-77", "h:" + "0" * 64),
+        "principal": ("sophia", "lecteur", ABSENT, None),
+        "appelant": (ABSENT, APPELANT_PRINCIPAL, "redacteur"),
+        "mode": (*MODES_OUVERTURE_CONTRAT, *MODES_DEMANDE_CONTRAT, ABSENT, "dontAsk"),
+        "outil": (ABSENT, "Read"),
+        "erreur": (ABSENT, TYPE_ERREUR, None),
+        "empreinte_entree": (ABSENT, empreinte("oublie ca")),
+        "tool_use_id": (ABSENT, "toolu_01"),
+    }
+    fixes = {"outil": ABSENT, "erreur": ABSENT, "empreinte_entree": ABSENT,
+             "tool_use_id": ABSENT, "principal": "sophia"}  # fmt: skip
+    conformes = {
+        Evenement.OUVERTURE: [
+            {**fixes, "session": ABSENT, "appelant": ABSENT, "mode": m}
+            for m in MODES_OUVERTURE_CONTRAT
+        ],
+        Evenement.DEMANDE_MEMOIRE: [
+            {
+                **fixes,
+                "session": SESSION_ENTIERE,
+                "appelant": APPELANT_PRINCIPAL,
+                "mode": m,
+            }
+            for m in MODES_DEMANDE_CONTRAT
+        ],
+    }
+    ecrire(rep, _ouverture())
+    (modele,) = _lignes(rep)
+    ecarts, acceptees = [], 0
+    for evenement in (Evenement.OUVERTURE, Evenement.DEMANDE_MEMOIRE):
+        for jeu in itertools.product(*valeurs.values()):
+            champs = dict(zip(valeurs, jeu, strict=True))
+            attendue = champs in conformes[evenement]
+            try:
+                _entree(
+                    evenement=evenement,
+                    classe=SansObjet.SANS_OBJET,
+                    verdict=Constat.CONSTATE,
+                    **champs,
+                )
+                construite = True
+            except ValueError:
+                construite = False
+            f = _poser(rep, _modifier(modele, evenement=evenement.value, **champs))
+            try:
+                relue = verifier_chaine(f) == 1
+            except JournalAltere:
+                relue = False
+            acceptees += relue
+            if (construite, relue) != (attendue, attendue):
+                ecarts.append((evenement.value, champs, construite, relue))
+    assert ecarts == []
+    assert acceptees == 6
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        SESSION_ENTIERE.upper(),
+        SESSION_ENTIERE[:-1],
+        SESSION_ENTIERE + "0",
+        SESSION_ENTIERE.replace("-", ""),
+        SESSION_ENTIERE + "\n",
+        "",
+        None,
+    ],
+    ids=["majuscules", "court", "long", "sans-tiret", "saut", "vide", "nul"],
+)
+def test_mb_une_demande_exige_l_identifiant_complet(rep, session):
+    with pytest.raises(ValueError):
+        _demande(session=session)
+    ecrire(rep, _demande())
+    (ligne,) = _lignes(rep)
+    assert _altere(rep, _modifier(ligne, session=session)) == 1
+
+
+@pytest.mark.parametrize("comptes", [COMPTES_SUCCES_JSON, COMPTES_REPRISE_JSON, ABSENT])
+def test_mb_une_ligne_nouvelle_ne_porte_aucune_cle_comptes(rep, comptes):
+    for entree in _nouvelles():
+        _poser(rep, b"")
+        ecrire(rep, entree)
+        (ligne,) = _lignes(rep)
+        assert _altere(rep, _avant_prec(ligne, "comptes", comptes)) == 1
+
+
+def test_mb_j3_les_cles_de_comptes_sont_inchangees(rep):
+    assert Comptes._fields == ("injectes", "doublons", "ecartes", "omis")
+    assert ComptesReprise._fields == ("tours", "coupes", "omis", "lacunes", "passees")
+    ecrire(rep, _debut_memoire())
+    ecrire(rep, _debut_reprise())
+    memoire, reprise = (json.loads(x)["comptes"] for x in _lignes(rep))
+    assert tuple(memoire) == CLES_COMPTES_CONTRAT
+    assert tuple(reprise) == CLES_REPRISE_CONTRAT
+
+
+# --- M-b1 : `ecrire(attente=...)` -------------------------------------------------------
+
+
+@pytest.fixture
+def garde_fou():
+    """Une attente sans borne echoue ici au lieu de bloquer la suite."""
+
+    def sonner(*_):
+        raise AssertionError("attente sans borne")
+
+    ancien = signal.signal(signal.SIGALRM, sonner)
+    signal.alarm(20)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, ancien)
+
+
+def test_mb_ecrire_sous_verrou_tenu_echoue_a_l_echeance_sans_rien_ecrire(
+    rep, garde_fou
+):
+    ecrire(rep, _entree())
+    avant = (rep / FICHIER).read_bytes()
+    tenant = os.open(rep / FICHIER, os.O_RDONLY)
+    try:
+        # Un lecteur (verrou partage) barre aussi un ecrivain.
+        for genre in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+            fcntl.flock(tenant, genre)
+            debut = time.monotonic()
+            with pytest.raises(JournalIndisponible):
+                ecrire_reel(rep, _ouverture(), lire_attributs=avec_append, attente=0.2)
+            assert 0.2 <= time.monotonic() - debut < 5
+            assert (rep / FICHIER).read_bytes() == avant
+    finally:
+        os.close(tenant)
+    ecrire_reel(rep, _ouverture(), lire_attributs=avec_append, attente=0.2)
+    assert verifier_chaine(rep / FICHIER) == 2
+
+
+def test_mb_ecrire_bornee_passe_des_que_le_verrou_se_libere(rep, monkeypatch):
+    # Le verrou est rendu pendant l'attente, au premier essai manque : aucun delai.
+    tenant = os.open(rep / FICHIER, os.O_RDONLY)
+    fcntl.flock(tenant, fcntl.LOCK_EX)
+    pauses = []
+
+    def dormir(duree):
+        if not pauses:
+            fcntl.flock(tenant, fcntl.LOCK_UN)
+        pauses.append(duree)
+
+    monkeypatch.setattr(time, "sleep", dormir)
+    try:
+        ecrire_reel(rep, _ouverture(), lire_attributs=avec_append, attente=60)
+    finally:
+        os.close(tenant)
+    assert len(pauses) == 1
+    assert verifier_chaine(rep / FICHIER) == 1
+
+
+# --- M-b1 : les epoques de `sessions_sous_memoire` (contrat M-b, §2.1) ------------------
+#
+# Notation des suites : `+` ouverture avec memoire, `!` ouverture sans memoire ; pour la
+# session : `S` debut_session, `M` debut_memoire, `R` debut_reprise, `o` une autre de ses
+# lignes (un appel d'outil).
+
+
+def _suite(rep, suite, session=None):
+    session = session or _uuid(1)
+    fabriques = {
+        "+": lambda: _ouverture("avec_memoire"),
+        "!": lambda: _ouverture("sans_memoire"),
+        "S": lambda: _debut_session(session=session),
+        "M": lambda: _debut_memoire(session=session),
+        "R": lambda: _debut_reprise(session=session),
+        "o": lambda: _entree(session=session),
+    }
+    for lettre in suite:
+        ecrire(rep, fabriques[lettre]())
+
+
+def _lignes_de_session(session):
+    """Une ligne de chaque evenement que Sophia peut porter dans sa session."""
+    refus = {
+        "classe": SansObjet.SANS_OBJET,
+        "verdict": Verdict.REFUSE,
+        "motif": MotifInterne.REGLE_FIXE,
+    }
+    constat = {"classe": SansObjet.SANS_OBJET, "verdict": Constat.CONSTATE}
+    lignes = {
+        Evenement.AVANT_OUTIL: _entree(session=session),
+        Evenement.APRES_OUTIL: _entree(
+            evenement=Evenement.APRES_OUTIL, session=session, **constat
+        ),
+        Evenement.ECHEC_OUTIL: _entree(
+            evenement=Evenement.ECHEC_OUTIL, session=session, **constat
+        ),
+        Evenement.DEMANDE_PERMISSION: _entree(
+            evenement=Evenement.DEMANDE_PERMISSION, session=session, **refus
+        ),
+        Evenement.CHANGEMENT_CONFIG: _entree(
+            evenement=Evenement.CHANGEMENT_CONFIG, session=session, **refus
+        ),
+        Evenement.DEBUT_SESSION: _debut_session(session=session),
+        Evenement.DEBUT_MEMOIRE: _debut_memoire(session=session),
+        Evenement.DEBUT_REPRISE: _debut_reprise(session=session),
+        Evenement.ARRET_EN_ERREUR: _arret(session=session),
+        Evenement.DEMANDE_MEMOIRE: _demande(session=session),
+    }
+    # Un evenement ajoute doit entrer ici, ou etre exclu en le disant.
+    assert set(lignes) == set(Evenement) - {Evenement.OUBLI, Evenement.OUVERTURE}
+    return lignes
+
+
+@pytest.mark.parametrize(
+    "evenement",
+    [e for e in Evenement if e not in (Evenement.OUBLI, Evenement.OUVERTURE)],
+    ids=str,
+)
+def test_mb_r1_une_seule_ligne_dans_une_epoque_sans_memoire_ecarte(rep, evenement):
+    _suite(rep, "+SMR")
+    _suite(rep, "+SMR", _uuid(2))
+    assert _sous_memoire(rep)[0] == (_uuid(2), _uuid(1))  # temoin
+    ecrire(rep, _ouverture("sans_memoire"))
+    ecrire(rep, _lignes_de_session(_uuid(1))[evenement])
+    assert _sous_memoire(rep)[0] == (_uuid(2),)
+    # Et pour de bon : une ouverture complete, avec memoire, ne la rachete pas.
+    _suite(rep, "+SMR")
+    assert _sous_memoire(rep)[0] == (_uuid(2),)
+
+
+def test_mb_r1_une_epoque_sans_memoire_n_ecarte_que_les_sessions_qui_y_ecrivent(rep):
+    _suite(rep, "+SM", _uuid(1))
+    _suite(rep, "!So", _uuid(2))
+    _suite(rep, "+SM", _uuid(3))
+    assert _sous_memoire(rep)[0] == (_uuid(3), _uuid(1))
+
+
+def test_mb_r1_seul_le_principal_de_sophia_ecarte(rep):
+    _suite(rep, "+SM!")
+    ecrire(rep, _entree(session=_uuid(1), principal="lecteur"))
+    # `oubli` n'a pas de principal : il designe la session, il ne l'ecarte pas ici.
+    ecrire(rep, _oubli(session=_uuid(1)))
+    ouvertes, oubliees, _ = _sous_memoire(rep)
+    assert ouvertes == (_uuid(1),)
+    assert oubliees == {_uuid(1)}
+
+
+@pytest.mark.parametrize("epoque", ["", "+", "!"], ids=["avant", "avec", "sans"])
+def test_mb_un_oubli_est_rendu_dans_toute_epoque(rep, epoque):
+    _suite(rep, "+SM")
+    _suite(rep, epoque)
+    ecrire(rep, _oubli(session=_uuid(1)))
+    assert _sous_memoire(rep)[1] == {_uuid(1)}
+
+
+@pytest.mark.parametrize("lettre", ["S", "M", "R"])
+def test_mb_r2_une_seule_ligne_de_debut_suffit_sous_memoire(rep, lettre):
+    _suite(rep, "+" + lettre)
+    assert _sous_memoire(rep)[0] == (_uuid(1),)
+
+
+def test_mb_r2_une_ligne_de_debut_en_echec_suffit_aussi(rep):
+    # Les motifs a session : le hook a echoue, l'ouverture est bien avec memoire.
+    echecs = _echecs([*_debuts_coherents(), *_debuts_memoire_coherents()]) + [
+        _debut_reprise(motif=m)
+        for m in MOTIFS_REPRISE_TRIES
+        if m is not Motif.APPELANT_INCONNU
+    ]
+    assert len(echecs) >= 10
+    ecrire(rep, _ouverture())
+    for i, echec in enumerate(echecs):
+        ecrire(rep, dataclasses.replace(echec, session=_uuid(i)))
+        assert _sous_memoire(rep)[0][0] == _uuid(i), (echec.evenement, echec.motif)
+
+
+def test_mb_r2_aucune_autre_ligne_n_admet_une_session(rep):
+    ecrire(rep, _ouverture())
+    for i, (evenement, ligne) in enumerate(_lignes_de_session(_uuid(0)).items()):
+        if evenement in (
+            Evenement.DEBUT_SESSION,
+            Evenement.DEBUT_MEMOIRE,
+            Evenement.DEBUT_REPRISE,
+        ):
+            continue
+        ecrire(rep, dataclasses.replace(ligne, session=_uuid(i)))
+        assert _sous_memoire(rep)[0] == (), evenement
+
+
+def test_mb_r2_ni_session_abregee_ni_appelant_inconnu(rep):
+    ecrire(rep, _ouverture())
+    for fabrique in (_debut_session, _debut_memoire, _debut_reprise):
+        for session in ("0b5e-77", "h:" + "0" * 64):
+            ecrire(rep, fabrique(session=session))
+        ecrire(
+            rep,
+            fabrique(
+                session=_uuid(1),
+                motif=Motif.APPELANT_INCONNU,
+                empreinte_entree=ABSENT,
+            ),
+        )
+    assert _sous_memoire(rep)[0] == ()
+
+
+@pytest.mark.parametrize(
+    "suite, gardee",
+    [
+        # Avant la premiere ouverture : le solde, comme avant.
+        ("SM", True),
+        ("S", False),
+        ("SMS", False),
+        # Le solde juge ces lignes seulement : la suite ne le creuse ni ne le comble.
+        ("SM+S", True),
+        ("SM+SSR", True),
+        ("SMS+M", False),
+        ("S+M", False),
+        ("SMS+SM", False),
+        # `debut_reprise` et les autres lignes n'y comptent pas.
+        ("R", False),
+        ("oo", False),
+        # Une session d'avant, touchee par une epoque sans memoire.
+        ("SM!S", False),
+        ("SM!o+SM", False),
+        ("SM!+", True),
+        # Une `debut_memoire` manquante apres la premiere ouverture n'ecarte plus.
+        ("+S", True),
+        ("+SM+S+S", True),
+        # A cheval : une ligne de l'autre cote suffit, dans un sens comme dans l'autre.
+        ("+SMo!o", False),
+        ("+SM!S+SM", False),
+        ("!S+SM", False),
+        ("!o+SMR", False),
+        ("!M", False),
+        # Epoques sans lignes : un lancement qui a echoue apres sa ligne.
+        ("!+SM", True),
+        ("+!SM", False),
+        ("+SM!!+", True),
+        ("+!+SM", True),
+        ("++SM", True),
+    ],
+)
+def test_mb_epoques(rep, suite, gardee):
+    _suite(rep, suite)
+    assert _sous_memoire(rep)[0] == ((_uuid(1),) if gardee else ())
+
+
+def _garde_selon_contrat(suite):
+    """Oracle : le contrat §2.1 lu tel quel, epoque par epoque."""
+    epoques = [[None, ""]]
+    for lettre in suite:
+        if lettre in "+!":
+            epoques.append([lettre, ""])
+        else:
+            epoques[-1][1] += lettre
+    avant = epoques[0][1]
+    if any(genre == "!" and lignes for genre, lignes in epoques):  # regle 1
+        return False
+    if avant.count("S") > avant.count("M"):  # regle 3
+        return False
+    if "M" in avant:
+        return True
+    return any(  # regle 2
+        genre == "+" and set(lignes) & set("SMR") for genre, lignes in epoques
+    )
+
+
+def test_mb_toute_suite_courte_suit_le_contrat(rep):
+    modeles = {}
+    for lettre in "+!SMRo":
+        _poser(rep, b"")
+        _suite(rep, lettre)
+        (modeles[lettre],) = _lignes(rep)
+    ecarts = []
+    for longueur in range(5):
+        for suite in itertools.product("+!SMRo", repeat=longueur):
+            _poser(rep, b"".join(_rechainer([modeles[x] for x in suite])))
+            attendu = (_uuid(1),) if _garde_selon_contrat(suite) else ()
+            if _sous_memoire(rep)[0] != attendu:
+                ecarts.append("".join(suite))
+    assert ecarts == []
+
+
+@pytest.mark.parametrize("suite, gardee", [("+SM!+SM", True), ("+SM!o+SM", False)])
+@pytest.mark.parametrize("sens", ["decroissants", "egaux", "melanges"])
+def test_mb_les_epoques_suivent_le_journal_jamais_les_horodatages(
+    rep, suite, gardee, sens
+):
+    _suite(rep, suite)
+    lignes = _lignes(rep)
+    n = len(lignes)
+    rangs = {
+        "decroissants": range(n, 0, -1),
+        "egaux": [1] * n,
+        "melanges": [(i * 5) % 11 for i in range(1, n + 1)],
+    }[sens]
+    dates = [f"2026-12-27T{rang:02d}:00:00Z" for rang in rangs]
+    posees = [_modifier(x, t=t) for x, t in zip(lignes, dates, strict=True)]
+    _poser(rep, b"".join(_rechainer(posees)))
+    assert _sous_memoire(rep)[0] == ((_uuid(1),) if gardee else ())
+
+
+def test_mb_r4_une_ouverture_avec_memoire_non_ecrite_ecarte_a_tort_jamais_l_inverse(
+    rep,
+):
+    # La ligne `+` de la seconde session manque : l'epoque sans memoire continue.
+    _suite(rep, "+SM", _uuid(1))
+    _suite(rep, "!S", _uuid(2))
+    _suite(rep, "SM", _uuid(3))
+    assert _sous_memoire(rep)[0] == (_uuid(1),)
+    # L'ouverture suivante, ecrite, referme l'epoque.
+    _suite(rep, "+S", _uuid(4))
+    assert _sous_memoire(rep)[0] == (_uuid(4), _uuid(1))
+
+
+def test_mb_r5_la_forme_rendue_et_l_ordre_ne_changent_pas(rep):
+    _suite(rep, "SM", _uuid(1))
+    _suite(rep, "+S", _uuid(2))
+    _suite(rep, "+R", _uuid(3))
+    _suite(rep, "+S", _uuid(1))  # rouverte : redevient la plus recente
+    _suite(rep, "o", _uuid(2))  # une ligne ordinaire ne rouvre rien
+    ouvertes, oubliees, repere = _sous_memoire(rep)
+    assert ouvertes == (_uuid(1), _uuid(3), _uuid(2))
+    assert type(ouvertes) is tuple and type(oubliees) is frozenset
+    assert repere == reperer(rep, lire_attributs=avec_append)
+
+
+# --- M-b1, S4 : `erreur_interne` porte la session, sur une ligne de debut seule -----------
+
+DEBUTS_S4 = (
+    Evenement.DEBUT_SESSION,
+    Evenement.DEBUT_MEMOIRE,
+    Evenement.DEBUT_REPRISE,
+)
+
+
+def _erreurs_internes():
+    """Une ligne `erreur_interne` coherente, tous champs bornes a « - », par evenement
+    qui l'admet."""
+    lignes = {}
+    for evenement, classe, verdict in itertools.product(Evenement, CLASSES, VERDICTS):
+        jeu = (evenement, classe, verdict, MotifInterne.ERREUR_INTERNE)
+        if evenement not in lignes and _attendue(*jeu, empreinte_presente=False):
+            lignes[evenement] = _champs(*jeu, empreinte_presente=False)
+    return lignes
+
+
+def test_s4_erreur_interne_n_admet_que_la_session_et_sur_un_debut_seul(rep):
+    valeurs = [
+        ("session", _uuid(1)),
+        ("session", "0b5e-77"),
+        ("session", "h:" + "0" * 64),
+        ("appelant", APPELANT_PRINCIPAL),
+        ("outil", "Read"),
+        ("mode", "default"),
+        ("empreinte_entree", empreinte("x")),
+        ("tool_use_id", "toolu_01"),
+    ]
+    assert {c for c, _ in valeurs} == set(BORNES_ABSENTES)
+    lignes = _erreurs_internes()
+    assert set(DEBUTS_S4) < set(lignes) and len(lignes) >= 8
+    ecarts = []
+    for evenement, champs in lignes.items():
+        f = _poser(rep, b"")
+        ecrire(rep, _entree(**champs))  # l'ancienne forme, a « - », s'ecrit toujours
+        assert verifier_chaine(f) == 1, evenement
+        (modele,) = _lignes(rep)
+        for champ, valeur in valeurs:
+            attendue = champ == "session" and evenement in DEBUTS_S4
+            try:
+                _entree(**{**champs, champ: valeur})
+                construite = True
+            except ValueError:
+                construite = False
+            _poser(rep, _modifier(modele, **{champ: valeur}))
+            try:
+                relue = verifier_chaine(f) == 1
+            except JournalAltere:
+                relue = False
+            if (construite, relue) != (attendue, attendue):
+                ecarts.append((evenement, champ, valeur, construite, relue))
+    assert ecarts == []
+
+
+@pytest.mark.parametrize("evenement", DEBUTS_S4, ids=str)
+def test_s4_une_ancienne_ligne_sans_session_se_relit_et_ne_range_rien(rep, evenement):
+    ancienne = _entree(**_erreurs_internes()[evenement])
+    assert ancienne.session == ABSENT
+    _suite(rep, "+SM")
+    ecrire(rep, ancienne)
+    _suite(rep, "!")
+    ecrire(rep, ancienne)
+    assert _sous_memoire(rep)[0] == (_uuid(1),)
+    assert verifier_chaine(rep / FICHIER) == 6
+
+
+@pytest.mark.parametrize("evenement", DEBUTS_S4, ids=str)
+def test_s4_une_erreur_interne_range_sa_session_dans_son_epoque(rep, evenement):
+    ligne = _entree(**{**_erreurs_internes()[evenement], "session": _uuid(1)})
+    _suite(rep, "+")
+    ecrire(rep, ligne)
+    assert _sous_memoire(rep)[0] == (_uuid(1),)
+    _suite(rep, "!")
+    ecrire(rep, ligne)
+    _suite(rep, "+SMR")
+    assert _sous_memoire(rep)[0] == ()
+
+
+# --- M-b1 : ce qu'une version de retour doit savoir relire --------------------------------
+#
+# Un journal ecrit une fois par M-b1 (serie 1), fige : les deux `ouverture`, les quatre
+# `demande_memoire`, les trois debuts reussis puis en `erreur_interne` avec leur session.
+# Toute version installee ensuite, un retour arriere compris, doit le relire entier : un
+# journal en ajout seul ne se convertit pas.
+JOURNAL_MB = (
+    (Path(__file__).parent / "donnees" / "journal_mb.jsonl")
+    .read_bytes()
+    .splitlines(keepends=True)
+)
+
+
+def test_mb_retour_un_journal_neuf_se_relit_et_se_reecrit_octet_pour_octet(rep):
+    vues = {
+        (x["evenement"], x["motif"] == "erreur_interne", x["mode"])
+        for x in map(json.loads, JOURNAL_MB)
+    }
+    assert {m for e, _, m in vues if e == "ouverture"} == set(MODES_OUVERTURE_CONTRAT)
+    assert {m for e, _, m in vues if e == "demande_memoire"} == set(
+        MODES_DEMANDE_CONTRAT
+    )
+    debuts = {"debut_session", "debut_memoire", "debut_reprise"}
+    assert {(e, i) for e, i, _ in vues if e in debuts} == set(
+        itertools.product(debuts, (False, True))
+    )
+    f = _poser(rep, b"".join(JOURNAL_MB))
+    assert verifier_chaine(f) == len(JOURNAL_MB)
+    st = f.stat()
+    relues = relire_depuis(
+        rep,
+        Repere(st.st_dev, st.st_ino, 0),
+        maximum=2**20,
+        lire_attributs=avec_append,
+    )
+    f.write_bytes(b"")
+    for entree in relues:
+        ecrire(rep, entree)
+    assert _lignes(rep) == JOURNAL_MB

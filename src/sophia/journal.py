@@ -78,6 +78,14 @@ Une ligne `DEBUT_REPRISE` (hook `SessionStart` qui porte `--reprise`, registre
 `sophia-memoire-auto`, M-a) a la meme forme, a ses motifs et a ses `comptes` pres
 (`ComptesReprise`). Sa `session` est celle qui s'ouvre : ni la session dont vient
 l'extrait, ni sa date, ni rien de son texte.
+
+Deux lignes disent un etat de la memoire par leur seul `mode`, dans une liste fermee,
+sans `comptes` (registre `sophia-memoire-auto`, contrat M-b, §1). `OUVERTURE` : une
+session du moteur va s'ouvrir, avec ou sans memoire (`MODES_OUVERTURE`) ; elle ne porte
+aucune session, son identifiant n'existant pas encore. `DEMANDE_MEMOIRE` : ce que la
+personne a demande pour la session nommee (`MODES_DEMANDE_MEMOIRE`), intention revocable
+la ou `OUBLI` est l'execution ; ni texte ni empreinte du message, une phrase courte se
+devinant depuis son empreinte. Elles n'existent qu'en `VERSION`.
 """
 
 import fcntl
@@ -190,6 +198,30 @@ class Evenement(StrEnum):
     # conversation precedente injecte, ou pourquoi rien ne l'a ete (registre
     # `sophia-memoire-auto`, contrat M-a, B5).
     DEBUT_REPRISE = "debut_reprise"
+    # Le lancement d'une session de Sophia, avec ou sans memoire, hors de toute session
+    # du moteur (registre `sophia-memoire-auto`, contrat M-b, §1).
+    OUVERTURE = "ouverture"
+    # Une demande de la personne sur la memoire de la session en cours (meme contrat).
+    DEMANDE_MEMOIRE = "demande_memoire"
+
+
+# Le `mode` d'une ligne `OUVERTURE`.
+OUVERTURE_AVEC_MEMOIRE = "avec_memoire"
+OUVERTURE_SANS_MEMOIRE = "sans_memoire"
+MODES_OUVERTURE = frozenset({OUVERTURE_AVEC_MEMOIRE, OUVERTURE_SANS_MEMOIRE})
+# Le `mode` d'une ligne `DEMANDE_MEMOIRE`.
+DEMANDE_CONFIDENTIEL = "confidentiel"
+DEMANDE_CONFIDENTIEL_ANNULE = "confidentiel_annule"
+DEMANDE_OUBLI = "oubli"
+DEMANDE_OUBLI_ANNULE = "oubli_annule"
+MODES_DEMANDE_MEMOIRE = frozenset(
+    {
+        DEMANDE_CONFIDENTIEL,
+        DEMANDE_CONFIDENTIEL_ANNULE,
+        DEMANDE_OUBLI,
+        DEMANDE_OUBLI_ANNULE,
+    }
+)
 
 
 # Ce que le journal consigne hors de la politique. Aucune valeur ne recoupe celles de
@@ -244,6 +276,10 @@ class MotifInterne(StrEnum):
 
 APRES_COUP = frozenset({Evenement.APRES_OUTIL, Evenement.ECHEC_OUTIL})
 REFUS_FIXES = frozenset({Evenement.DEMANDE_PERMISSION, Evenement.CHANGEMENT_CONFIG})
+# Les lignes qu'un hook `SessionStart` du profil de Sophia ecrit.
+_DEBUTS = frozenset(
+    {Evenement.DEBUT_SESSION, Evenement.DEBUT_MEMOIRE, Evenement.DEBUT_REPRISE}
+)
 # Motifs d'une ligne `DEBUT_SESSION`, `None` : sorties injectees.
 MOTIFS_DEBUT_SESSION = frozenset(
     {
@@ -310,6 +346,8 @@ _EVENEMENTS_APRES_V2 = frozenset(
         Evenement.OUBLI,
         Evenement.DEBUT_MEMOIRE,
         Evenement.DEBUT_REPRISE,
+        Evenement.OUVERTURE,
+        Evenement.DEMANDE_MEMOIRE,
     }
 )
 
@@ -430,7 +468,7 @@ def _coherente(entree: Entree) -> bool:
     interne. Ailleurs : un `Verdict` ; motif present pour un refus et lui seul ;
     `REGLE_FIXE` seulement sur les refus fixes, et `SANS_OBJET` avec lui seul ; un
     refus fixe n'est jamais qu'un refus. `ERREUR_INTERNE` : tous les champs bornes
-    `ABSENT`. Debut de session : `CONSTATE`, `SANS_OBJET`, un motif de
+    `ABSENT`, sauf la `session` d'un debut (`_DEBUTS`), s'il l'a validee. Debut de session : `CONSTATE`, `SANS_OBJET`, un motif de
     `MOTIFS_DEBUT_SESSION`, et une empreinte d'entree (celle du texte injecte) si et
     seulement si le motif est absent ; ni outil ni identifiant d'appel ; le principal
     de Sophia, sauf sur `ERREUR_INTERNE`, que le crochet ecrit au principal recu
@@ -445,14 +483,20 @@ def _coherente(entree: Entree) -> bool:
     Debut de memoire, debut de reprise : comme un debut de session, a leurs motifs
     pres (`MOTIFS_DEBUT_MEMOIRE`, `MOTIFS_DEBUT_REPRISE`) ; `_MOTIFS_MEMOIRE` et
     `_MOTIFS_REPRISE` chacun sur le sien seul ; des `comptes` de leur forme
-    (`_COMPTES_DE`) si et seulement si le motif est absent. Tout autre evenement :
+    (`_COMPTES_DE`) si et seulement si le motif est absent. Ouverture, demande sur la
+    memoire : `CONSTATE`, `SANS_OBJET`, motif absent, `erreur` `ABSENT` (jamais `None`),
+    le principal de Sophia, un `mode` de leur liste ; l'ouverture sans session ni
+    appelant, la demande avec une `SESSION_COMPLETE` et l'appelant
+    `APPELANT_PRINCIPAL` ; le reste `ABSENT`. Tout autre evenement :
     `comptes` `None`, et `erreur` `ABSENT` (ou `None`, ligne d'avant la cle).
     """
     forme = _COMPTES_DE.get(entree.evenement) if entree.motif is None else None
     if type(entree.comptes) is not (type(None) if forme is None else forme):
         return False
     if entree.motif is MotifInterne.ERREUR_INTERNE and any(
-        getattr(entree, champ) != ABSENT for champ in _CHAMPS_BORNES
+        getattr(entree, champ) != ABSENT
+        for champ in _CHAMPS_BORNES
+        if champ != "session" or entree.evenement not in _DEBUTS
     ):
         return False
     if entree.evenement is Evenement.OUBLI:
@@ -466,6 +510,30 @@ def _coherente(entree: Entree) -> bool:
             and entree.appelant == ABSENT
             and entree.outil == ABSENT
             and entree.mode == ABSENT
+            and entree.empreinte_entree == ABSENT
+            and entree.tool_use_id == ABSENT
+        )
+    if entree.evenement in (Evenement.OUVERTURE, Evenement.DEMANDE_MEMOIRE):
+        if entree.evenement is Evenement.OUVERTURE:
+            attribuee = (
+                entree.session == ABSENT
+                and entree.appelant == ABSENT
+                and entree.mode in MODES_OUVERTURE
+            )
+        else:
+            attribuee = (
+                SESSION_COMPLETE.fullmatch(entree.session) is not None
+                and entree.appelant == APPELANT_PRINCIPAL
+                and entree.mode in MODES_DEMANDE_MEMOIRE
+            )
+        return (
+            attribuee
+            and entree.verdict is Constat.CONSTATE
+            and entree.classe is SansObjet.SANS_OBJET
+            and entree.motif is None
+            and entree.erreur == ABSENT
+            and entree.principal == AGENT_PRINCIPAL
+            and entree.outil == ABSENT
             and entree.empreinte_entree == ABSENT
             and entree.tool_use_id == ABSENT
         )
@@ -716,7 +784,7 @@ def _relire(ligne: bytes) -> tuple[int, str, Entree] | None:
     `_EVENEMENTS_APRES_V1`, `_EVENEMENTS_APRES_V2`). Une ligne de
     `VERSION_SANS_ERREUR` n'a ni la cle `erreur`, ni un evenement venu apres elle
     (`_EVENEMENTS_APRES_V2` : `arret_en_erreur`, `oubli`, `debut_memoire`,
-    `debut_reprise`). Une ligne `debut_memoire` ou `debut_reprise` de `VERSION` a les
+    `debut_reprise`, `ouverture`, `demande_memoire`). Une ligne `debut_memoire` ou `debut_reprise` de `VERSION` a les
     cles de `CLES_MEMOIRE`.
     """
     try:
@@ -883,11 +951,35 @@ def _ouvrir(
     return descripteur
 
 
+def _verrouiller_exclusif(descripteur: int, attente: float | None) -> None:
+    """Verrou exclusif sur `descripteur` : sans borne si `attente` est `None`, sinon
+    `JournalIndisponible` apres `attente` secondes.
+
+    Sous une borne, un essai sans attendre tous les `_PAS_VERROU_S` : des ecrivains qui
+    se passent le verrou sans trou peuvent la consommer entiere, la ou une prise
+    bloquante aurait sa place dans la file (`_verrouiller_partage`).
+    """
+    if attente is None:
+        fcntl.flock(descripteur, fcntl.LOCK_EX)
+        return
+    echeance = time.monotonic() + attente
+    while True:
+        try:
+            fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= echeance:
+                raise JournalIndisponible("verrou du journal non obtenu") from None
+            time.sleep(_PAS_VERROU_S)
+        else:
+            return
+
+
 def ecrire(
     repertoire: Path,
     entree: Entree,
     *,
     lire_attributs: LireAttributs = lire_attributs_fd,
+    attente: float | None = None,
 ) -> None:
     """Ajoute `entree` au journal de `repertoire`, chainee a la derniere ligne.
 
@@ -895,7 +987,8 @@ def ecrire(
     descripteur ouvert par `lire_attributs` (`lire_attributs_fd` ; un autre ne sert
     qu'aux bancs) : absent ou illisible, `JournalIndisponible`. Puis, sous verrou
     exclusif : relire la queue, calculer `prec`, un seul `write`, `fsync`. Le verrou
-    attend sans borne : l'echeance est celle de l'appelant. Ni le repertoire ni le
+    attend sans borne : l'echeance est celle de l'appelant, ou `attente` secondes si
+    elle est donnee (un appelant sans echeance, `lanceur.executer`). Ni le repertoire ni le
     fichier ne sont crees : un fichier absent est `JournalIndisponible`.
 
     `JournalIndisponible` si quoi que ce soit manque. Ce qui est alors ecrit : rien
@@ -921,7 +1014,7 @@ def ecrire(
     if probleme is not None:
         raise JournalIndisponible(probleme)
     try:
-        fcntl.flock(descripteur, fcntl.LOCK_EX)
+        _verrouiller_exclusif(descripteur, attente)
         prec = _queue(descripteur, os.fstat(descripteur).st_size)
         ligne = _ligne(entree, prec)
         if len(ligne) > LIGNE_MAX:
@@ -1339,43 +1432,65 @@ def sessions_sous_memoire(
     """Les sessions toujours ouvertes sous `--memoire`, la plus recemment ouverte
     d'abord, celles qu'une ligne `oubli` designe, et le `Repere` de cette lecture.
 
-    Une session est ouverte sous `--memoire` si une ligne `debut_memoire` porte son
-    identifiant complet (`SESSION_COMPLETE`), sauf si la ligne dit que l'appelant n'est
-    pas Sophia (`APPELANT_INCONNU`) ; un echec de la relecture des souvenirs compte.
-    Est ecartee une session qui a plus de lignes `debut_session` que de lignes
-    `debut_memoire` : une de ses ouvertures (`/resume`) s'est faite sous
-    `--sans-memoire`, ou le hook des sorties est rendu sans celui des souvenirs, et
-    rien ne dit quels textes en viennent (registre `sophia-memoire-auto`, H1). Toute ligne compte, quel que soit
-    son motif.
+    Une epoque va d'une ligne `ouverture` a la suivante, dans l'ordre du journal, jamais
+    celui des horodatages (registre `sophia-memoire-auto`, contrat M-b, §2.1). Une
+    session est ecartee si une seule de ses lignes, au principal de Sophia, tombe dans
+    une epoque `OUVERTURE_SANS_MEMOIRE` : rien ne dit quels textes en viennent. Dans une
+    epoque `OUVERTURE_AVEC_MEMOIRE`, une ligne de debut quelconque (`_DEBUTS`) suffit a
+    l'admettre : une `debut_memoire` manquante (hook tue, echeance) n'ecarte rien.
 
-    Ce solde a deux limites (registre, F1), une ligne manquante (hook tue, echeance) ou
-    sans session (`ERREUR_INTERNE`) n'etant jamais rattrapee. Une `debut_memoire` manquante
-    ecarte une session saine, et durablement : chaque ouverture complete ulterieure
-    ajoute une ligne de chaque, le solde reste positif. Une `debut_session` manquante ne
-    se voit pas : sous `--sans-memoire`, cette ouverture passe inapercue ; sous
-    `--memoire`, elle laisse un credit qui en masque une autre, faite sous
-    `--sans-memoire`, et les textes de celle-ci peuvent etre rendus.
+    Avant la premiere `ouverture`, et sur ces lignes seulement, le solde (H1) : une
+    session n'est admise que par une ligne `debut_memoire`, et ecartee, pour la suite
+    aussi, si elle y a plus de lignes `debut_session` que de lignes `debut_memoire`.
+    Ses deux limites y restent (F1) : une `debut_memoire` manquante ecarte une session
+    saine, une `debut_session` manquante peut masquer une ouverture `--sans-memoire`.
 
-    L'ordre est celui de la derniere de ces lignes, donc celui du journal, jamais celui
-    des horodatages. Un seul parcours, meme regle, memes controles et memes exceptions
-    que `sessions_oubliees` ; `attente` : celle du verrou partage.
+    Partout, une ligne n'admet que l'identifiant complet qu'elle porte
+    (`SESSION_COMPLETE`), et jamais si l'appelant n'est pas Sophia
+    (`APPELANT_INCONNU`) ; tout autre motif d'echec compte comme un succes.
+
+    Residus : une session avec memoire, reprise sous `--sans-memoire` tous hooks tues,
+    n'y laisse aucune ligne et reste admise. Une ouverture que rien n'a consignee tombe
+    dans l'epoque precedente : `lanceur.executer` refuse de lancer `--sans-memoire` sans
+    sa ligne, mais un lanceur d'avant ces lignes n'en ecrit pas.
+
+    L'ordre est celui de la derniere ligne qui admet la session. Un seul parcours,
+    memes controles et memes exceptions que `sessions_oubliees` ; `attente` : celle du
+    verrou partage.
     """
     ouvertes: dict[str, None] = {}
     oubliees: set[str] = set()
-    # Lignes `debut_session` moins lignes `debut_memoire`, par session. Seul le total
-    # compte : les deux hooks d'une ouverture ecrivent dans un ordre quelconque.
+    ecartees: set[str] = set()
+    # Le `mode` de la derniere ligne `ouverture`, `None` avant la premiere.
+    epoque: str | None = None
+    # Lignes `debut_session` moins lignes `debut_memoire`, par session, avant la premiere
+    # `ouverture`. Seul le total compte : les deux hooks d'une ouverture ecrivent dans un
+    # ordre quelconque.
     sans_memoire: dict[str, int] = {}
 
     def voir(entree: Entree) -> None:
-        if entree.evenement is Evenement.DEBUT_SESSION:
-            sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) + 1
-        elif entree.evenement is Evenement.DEBUT_MEMOIRE:
-            sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) - 1
+        nonlocal epoque
+        if entree.evenement is Evenement.OUVERTURE:
+            epoque = entree.mode
+            return
         if entree.evenement is Evenement.OUBLI:
             oubliees.add(entree.session)
-        elif (
-            entree.evenement is Evenement.DEBUT_MEMOIRE
-            and entree.motif is not Motif.APPELANT_INCONNU
+            return
+        if epoque is None:
+            if entree.evenement is Evenement.DEBUT_SESSION:
+                sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) + 1
+            if entree.evenement is not Evenement.DEBUT_MEMOIRE:
+                return
+            sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) - 1
+        elif entree.principal != AGENT_PRINCIPAL:
+            return
+        elif epoque != OUVERTURE_AVEC_MEMOIRE:
+            ecartees.add(entree.session)
+            return
+        elif entree.evenement not in _DEBUTS:
+            return
+        if (
+            entree.motif is not Motif.APPELANT_INCONNU
             and SESSION_COMPLETE.fullmatch(entree.session) is not None
         ):
             # Retiree puis remise : une session reprise redevient la plus recente.
@@ -1385,7 +1500,11 @@ def sessions_sous_memoire(
     repere = _parcourir(
         _ouvrir_relecture(repertoire, lire_attributs), horloge, voir, attente
     )
-    gardees = tuple(s for s in reversed(ouvertes) if sans_memoire[s] <= 0)
+    gardees = tuple(
+        s
+        for s in reversed(ouvertes)
+        if s not in ecartees and sans_memoire.get(s, 0) <= 0
+    )
     return gardees, frozenset(oubliees), repere
 
 
