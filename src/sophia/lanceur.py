@@ -5,8 +5,9 @@ Deux repertoires d'execution : celui de Sophia, ou le moteur est lance, et celui
 Lecteur, qui porte son profil et la boite d'entree (registre V0-2b2b, D5, D11). Le
 magasin et les sorties vivent hors des deux. Les verifications et la construction de
 la commande n'ecrivent rien : seuls `prendre_verrou`, `ecrire_profil`,
-`ecrire_profil_lecteur`, `preparer_repertoire_prive`, `preparer_journal`,
-`lire_version_moteur` (qui lance le moteur) et `executer` ont un effet.
+`ecrire_profil_lecteur`, `remettre_settings`, `preparer_repertoire_prive`,
+`preparer_journal`, `lire_version_moteur` (qui lance le moteur) et `executer` ont un
+effet.
 """
 
 import argparse
@@ -32,7 +33,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import NoReturn, TextIO
+from typing import IO, NoReturn
 
 from sophia.agents import (
     AGENT_PRINCIPAL,
@@ -62,7 +63,6 @@ from sophia.rendu_claude_code import (
     MODULE_CROCHET,
     ProfilRendu,
     rendre_profil,
-    rendre_settings_utilisateur,
 )
 from sophia.repertoires import (
     ACCES_TIERS,
@@ -108,6 +108,8 @@ TAILLE_MAX_LUE = 16 * 2**20
 # seul.
 TAILLE_MAX_VALEURS_ET_STYLE = 16384
 MOTEUR = "claude"
+# Le seul argument que le lanceur sache transmettre au moteur, sur option du meme nom.
+OPTION_REMOTE_CONTROL = "--remote-control"
 # La seule version acceptee : la derniere mesuree sur la VM (2026-11-10). Une autre,
 # superieure comprise, arrete tout lancement : le comportement de `onFailure`, des
 # crochets et des reglages geres n'est garanti que par la mesure. Mise a jour du
@@ -133,6 +135,15 @@ ATTENTE_CONFIG_S = 5.0
 # notres et n'est jamais retire, pas plus que les temporaires d'avant ce prefixe.
 PREFIXE_SETTINGS = ".sophia-settings-"
 _TEMPORAIRE_SETTINGS = re.compile(r"\.sophia-settings-[a-z0-9_]{8}", re.ASCII)
+# Ce que portait un settings.json ecarte du profil, garde a cote de lui
+# (`_garder_ecart`) : `.1` est la plus recente. Hors du motif `_TEMPORAIRE_SETTINGS`,
+# jamais balaye. Le moteur ne les lit pas comme reglages : ni les crochets ni l'`env`
+# d'une copie ne prennent effet, en `-p` comme en session (mesure le 2026-12-24,
+# 2.1.322, faux serveur, hors VM ; les memes dans settings.json, si).
+PREFIXE_ECARTES = "sophia-reglages-ecartes."
+NOMBRE_ECARTES = 10
+# Au-dela, la copie est tronquee : elle sert a comprendre, pas a etre remise.
+TAILLE_MAX_ECARTE = 2**20
 SORTIE_VERSION_MAX = 256
 
 ENVIRONNEMENT_CONSERVE = frozenset(
@@ -700,18 +711,65 @@ def _apercu_json(valeur: object) -> str:
     return texte if len(texte) <= 60 else f"{texte[:57]}..."
 
 
+def _regulier_prive(etat: os.stat_result) -> bool:
+    """Un fichier tel que `mkstemp` le cree : regulier, au compte, 0600, un seul nom."""
+    return (
+        stat.S_ISREG(etat.st_mode)
+        and etat.st_uid == os.geteuid()
+        and stat.S_IMODE(etat.st_mode) == 0o600
+        and etat.st_nlink == 1
+    )
+
+
+def _lire_settings(fichier: Path) -> bytes | None:
+    """Les octets du settings.json `fichier`, au plus `TAILLE_MAX_ECARTE`, sans les
+    decoder ; `None` s'il est absent. N'ecrit rien.
+
+    `LancementRefuse` si ce n'est pas un fichier ordinaire du compte : lien symbolique
+    (jamais suivi), autre type, autre proprietaire, ou illisible par le compte. Mode et
+    nombre de noms ne comptent pas : la remise pose un fichier neuf, en 0600, et ne
+    touche ni aux droits ni au contenu de l'ancien."""
+    illisible = (
+        f"reglages illisibles : {fichier} ; donner un config dir dedie a Sophia, ou "
+        "deplacer ce fichier s'il ne sert a aucun compte (le lancement le recree)"
+    )
+    try:
+        descripteur = os.open(
+            fichier, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as erreur:
+        if erreur.errno == errno.ELOOP:
+            raise LancementRefuse(f"lien symbolique : {fichier}") from erreur
+        raise LancementRefuse(illisible) from erreur
+    try:
+        etat = os.fstat(descripteur)
+        if not stat.S_ISREG(etat.st_mode):
+            raise LancementRefuse(illisible)
+        if etat.st_uid != os.geteuid():
+            raise LancementRefuse(f"reglages d'un autre compte : {fichier}")
+        with open(descripteur, "rb", closefd=False) as entree:
+            return entree.read(TAILLE_MAX_ECARTE)
+    except (OSError, MemoryError) as erreur:
+        raise LancementRefuse(illisible) from erreur
+    finally:
+        os.close(descripteur)
+
+
 def verifier_config_dir(
-    config_dir: Path, *, execution: Path, lecteur: Path, depot: Path, settings: str
+    config_dir: Path, *, execution: Path, lecteur: Path, depot: Path
 ) -> Path:
     """Rend `config_dir` resolu, ou leve `LancementRefuse`. N'ecrit rien.
 
     Il porte les transcriptions et les identifiants : il ne recoupe ni `execution` ni
     `lecteur`, les repertoires d'execution des deux sessions, deja resolus, ni `depot`.
     Il ne porte rien qui ajouterait du contexte, des capacites ou des serveurs MCP au
-    profil, et le groupe et les autres n'y ecrivent pas. Un settings.json different de `settings` est refuse plutot
-    qu'ecrase ou fusionne : c'est peut-etre celui d'un compte en service, et ses
-    reglages n'ont pas a entrer dans le profil. Etre sous le home n'est ni exige ni
-    refuse.
+    profil, et le groupe et les autres n'y ecrivent pas. Un settings.json qui n'est pas
+    un fichier ordinaire du compte est refuse (`_lire_settings`) ; son contenu n'est pas
+    juge ici : different du profil, il est remis avant tout lancement du moteur, l'ancien
+    garde a cote (`ecrire_profil`, `remettre_settings` ; decision de la personne du
+    2026-12-23). Etre sous le home n'est ni exige ni refuse.
     """
     resolu = _resoudre(config_dir)
     _exiger_disjoint(resolu, (execution, lecteur, _resoudre(depot)))
@@ -725,22 +783,7 @@ def verifier_config_dir(
             raise LancementRefuse(f"extensions interdites : {resolu / nom}")
     _exiger_sans_mcp(resolu / ETAT_UTILISATEUR)
     _exiger_sans_etat_historique(resolu / ETAT_HISTORIQUE)
-    fichier = resolu / SETTINGS_UTILISATEUR
-    if _present(fichier):
-        try:
-            existant = _lire_regulier(fichier)
-        except (OSError, ValueError, MemoryError) as erreur:
-            raise LancementRefuse(
-                f"reglages illisibles : {fichier} ; donner un config dir dedie a "
-                "Sophia, ou deplacer ce fichier s'il ne sert a aucun compte "
-                "(le lancement le recree)"
-            ) from erreur
-        if existant != settings:
-            raise LancementRefuse(
-                f"reglages differents du profil : {fichier} ; donner un config dir "
-                "dedie a Sophia, ou deplacer ce fichier s'il ne sert a aucun compte "
-                "(le lancement le recree)"
-            )
+    _lire_settings(resolu / SETTINGS_UTILISATEUR)
     return resolu
 
 
@@ -1028,7 +1071,9 @@ def construire_environnement(
     return {**conserve, **ENVIRONNEMENT_IMPOSE, "CLAUDE_CONFIG_DIR": str(config_dir)}
 
 
-def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
+def construire_commande(
+    environnement: Mapping[str, str], *, remote_control: bool = False
+) -> tuple[str, ...]:
     """Le moteur en chemin absolu et resolu, trouve par le PATH de `environnement`.
 
     N'ecrit rien. Le chemin rendu est celui de `os.path.realpath` (liens suivis,
@@ -1041,7 +1086,12 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     entree relative : `execvpe` essaierait une entree vide dans le repertoire
     courant (mesure le 2026-11-07, PATH ":/nonexistent"), soit le repertoire
     d'execution. Une entree absolue inscriptible par un tiers n'est pas detectee.
-    Aucun argument transmis : une option pourrait defaire les reglages rendus.
+
+    Aucun argument transmis, sauf `OPTION_REMOTE_CONTROL` si `remote_control` : une
+    option pourrait defaire les reglages rendus. Le moteur la declare
+    `--remote-control [name]` et prend pour nom l'argument qui suit (mesure le
+    2026-12-23 sur 2.1.322, hors VM : `--remote-control mcp --help` rend l'aide
+    generale, pas celle de `mcp`) : elle reste en dernier, et aucun nom n'est transmis.
 
     Les refus ne citent pas le PATH : il vient de l'environnement de l'appelant et
     peut porter des octets que stderr ne rendrait pas tels quels.
@@ -1052,7 +1102,8 @@ def construire_commande(environnement: Mapping[str, str]) -> tuple[str, ...]:
     moteur = shutil.which(MOTEUR, path=chemin)
     if moteur is None:
         raise LancementRefuse(f"{MOTEUR} introuvable dans le PATH")
-    return (os.path.realpath(moteur),)
+    options = (OPTION_REMOTE_CONTROL,) if remote_control else ()
+    return (os.path.realpath(moteur), *options)
 
 
 class VerrouTenu(LancementRefuse):
@@ -1228,17 +1279,6 @@ class Balayage:
     liste_en_echec: bool = False
 
 
-def _orphelin_settings(etat: os.stat_result) -> bool:
-    """Un temporaire tel que `mkstemp` le cree : fichier regulier du compte, 0600,
-    un seul nom. Tout le reste est laisse en place."""
-    return (
-        stat.S_ISREG(etat.st_mode)
-        and etat.st_uid == os.geteuid()
-        and stat.S_IMODE(etat.st_mode) == 0o600
-        and etat.st_nlink == 1
-    )
-
-
 def balayer_settings_orphelins(repertoire: int) -> Balayage:
     """Retire de `repertoire` (descripteur, sous le verrou du config dir) les
     temporaires laisses par un `_ecrire_settings` interrompu.
@@ -1247,7 +1287,7 @@ def balayer_settings_orphelins(repertoire: int) -> Balayage:
     SIGKILL pendant l'ecriture (registre `sophia-banc-ecrivains-fd`, passe adverse 1,
     mesure du relecteur, non refaite ici). Retire : une entree directe nommee
     exactement `_TEMPORAIRE_SETTINGS` qui, vue par `lstat`, verifie
-    `_orphelin_settings`. Aucune recursion, aucun lien suivi ; liste, `stat` et
+    `_regulier_prive` ; le reste est laisse en place. Aucune recursion, aucun lien suivi ; liste, `stat` et
     `unlink` passent par le descripteur (`dir_fd`). Le temporaire d'un autre
     lancement en vol n'est pas vu : il tient le meme verrou (`ecrire_profil`).
 
@@ -1270,7 +1310,7 @@ def balayer_settings_orphelins(repertoire: int) -> Balayage:
         if not _TEMPORAIRE_SETTINGS.fullmatch(nom):
             continue
         try:
-            if not _orphelin_settings(
+            if not _regulier_prive(
                 os.stat(nom, dir_fd=repertoire, follow_symlinks=False)
             ):
                 continue
@@ -1302,8 +1342,10 @@ def _avertir_config_dir(texte: str) -> None:
         pass
 
 
-def avertir_balayage(balayage: Balayage) -> None:
-    """Sur stderr, une ligne si des temporaires ont ete retires, puis une si le
+def avertir_balayage(
+    balayage: Balayage, avertir: Callable[[str], object] = _avertir_config_dir
+) -> None:
+    """Par `avertir` (stderr), une ligne si des temporaires ont ete retires, puis une si le
     balayage a des echecs ; le lancement continue. La ligne de retrait est ecrite
     des que le bilan rendu compte un retrait ; elle est muette si le balayage ou
     l'ecriture de la ligne est interrompu (KeyboardInterrupt : le bilan n'est
@@ -1312,19 +1354,17 @@ def avertir_balayage(balayage: Balayage) -> None:
     temporaires du motif sont concernes.
     Une liste en echec a son propre libelle : aucun retrait n'a ete tente."""
     if balayage.retires:
-        _avertir_config_dir(
-            f"{balayage.retires} {PREFIXE_SETTINGS}* orphelin(s) retire(s)"
-        )
+        avertir(f"{balayage.retires} {PREFIXE_SETTINGS}* orphelin(s) retire(s)")
     if not balayage.echecs:
         return
     code = balayage.premier_errno
     nom = errno.errorcode.get(code, str(code)) if code is not None else "inconnu"
     if balayage.liste_en_echec:
-        _avertir_config_dir(
+        avertir(
             f"liste en echec, aucun {PREFIXE_SETTINGS}* orphelin retire, errno {nom}"
         )
         return
-    _avertir_config_dir(
+    avertir(
         f"{balayage.echecs} echec(s) au retrait des {PREFIXE_SETTINGS}* orphelins,"
         f" premier errno {nom}"
     )
@@ -1360,7 +1400,7 @@ def _prive(chemin: str, drapeaux: int) -> int:
     return os.open(chemin, drapeaux, 0o600)
 
 
-def _ecrire_sur_disque(sortie: TextIO, contenu: str) -> None:
+def _ecrire_sur_disque(sortie: IO, contenu: str | bytes) -> None:
     sortie.write(contenu)
     sortie.flush()
     os.fsync(sortie.fileno())
@@ -1393,11 +1433,13 @@ def _remplacer_profil(execution: Path, fichiers: Mapping[PurePosixPath, str]) ->
     _retirer(ancien)
 
 
-def _ecrire_settings(fichier: Path, contenu: str) -> None:
+def _ecrire_settings(fichier: Path, contenu: str | bytes) -> None:
     """Ecrit `fichier` d'un bloc, par un temporaire `PREFIXE_SETTINGS` du meme
     repertoire. Seul ecrivain de ces temporaires ; appele sous le verrou du config
-    dir (`ecrire_profil`), qui retire avant lui ceux qu'un lancement interrompu a
-    laisses (`balayer_settings_orphelins`)."""
+    dir (`ecrire_profil`, `remettre_settings`), pour settings.json comme pour la copie
+    d'un contenu ecarte, en octets. `ecrire_profil` retire avant lui ceux qu'un
+    lancement interrompu a laisses (`balayer_settings_orphelins`)."""
+    mode, encodage = ("w", "utf-8") if isinstance(contenu, str) else ("wb", None)
     descripteur, temporaire = tempfile.mkstemp(
         prefix=PREFIXE_SETTINGS, dir=fichier.parent
     )
@@ -1406,7 +1448,7 @@ def _ecrire_settings(fichier: Path, contenu: str) -> None:
         # creation du FileIO le ferme deja (mesure le 2026-11-22, codec inconnu, CPython 3.14) :
         # le refermer pourrait toucher un numero reutilise.
         try:
-            with open(descripteur, "w", encoding="utf-8", closefd=False) as sortie:
+            with open(descripteur, mode, encoding=encodage, closefd=False) as sortie:
                 _ecrire_sur_disque(sortie, contenu)
         except BaseException:
             # Une erreur de close ne masque pas l'origine.
@@ -1420,6 +1462,96 @@ def _ecrire_settings(fichier: Path, contenu: str) -> None:
         raise
 
 
+def _garder_ecart(config_dir: Path, contenu: bytes) -> Path:
+    """Garde `contenu`, celui d'un settings.json ecarte du profil, dans le config dir, et
+    rend le chemin de la copie : `PREFIXE_ECARTES` et `1`, en 0600. Sous le verrou du
+    config dir. Un repertoire sous un nom de copie ne compte pas parmi les rangs : la
+    copie prend alors le premier autre. Aucun rang : `LancementRefuse`, rien d'ecrit.
+
+    Les copies precedentes reculent d'un rang jusqu'au premier rang libre ; sans rang
+    libre, la plus ancienne des `NOMBRE_ECARTES` est perdue. Un contenu egal a la
+    derniere copie la remplace sans rien decaler : le moteur reecrit parfois les memes
+    cles a chaque session, elles chasseraient les autres copies.
+
+    Une copie plutot qu'un renommage : settings.json reste en place jusqu'a ce que
+    `_ecrire_settings` le remplace d'un bloc, il ne manque a aucun instant. Interrompu
+    entre les deux, l'ecart est toujours la et le lancement suivant recommence."""
+    noms = [
+        config_dir / f"{PREFIXE_ECARTES}{rang}" for rang in range(1, NOMBRE_ECARTES + 1)
+    ]
+    copies = [nom for nom in noms if nom.is_symlink() or not nom.is_dir()]
+    if not copies:
+        raise LancementRefuse(
+            f"reglages ecartes impossibles a garder : {noms[0]} a .{NOMBRE_ECARTES} sont "
+            "tous des repertoires ; en deplacer un, puis relancer"
+        )
+    derniere = None
+    with contextlib.suppress(LancementRefuse):
+        derniere = _lire_settings(copies[0])
+    if derniere != contenu:
+        libre = next(
+            (i for i, copie in enumerate(copies) if not _present(copie)),
+            len(copies) - 1,
+        )
+        for i in range(libre, 0, -1):
+            os.replace(copies[i - 1], copies[i])
+    _ecrire_settings(copies[0], contenu)
+    return copies[0]
+
+
+def remettre_settings(config_dir: Path, settings: str) -> Path | None:
+    """Remet `settings` dans le settings.json de `config_dir` s'il en differe, quel que
+    soit son contenu, et rend le chemin de la copie de l'ancien (`_garder_ecart`).
+    `None` : rien n'a ete ecrit, le fichier est egal a `settings` ou absent ; absent, il
+    n'est pas cree.
+
+    Pour le Lecteur, dont l'appelant compare ensuite. Egal ou absent : aucun verrou.
+    Sinon sous le verrou du config dir (`LancementRefuse` s'il est tenu a l'echeance),
+    le fichier relu sous lui. `LancementRefuse` aussi pour un fichier que
+    `_lire_settings` refuse, `OSError` si une ecriture echoue. Aucune ecriture sur
+    stderr : le verrou du Lecteur est tenu (`reprise`, `declenchement`).
+
+    Une session de Sophia peut tourner sur ce config dir (mesure le 2026-12-24, 2.1.322,
+    faux serveur, hors VM) : son crochet refuse le changement (`changement_config`), elle
+    garde le modele choisi, et son choix suivant reecrit aussi les precedents, que la
+    remise suivante ecarte de nouveau.
+    Le moteur ne prend pas ce verrou : ce qu'il ecrit entre la relecture et le
+    remplacement est perdu, copie comprise."""
+    fichier = config_dir / SETTINGS_UTILISATEUR
+    egaux = (None, settings.encode())
+    if _lire_settings(fichier) in egaux:
+        return None
+    copie = None
+    verrou = verrouiller_config_dir(config_dir, attente=ATTENTE_CONFIG_S)
+    try:
+        ancien = _lire_settings(fichier)
+        if ancien not in egaux:
+            copie = _garder_ecart(config_dir, ancien)
+            _ecrire_settings(fichier, settings)
+    except BaseException as erreur:
+        _fermer_sans_masquer(verrou, erreur)
+        raise
+    os.close(verrou)
+    return copie
+
+
+def _exiger_settings(config_dir: Path, settings: str) -> None:
+    """`LancementRefuse` si le settings.json de `config_dir` n'est pas `settings`, octet
+    pour octet. Une ecriture posterieure a cette lecture n'est pas vue : le moteur lit
+    le fichier lui-meme, plus tard."""
+    fichier = config_dir / SETTINGS_UTILISATEUR
+    if _lire_settings(fichier) != settings.encode():
+        raise LancementRefuse(
+            f"reglages changes pendant le lancement : {fichier} ; relancer"
+        )
+
+
+def _avertir_ecart(copie: Path | None, avertir: Callable[[str], object]) -> None:
+    """Une ligne si settings.json differait du profil : ou est la copie, rien d'elle."""
+    if copie is not None:
+        avertir(f"reglages differents du profil, non conserves ; copie : {copie}")
+
+
 def _fermer_aux_tiers(repertoire: Path) -> None:
     """Retire au groupe et aux autres ce que `repertoire` leur laisse en lecture.
 
@@ -1431,7 +1563,13 @@ def _fermer_aux_tiers(repertoire: Path) -> None:
         os.chmod(repertoire, mode & ~ACCES_TIERS)
 
 
-def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> None:
+def ecrire_profil(
+    execution: Path,
+    config_dir: Path,
+    profil: ProfilRendu,
+    *,
+    avertir: Callable[[str], object] = _avertir_config_dir,
+) -> None:
     """Ecrit le profil de Sophia, sous le verrou.
 
     Le repertoire de profil est refait de zero : sans cela, un fichier d'agent retire des definitions ou un reglage local pose
@@ -1443,12 +1581,18 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
     de refaire le profil, de retirer les temporaires orphelins puis d'ecrire
     settings.json. Verrou refuse : `LancementRefuse`, profil et settings.json intacts
     (seuls le config dir cree s'il manque et ses droits fermes aux tiers ont change).
-    Temporaires retires, balayage en echec : une ligne chacun sur stderr
-    (`avertir_balayage`), ecrite apres la liberation du verrou ; l'ecriture a lieu. Liberation en echec apres l'ecriture :
-    une ligne sur stderr, le lancement continue.
+    Un settings.json au contenu autre que le profil est garde a cote avant d'etre
+    remplace (`_garder_ecart`) ; un que `_lire_settings` refuse l'est avant toute
+    ecriture. Remplace, il est relu et compare (`_exiger_settings`).
+
+    `avertir` recoit une ligne par avertissement, verrou du config dir libere :
+    temporaires retires, balayage en echec (`avertir_balayage`), reglages ecartes avec le
+    chemin de leur copie, liberation du verrou en echec apres l'ecriture. Aucun n'arrete
+    le lancement. `preparer_lancement` les retient jusqu'a la liberation du verrou du
+    Lecteur : un stderr bloque arreterait sinon les lectures avec le lancement.
     """
-    if (config_dir / SETTINGS_UTILISATEUR).is_symlink():
-        raise LancementRefuse(f"lien symbolique : {config_dir / SETTINGS_UTILISATEUR}")
+    reglages = config_dir / SETTINGS_UTILISATEUR
+    _lire_settings(reglages)
     fichiers = {
         _sous_profil(relatif): contenu
         for relatif, contenu in profil.fichiers_execution.items()
@@ -1458,6 +1602,7 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
     _fermer_aux_tiers(config_dir)
     verrou: int | None = None
     balayage: Balayage | None = None
+    copie: Path | None = None
     liberation: OSError | None = None
     try:
         verrou = verrouiller_config_dir(config_dir, attente=ATTENTE_CONFIG_S)
@@ -1465,7 +1610,11 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
         _fermer_aux_tiers(execution)
         _remplacer_profil(execution, fichiers)
         balayage = balayer_settings_orphelins(verrou)
-        _ecrire_settings(config_dir / SETTINGS_UTILISATEUR, profil.settings_utilisateur)
+        ancien = _lire_settings(reglages)
+        if ancien not in (None, profil.settings_utilisateur.encode()):
+            copie = _garder_ecart(config_dir, ancien)
+        _ecrire_settings(reglages, profil.settings_utilisateur)
+        _exiger_settings(config_dir, profil.settings_utilisateur)
         # `verrou` passe a `None` avant le close, dans le `try` : une interruption
         # avant l'echange le ferme par l'`except`, une interruption apres le close
         # ne le referme pas. Entre l'echange et l'appel, aucun gestionnaire de
@@ -1485,11 +1634,13 @@ def ecrire_profil(execution: Path, config_dir: Path, profil: ProfilRendu) -> Non
         if verrou is not None:
             _fermer_sans_masquer(verrou, erreur)
         if balayage is not None:
-            avertir_balayage(balayage)
+            avertir_balayage(balayage, avertir)
+        _avertir_ecart(copie, avertir)
         raise
-    avertir_balayage(balayage)
+    avertir_balayage(balayage, avertir)
+    _avertir_ecart(copie, avertir)
     if liberation is not None:
-        _avertir_config_dir(f"liberation du verrou en echec ({_cause(liberation)})")
+        avertir(f"liberation du verrou en echec ({_cause(liberation)})")
 
 
 def ecrire_profil_lecteur(lecteur: Path, profil: ProfilRendu) -> None:
@@ -1771,7 +1922,6 @@ def _verifier_chemins(
     *,
     depot: Path,
     home: Path,
-    settings: str,
 ) -> _Chemins:
     """Resout et verifie les six chemins, ou leve `LancementRefuse`. N'ecrit rien.
 
@@ -1812,7 +1962,6 @@ def _verifier_chemins(
         execution=meme_execution,
         lecteur=meme_lecteur,
         depot=depot,
-        settings=settings,
     )
     meme_journal = verifier_journal(
         journal,
@@ -2053,7 +2202,6 @@ def _revalider_sous_verrou(
     *,
     depot: Path,
     home: Path,
-    settings: str,
 ) -> None:
     """Refait les verifications : ce qui a change depuis la premiere passe est refuse.
 
@@ -2079,7 +2227,6 @@ def _revalider_sous_verrou(
         chemins.sorties,
         depot=depot,
         home=home,
-        settings=settings,
     )
     if memes != chemins:
         raise LancementRefuse(
@@ -2299,6 +2446,7 @@ def preparer_lancement(
     home: Path,
     base: Mapping[str, str],
     valeurs_et_style: str,
+    remote_control: bool = False,
     version_moteur: Callable[[str, Mapping[str, str], Path], str] = (
         lire_version_moteur
     ),
@@ -2347,6 +2495,9 @@ def preparer_lancement(
     ajoutee au prompt du profil sophia seul (`avec_valeurs_et_style`), vide : pas de
     section.
 
+    `remote_control` : la commande porte `OPTION_REMOTE_CONTROL` (`construire_commande`) ;
+    ni les profils ni l'environnement n'en dependent, ni `--version`, lance sans elle.
+
     `memoire` : le repertoire de memoire (`--memoire`), ou `None` (`--sans-memoire`),
     sans defaut. Donne, il est tenu a l'ecart des autres chemins resolus (disjonction,
     parent sur) et sonde apres la premiere passe des chemins, avant tout
@@ -2369,7 +2520,6 @@ def preparer_lancement(
         sorties,
         depot=depot,
         home=home,
-        settings=rendre_settings_utilisateur(),
     )
     verifier_confiance_dossier(chemins.config, execution=chemins.execution)
     if memoire is not None:
@@ -2407,7 +2557,7 @@ def preparer_lancement(
         document=None,
     )
     environnement = construire_environnement(base, chemins.config)
-    commande = construire_commande(environnement)
+    commande = construire_commande(environnement, remote_control=remote_control)
     _exiger_transmis_utf8(
         chemins.execution,
         commande,
@@ -2416,6 +2566,7 @@ def preparer_lancement(
         settings=profil.settings_utilisateur,
     )
     ancre: int | None = None
+    avertissements: list[str] = []
     verrou = prendre_verrou(chemins.execution)
     try:
         ancre = _ancrer_execution(verrou, chemins.execution)
@@ -2426,10 +2577,14 @@ def preparer_lancement(
                 chemins,
                 depot=depot,
                 home=home,
-                settings=profil.settings_utilisateur,
             )
             _exiger_ancre_designee(ancre, verrou, chemins.execution)
-            ecrire_profil(chemins.execution, chemins.config, profil)
+            ecrire_profil(
+                chemins.execution,
+                chemins.config,
+                profil,
+                avertir=avertissements.append,
+            )
             ecrire_profil_lecteur(chemins.lecteur, profil_lecteur)
             preparer_repertoire_prive(chemins.magasin, argument="--magasin")
             preparer_repertoire_prive(chemins.sorties, argument="--sorties")
@@ -2443,10 +2598,17 @@ def preparer_lancement(
                 version_moteur(commande[0], environnement, chemins.execution)
             )
             # Apres `--version`, qui lance le moteur sur ce config dir et pourrait
-            # reecrire .claude.json (non mesure).
+            # reecrire .claude.json ou settings.json (non mesure).
             verifier_confiance_dossier(chemins.config, execution=chemins.execution)
         finally:
             os.close(verrou_lecteur)
+            # Apres : ecrire sur un stderr bloque tiendrait le verrou du Lecteur.
+            for avertissement in avertissements:
+                _avertir_config_dir(avertissement)
+        # Apres `--version` et apres les avertissements : un stderr bloque les retient
+        # sans limite, et settings.json peut changer pendant ce temps (mesure le
+        # 2026-12-24, hors VM).
+        _exiger_settings(chemins.config, profil.settings_utilisateur)
         # Dans le `try` : un echec de la construction ferme encore les deux.
         return Lancement(chemins.execution, commande, environnement, verrou, ancre)
     except BaseException as erreur:
@@ -2608,6 +2770,8 @@ def main(
     avec_memoire = analyseur.add_mutually_exclusive_group(required=True)
     avec_memoire.add_argument(OPTION_MEMOIRE, type=Path)
     avec_memoire.add_argument("--sans-memoire", action="store_true")
+    # Sans valeur : un nom de session donne ici est refuse par argparse (code 2).
+    analyseur.add_argument(OPTION_REMOTE_CONTROL, action="store_true")
     options = analyseur.parse_args(arguments)
     try:
         # Avant tout verrou et toute ecriture : un refus ici n'a rien laisse.
@@ -2625,6 +2789,7 @@ def main(
                 home=_home(),
                 base=os.environ,
                 valeurs_et_style=valeurs_et_style,
+                remote_control=options.remote_control,
                 version_moteur=version_moteur,
                 lire_attributs=lire_attributs,
                 parent_modifiable=parent_modifiable,

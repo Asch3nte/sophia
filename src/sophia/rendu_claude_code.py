@@ -441,8 +441,30 @@ def rendre_settings_projet(
 ) -> str:
     """Reglages du profil de `principal`, tire d'`agents` par `agents_du_profil`.
 
-    `document`, `sorties` et `memoire` : voir `rendre_hooks`."""
+    `document`, `sorties` et `memoire` : voir `rendre_hooks`.
+
+    `permissions.disableAutoMode`, pour sophia seul : sous Remote Control, le moteur
+    rapportait `permission_mode` « auto » (mesure M4 du 2026-11-14, 2.1.322, sans le
+    lanceur), que le crochet refuse pour tout outil (`MODES_REFUSES`). `"disable"` est
+    la seule valeur du schema (code du binaire 2.1.322 et documentation, lus le
+    2026-12-23) ; effet sous Remote Control non mesure (docs/EXPLOITATION.md §5).
+    Ceinture : le refus du crochet reste la garde.
+
+    Pour sophia seul aussi, deux cles sur qui peut lui parler (mesure le 2026-12-23,
+    2.1.322, faux serveur, hors VM). `crossSessionInbound: "refuse"` : le message d'une
+    autre session du compte est rejete avant le modele, celui du telephone passe ; les
+    origines `github_webhook`, `session_inbox` et `signal_subscription` passent encore.
+    `remoteControlAtStartup: false` : sans `--remote-control`, ni la meme cle a `true`
+    dans `.claude.json` ni un drapeau du serveur n'ouvrent de session distante ;
+    l'option marche toujours, `/remote-control` tape au terminal aussi."""
     profil = agents_du_profil(principal, agents)
+    # Le profil du Lecteur (`-p`) n'est pas concerne et reste inchange.
+    sans_auto = {"disableAutoMode": "disable"} if principal == AGENT_PRINCIPAL else {}
+    a_distance = (
+        {"crossSessionInbound": "refuse", "remoteControlAtStartup": False}
+        if principal == AGENT_PRINCIPAL
+        else {}
+    )
     return _json(
         {
             "agent": principal,
@@ -457,9 +479,11 @@ def rendre_settings_projet(
                 sorties=sorties,
                 memoire=memoire,
             ),
+            **a_distance,
             "permissions": {
                 "blockReadsOutsideWorkingDirectories": True,
                 "disableBypassPermissionsMode": "disable",
+                **sans_auto,
                 "defaultMode": "dontAsk",
                 "deny": list(refus_du_profil(profil)),
             },

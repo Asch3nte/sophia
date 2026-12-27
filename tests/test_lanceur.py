@@ -29,6 +29,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -36,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import types
 from pathlib import Path
 
@@ -67,13 +69,14 @@ from sophia.lanceur import (
     main,
     prendre_verrou,
     preparer_lancement,
+    remettre_settings,
     verifier_config_dir,
     verifier_journal,
     verifier_repertoire_execution,
     verifier_version_moteur,
     verrouiller_config_dir,
 )
-from sophia.rendu_claude_code import ProfilRendu
+from sophia.rendu_claude_code import ProfilRendu, rendre_settings_utilisateur
 from sophia.rendu_claude_code import rendre_profil as rendre_profil_pour
 
 MARQUEURS = [
@@ -549,13 +552,12 @@ def test_la_verification_n_ecrit_rien(monde):
 # --- verifications du config dir ----------------------------------------
 
 
-def verifier_config(monde, config, settings="{}"):
+def verifier_config(monde, config):
     return verifier_config_dir(
         config,
         execution=monde.execution,
         lecteur=monde.lecteur,
         depot=monde.depot,
-        settings=settings,
     )
 
 
@@ -612,33 +614,15 @@ def test_un_config_dir_en_lien_est_resolu_vers_sa_cible(monde):
     assert verifier_config(monde, monde.config) == reel
 
 
-def test_un_settings_utilisateur_different_est_refuse_sans_etre_modifie(monde):
+def test_un_settings_different_est_accepte_ici_sans_etre_modifie(monde):
+    """U1, « toujours reparer » : la verification ne juge plus le contenu et n'ecrit
+    rien ; la remise vient ensuite, sous verrou (`test_u1_ecart_*`)."""
     monde.config.mkdir()
     existant = monde.config / "settings.json"
     existant.write_text('{"autre": true}')
-    with pytest.raises(LancementRefuse):
-        verifier_config(monde, monde.config, settings='{"syncClaudeAiSkills": false}')
-    assert existant.read_text() == '{"autre": true}'
-
-
-def test_un_settings_identique_est_accepte(monde):
-    monde.config.mkdir()
-    (monde.config / "settings.json").write_text("{}")
-    assert verifier_config(monde, monde.config, settings="{}") == monde.config
-
-
-def test_un_settings_a_un_octet_pres_est_refuse(monde):
-    monde.config.mkdir()
-    (monde.config / "settings.json").write_text("{}\n")
-    with pytest.raises(LancementRefuse):
-        verifier_config(monde, monde.config, settings="{}")
-
-
-def test_un_settings_non_utf8_est_refuse_par_lancement_refuse(monde):
-    monde.config.mkdir()
-    (monde.config / "settings.json").write_bytes(b"\xff\xfe\x00")
-    with pytest.raises(LancementRefuse):
-        verifier_config(monde, monde.config)
+    avant = monde.arbre(monde.racine)
+    assert verifier_config(monde, monde.config) == monde.config
+    assert monde.arbre(monde.racine) == avant
 
 
 def test_un_settings_qui_est_un_repertoire_est_refuse_par_lancement_refuse(monde):
@@ -655,9 +639,9 @@ def test_un_settings_lien_casse_est_refuse_par_lancement_refuse(monde):
         verifier_config(monde, monde.config)
 
 
-def test_un_settings_lien_de_contenu_egal_n_est_arrete_que_par_ecrire_profil(monde):
-    """Le contenu est celui qu'on ecrirait : la verification amont laisse passer, et
-    seul le refus du lien dans `ecrire_profil` protege la cible et l'execution."""
+def test_un_settings_lien_de_contenu_egal_est_refuse_des_la_verification(monde):
+    """Le contenu est celui qu'on ecrirait : c'est le lien qui est refuse, avant toute
+    ecriture, et la cible comme l'execution restent intactes."""
     attendu = rendre_profil().settings_utilisateur
     cible = monde.racine / "ailleurs.json"
     cible.write_text(attendu)
@@ -667,27 +651,32 @@ def test_un_settings_lien_de_contenu_egal_n_est_arrete_que_par_ecrire_profil(mon
     reglage = monde.config / "settings.json"
     reglage.unlink()
     reglage.symlink_to(cible)
-    avant = monde.arbre(monde.execution)
+    avant = monde.arbre(monde.racine)
 
-    assert verifier_config(monde, monde.config, settings=attendu) == monde.config
-    with pytest.raises(LancementRefuse):
+    with pytest.raises(LancementRefuse, match="lien symbolique"):
+        verifier_config(monde, monde.config)
+    with pytest.raises(LancementRefuse, match="lien symbolique"):
         monde.preparer()
+    # Seule garde de qui appelle `ecrire_profil` sans la verification.
+    with pytest.raises(LancementRefuse, match="lien symbolique"):
+        ecrire_profil(monde.execution, monde.config, monde.profil())
 
-    assert monde.arbre(monde.execution) == avant
+    assert monde.arbre(monde.racine) == avant
     assert cible.read_text() == attendu
     assert reglage.is_symlink()
 
 
-def test_un_settings_lien_au_premier_lancement_ne_laisse_que_le_verrou(monde):
+def test_un_settings_lien_au_premier_lancement_ne_laisse_rien(monde):
     attendu = rendre_profil().settings_utilisateur
     cible = monde.racine / "ailleurs.json"
     cible.write_text(attendu)
     monde.config.mkdir()
     (monde.config / "settings.json").symlink_to(cible)
-    with pytest.raises(LancementRefuse):
+    avant = monde.arbre(monde.racine)
+    with pytest.raises(LancementRefuse, match="lien symbolique"):
         monde.preparer()
-    assert {p.name for p in monde.execution.iterdir()} <= {".sophia-verrou"}
-    assert cible.read_text() == attendu
+    assert monde.arbre(monde.racine) == avant
+    assert not monde.execution.exists()
 
 
 # --- environnement et commande ------------------------------------------
@@ -882,13 +871,10 @@ def test_un_marqueur_refuse_le_lancement_sans_rien_ecrire(monde, marqueur):
     assert monde.arbre(monde.racine) == avant
 
 
-def test_un_settings_utilisateur_different_refuse_sans_rien_ecrire_dans_l_execution(
-    monde,
-):
-    monde.config.mkdir()
-    (monde.config / "settings.json").write_text('{"x": 1}')
+def test_un_settings_illisible_refuse_sans_rien_ecrire_dans_l_execution(monde):
+    (monde.config / "settings.json").mkdir(parents=True)
     avant = monde.arbre(monde.racine)
-    with pytest.raises(LancementRefuse):
+    with pytest.raises(LancementRefuse, match="reglages illisibles"):
         monde.preparer()
     assert monde.arbre(monde.racine) == avant
 
@@ -1439,7 +1425,6 @@ def test_un_config_dir_parent_du_depot_seulement_est_refuse(monde):
             execution=monde.execution,
             lecteur=monde.lecteur,
             depot=depot,
-            settings="{}",
         )
 
 
@@ -1481,26 +1466,23 @@ def test_un_config_dir_chargeant_du_contenu_refuse_sans_rien_ecrire(monde, piege
 # --- settings.json : refus actionnable ----------------------------------
 
 
-@pytest.mark.parametrize(
-    "contenu",
-    [b'{"secret": "TEMOIN"}', b'{"secret": "TEMOIN', b"TEMOIN\xff\xfe"],
-    ids=["different", "tronque", "non_utf8"],
-)
-def test_un_settings_refuse_dit_quoi_faire_sans_citer_le_fichier(
-    monde, faux_moteur, depot_et_home_factices, capsys, contenu
+@pytest.mark.parametrize("forme", ["repertoire", "fifo"])
+def test_un_settings_refuse_dit_quoi_faire(
+    monde, faux_moteur, depot_et_home_factices, capsys, forme
 ):
     reglage = monde.config / "settings.json"
-    monde.config.mkdir(exist_ok=True)
-    reglage.write_bytes(contenu)
-    assert main(arguments(monde)) == 1
+    if forme == "fifo":
+        os.mkfifo(reglage)
+    else:
+        reglage.mkdir()
+    with delai():
+        assert main(arguments(monde)) == 1
     err = capsys.readouterr().err
-    assert "TEMOIN" not in err
     assert "Traceback" not in err
     assert str(reglage) in err
     assert re.search(
         r"retir|supprim|d[eé]plac|remplac|corrig|renomm", err, re.IGNORECASE
     ), err
-    assert reglage.read_bytes() == contenu
     assert faux_moteur["exec"] == []
 
 
@@ -1916,7 +1898,10 @@ def test_une_ecriture_tronquee_du_settings_conserve_l_ancien_intact(monde):
     profil = profil_de({".claude/settings.json": "{}"}, GROS)
     assert ecrire_borne(monde.execution, monde.config, profil) == 7
     assert (monde.config / "settings.json").read_text() == '{"ancien": 1}\n'
-    assert [p.name for p in monde.config.iterdir()] == ["settings.json"]
+    # U1 : la copie de l'ancien precede l'ecriture ; aucun temporaire ne reste.
+    copie = monde.config / "sophia-reglages-ecartes.1"
+    assert {p.name for p in monde.config.iterdir()} == {"settings.json", copie.name}
+    assert copie.read_text() == '{"ancien": 1}\n'
 
 
 def test_un_echec_d_ecriture_du_settings_se_repare_au_lancement_suivant(monde):
@@ -2209,7 +2194,7 @@ def panne_d_ecriture(monde, monkeypatch):
 
 
 def panne_de_refus(monde, monkeypatch):
-    def refus(*a):
+    def refus(*a, **kw):
         raise LancementRefuse("refus injecte")
 
     monkeypatch.setattr(lanceur, "ecrire_profil", refus)
@@ -2563,7 +2548,7 @@ from sophia.lanceur import LancementRefuse, verifier_config_dir
 config, execution, depot, lecteur = map(Path, sys.argv[1:5])
 try:
     verifier_config_dir(
-        config, execution=execution, lecteur=lecteur, depot=depot, settings="{}"
+        config, execution=execution, lecteur=lecteur, depot=depot
     )
 except LancementRefuse:
     print("refuse", flush=True)
@@ -2655,14 +2640,6 @@ def test_un_claude_json_trop_gros_est_refuse_meme_valide(monde, config_existant)
         verifier_config(monde, monde.config)
 
 
-def test_un_settings_trop_gros_est_refuse(monde, config_existant):
-    reglage = monde.config / "settings.json"
-    reglage.write_bytes(b"{}" + b" " * (LIMITE_LUE - 1))
-    with pytest.raises(LancementRefuse):
-        verifier_config(monde, monde.config)
-    assert reglage.stat().st_size == LIMITE_LUE + 1
-
-
 def test_un_lien_vers_un_etat_regulier_reste_suivi(monde, config_existant):
     sain = monde.racine / "sain.json"
     sain.write_text("{}")
@@ -2672,15 +2649,6 @@ def test_un_lien_vers_un_etat_regulier_reste_suivi(monde, config_existant):
     sain.write_text('{"mcpServers": {"x": {}}}')
     with pytest.raises(LancementRefuse):
         verifier_config(monde, monde.config)
-
-
-def test_un_settings_en_crlf_est_refuse(monde, config_existant):
-    attendu = rendre_profil().settings_utilisateur
-    crlf = attendu.replace("\n", "\r\n").encode()
-    assert crlf != attendu.encode()
-    (monde.config / "settings.json").write_bytes(crlf)
-    with pytest.raises(LancementRefuse):
-        verifier_config(monde, monde.config, settings=attendu)
 
 
 def test_le_manque_de_memoire_rend_1_sans_trace(monde, config_existant):
@@ -3164,7 +3132,14 @@ def test_le_refus_apres_echange_ne_laisse_aucun_descripteur(monde, enfants):
 
 @pytest.mark.parametrize(
     "piege",
-    ["marqueur", "intrus", "ecriture_tierce", "mcp", "settings", "etat_historique"],
+    [
+        "marqueur",
+        "intrus",
+        "ecriture_tierce",
+        "mcp",
+        "settings_lien",
+        "etat_historique",
+    ],
 )
 @pytest.mark.parametrize("moment", ["avant", "apres"])
 def test_ce_qui_change_avant_la_revalidation_est_refuse(monde, enfants, moment, piege):
@@ -3178,8 +3153,10 @@ def test_ce_qui_change_avant_la_revalidation_est_refuse(monde, enfants, moment, 
         monde.execution.chmod(0o770)
     elif piege == "mcp":
         (monde.config / ".claude.json").write_text('{"mcpServers": {"x": {}}}')
-    elif piege == "settings":
-        (monde.config / "settings.json").write_text("{}")
+    elif piege == "settings_lien":
+        # Le contenu, lui, n'est plus un refus : banc suivant.
+        (monde.config / "settings.json").rename(monde.racine / "ailleurs.json")
+        (monde.config / "settings.json").symlink_to(monde.racine / "ailleurs.json")
     else:
         (monde.config / ".config.json").write_text("{}")
     perime = monde.execution / ".claude" / "agents" / "perime.md"
@@ -3188,6 +3165,21 @@ def test_ce_qui_change_avant_la_revalidation_est_refuse(monde, enfants, moment, 
     assert enfant.ligne().split()[0] == "refuse"
     assert enfant.finir() == 0
     assert perime.read_text() == "rien ne doit etre ecrit"
+
+
+@pytest.mark.parametrize("moment", ["avant", "apres"])
+def test_un_settings_change_avant_la_revalidation_est_remis(monde, enfants, moment):
+    """U1 : ce que la premiere passe a lu ne compte pas ; la copie porte le dernier."""
+    monde.preparer_puis_liberer()
+    enfant = lancer_echange(monde, enfants, moment)
+    reglage = monde.config / "settings.json"
+    reglage.write_text('{"tardif": 1}')
+    enfant.dire("suite\n")
+    assert enfant.ligne().split()[0] == "accepte"
+    assert enfant.finir() == 0
+    assert reglage.read_text() == rendre_settings_utilisateur()
+    copie = monde.config / "sophia-reglages-ecartes.1"
+    assert copie.read_text() == '{"tardif": 1}'
 
 
 # --- correctifs apres passe 2 : env, _creer_prive, main --------------------
@@ -4777,7 +4769,6 @@ def test_sl4a1_config_et_journal_sont_disjoints_du_lecteur(monde, cible, cas):
             execution=monde.execution,
             lecteur=lecteur,
             depot=monde.depot,
-            settings="{}",
         )
     with pytest.raises(LancementRefuse, match="recoupe"):
         appel()
@@ -11935,3 +11926,1448 @@ def test_bs_interruption_juste_apres_l_ouverture_du_verrou_ne_fuit_pas(
     assert info.value is interruption
     assert _bs_fds() == fds
     assert _bs_libre(config_bs)
+
+
+# --- U1 : acces a distance (`--remote-control`) ----------------------------------
+#
+# Contrat U1 : l'option n'ajoute qu'un drapeau, le dernier, sans valeur (le moteur
+# prendrait l'argument suivant pour un nom de session) ; rien d'autre ne change. Le
+# refus du mode « auto » par le crochet est deja garde par les bancs D4 de
+# `test_crochet_claude_code.py` (`test_d4_mode_auto_refuse_tout_pre_tool_use`,
+# `test_d4_main_mode_auto_refuse_et_journalise`) : il n'est pas repete ici.
+
+REMOTE = "--remote-control"
+
+
+def test_u1_le_nom_de_l_option():
+    assert lanceur.OPTION_REMOTE_CONTROL == REMOTE
+
+
+def test_u1_la_commande_sans_l_option_est_le_moteur_seul(monde):
+    attendu = (str(monde.moteur),)
+    assert construire_commande(monde.base) == attendu
+    assert construire_commande(monde.base, remote_control=False) == attendu
+
+
+def test_u1_la_commande_avec_l_option_finit_par_le_drapeau_sans_valeur(monde):
+    commande = construire_commande(monde.base, remote_control=True)
+    assert commande == (str(monde.moteur), REMOTE)
+
+
+def test_u1_l_option_de_la_commande_ne_se_passe_que_par_son_nom(monde):
+    with pytest.raises(TypeError):
+        construire_commande(monde.base, True)
+
+
+@pytest.mark.parametrize("path", [None, "", "outils", ".:/nulle/part"])
+def test_u1_la_commande_refuse_toujours_un_moteur_introuvable(monde, path):
+    environnement = {} if path is None else {"PATH": path}
+    with pytest.raises(LancementRefuse):
+        construire_commande(environnement, remote_control=True)
+
+
+def fichiers_poses(monde):
+    """Ce qu'un lancement pose : les deux executions, la configuration, le magasin
+    et les sorties (le journal, horodate, n'est pas compare)."""
+    return monde.arbre(
+        monde.execution, monde.lecteur, monde.config, monde.magasin, monde.sorties
+    )
+
+
+def test_u1_le_lancement_ne_change_que_la_commande(monde):
+    sans = monde.preparer_puis_liberer()
+    poses = fichiers_poses(monde)
+    avec = monde.preparer_puis_liberer(remote_control=True)
+    assert sans.commande == (str(monde.moteur),)
+    assert avec.commande == (str(monde.moteur), REMOTE)
+    assert dict(avec.environnement) == dict(sans.environnement)
+    assert fichiers_poses(monde) == poses
+
+
+@pytest.mark.parametrize("position", ["tete", "milieu", "avant_memoire", "queue"])
+def test_u1_main_porte_l_option_jusqu_a_l_exec(
+    monde, faux_moteur, depot_et_home_factices, position
+):
+    base = arguments(monde)
+    with pytest.raises(Exec):
+        main(base)
+    ((fichier_sans, args_sans, env_sans),) = faux_moteur["exec"]
+    assert (fichier_sans, args_sans) == (str(monde.moteur), [str(monde.moteur)])
+    poses = fichiers_poses(monde)
+    faux_moteur["exec"].clear()
+    environnement = dict(os.environ)
+    rang = {"tete": 0, "milieu": 4, "avant_memoire": len(base) - 1, "queue": len(base)}
+    argv = list(base)
+    argv.insert(rang[position], REMOTE)
+
+    with pytest.raises(Exec):
+        main(argv)
+
+    ((fichier, args, env),) = faux_moteur["exec"]
+    assert fichier == str(monde.moteur)
+    assert list(args) == [str(monde.moteur), REMOTE]
+    assert env == env_sans
+    assert dict(os.environ) == environnement
+    assert fichiers_poses(monde) == poses
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+def test_u1_la_version_se_lit_sur_le_seul_chemin_du_moteur(
+    monde, faux_moteur, depot_et_home_factices, option
+):
+    lus = []
+
+    def version(moteur, *reste):
+        lus.append(moteur)
+        return "2.1.322"
+
+    with pytest.raises(Exec):
+        main([*arguments(monde), *option], version_moteur=version)
+    assert lus == [str(monde.moteur)]
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+def test_u1_la_vraie_lecture_de_version_ne_passe_pas_l_option_au_moteur(
+    monde, faux_moteur, depot_et_home_factices, option
+):
+    recus = monde.racine / "arguments_recus"
+    moteur_de_monde(
+        monde, f"echo \"$*\" >> {shlex.quote(str(recus))}; echo '{VERSION_VALIDE}'"
+    )
+    with pytest.raises(Exec):
+        main([*arguments(monde), *option])
+    assert recus.read_text() == "--version\n"
+
+
+# Tout ce qui glisserait un nom, un autre drapeau du moteur ou un texte jusqu'au
+# moteur : usage, code 2, avant toute lecture, tout verrou et toute ecriture.
+ARGUMENTS_REFUSES = {
+    "nom_separe": [REMOTE, "Nom"],
+    "nom_colle": [f"{REMOTE}=Nom"],
+    "nom_vide": [f"{REMOTE}="],
+    "abrege_nom_separe": ["--remote", "Nom"],
+    "abrege_nom_colle": ["--remote=Nom"],
+    "rc": ["--rc"],
+    "p": ["-p"],
+    "permission_mode": ["--permission-mode", "auto"],
+    "permission_mode_apres": [REMOTE, "--permission-mode", "auto"],
+    "texte_apres_tirets": ["--", "texte"],
+    "option_puis_texte": [REMOTE, "--", "texte"],
+}
+
+
+@pytest.mark.parametrize("place", ["tete", "queue"])
+@pytest.mark.parametrize("cas", ARGUMENTS_REFUSES)
+def test_u1_un_argument_en_trop_est_une_erreur_d_usage_sans_effet(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, cas, place
+):
+    ajout, base = ARGUMENTS_REFUSES[cas], arguments(monde)
+    argv = [*ajout, *base] if place == "tete" else [*base, *ajout]
+    effets = []
+    monkeypatch.setattr(
+        lanceur, "lire_valeurs_et_style", lambda *a: effets.append("valeurs")
+    )
+    monkeypatch.setattr(fcntl, "flock", lambda *a: effets.append("verrou"))
+    avant = monde.arbre(monde.racine)
+
+    with pytest.raises(SystemExit) as info:
+        main(argv, version_moteur=lambda *a: effets.append("version"))
+
+    assert info.value.code == 2
+    assert effets == []
+    assert faux_moteur["exec"] == []
+    assert monde.arbre(monde.racine) == avant
+
+
+REFUS_EXISTANTS = {
+    "marqueur": lambda m: poser(m.srv, ".git"),
+    "moteur_absent": lambda m: m.moteur.unlink(),
+    "moteur_ancien": lambda m: m.moteur.write_text(
+        "#!/bin/sh\necho '2.1.1 (Claude Code)'\n"
+    ),
+    "reglages_utilisateur_en_lien": lambda m: (m.config / "settings.json").symlink_to(
+        m.racine / "absent.json"
+    ),
+    "valeurs_absentes": lambda m: m.valeurs.unlink(),
+}
+
+
+@pytest.mark.parametrize("cas", REFUS_EXISTANTS)
+def test_u1_un_refus_reste_le_meme_refus_avec_l_option(
+    monde, faux_moteur, depot_et_home_factices, capsys, cas
+):
+    REFUS_EXISTANTS[cas](monde)
+    code_sans = main(arguments(monde))
+    erreur_sans = capsys.readouterr().err
+    apres_sans = monde.arbre(monde.racine)
+
+    code_avec = main([*arguments(monde), REMOTE])
+
+    assert (code_avec, capsys.readouterr().err) == (code_sans, erreur_sans)
+    assert code_avec == 1
+    assert erreur_sans.startswith("sophia")
+    assert faux_moteur["exec"] == []
+    # Le meme refus, au meme stade : rien de plus n'est pose (le refus de version
+    # vient apres l'ecriture du profil, avec comme sans l'option).
+    assert monde.arbre(monde.racine) == apres_sans
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+def test_u1_main_pose_le_refus_du_mode_auto_dans_le_seul_profil_de_sophia(
+    monde, faux_moteur, depot_et_home_factices, option
+):
+    with pytest.raises(Exec):
+        main([*arguments(monde), *option])
+    ecrit = (monde.execution / ".claude" / "settings.json").read_text()
+    assert json.loads(ecrit)["permissions"]["disableAutoMode"] == "disable"
+    for autre in (
+        monde.lecteur / ".claude" / "settings.json",
+        monde.config / "settings.json",
+    ):
+        assert "AutoMode" not in autre.read_text()
+
+
+def test_u1_les_reglages_poses_par_la_version_d_avant_sont_acceptes_et_remplaces(
+    monde, faux_moteur, depot_et_home_factices
+):
+    projet = monde.execution / ".claude" / "settings.json"
+    utilisateur = monde.config / "settings.json"
+    monde.preparer_puis_liberer()
+    attendu, utilisateur_avant = projet.read_bytes(), utilisateur.read_bytes()
+    ancien = json.loads(attendu)
+    del ancien["permissions"]["disableAutoMode"]
+    projet.write_text(json.dumps(ancien, indent=2) + "\n")
+
+    with pytest.raises(Exec):
+        main([*arguments(monde), REMOTE])
+
+    assert projet.read_bytes() == attendu
+    assert utilisateur.read_bytes() == utilisateur_avant
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+def test_u1_main_ferme_les_entrees_a_distance_dans_le_seul_profil_de_sophia(
+    monde, faux_moteur, depot_et_home_factices, option
+):
+    with pytest.raises(Exec):
+        main([*arguments(monde), *option])
+    ecrit = json.loads((monde.execution / ".claude" / "settings.json").read_text())
+    assert ecrit["crossSessionInbound"] == "refuse"
+    assert ecrit["remoteControlAtStartup"] is False
+    for autre in (
+        monde.lecteur / ".claude" / "settings.json",
+        monde.config / "settings.json",
+    ):
+        texte = autre.read_text()
+        assert "crossSessionInbound" not in texte
+        assert "remoteControlAtStartup" not in texte
+
+
+# --- U1, « toujours reparer » : un settings.json au contenu different ------------
+#
+# Decision de la personne du 2026-12-23 : quel que soit son CONTENU, l'ancien est garde
+# a cote (`sophia-reglages-ecartes.1`), le canonique remis, une ligne ecrite, et le
+# lancement continue. Restent refuses les cas qui ne sont pas un contenu.
+
+ECARTES = "sophia-reglages-ecartes."
+MIO = 2**20
+VALEUR = "VALEUR-A-NE-PAS-RECOPIER"
+CANONIQUE = rendre_settings_utilisateur().encode()
+SOUS_ROOT = os.geteuid() == 0
+
+
+def reglages_plus(**ajouts) -> bytes:
+    return json.dumps({**json.loads(CANONIQUE), **ajouts}, indent=2).encode()
+
+
+ECARTS = {
+    "cles_du_moteur": reglages_plus(theme=VALEUR, modelSettings={VALEUR: {"e": 1}}),
+    "hooks": reglages_plus(
+        hooks={"Stop": [{"hooks": [{"type": "command", "command": VALEUR}]}]}
+    ),
+    "env": reglages_plus(env={"ANTHROPIC_BASE_URL": VALEUR}),
+    "permissions": reglages_plus(permissions={"allow": ["Bash"]}),
+    "acces_au_demarrage": reglages_plus(remoteControlAtStartup=True),
+    "cle_inconnue": reglages_plus(**{VALEUR: VALEUR}),
+    "canonique_changee": CANONIQUE.replace(b"false", b"true", 1),
+    "meme_longueur": CANONIQUE.replace(b"false", b" true", 1),
+    "cle_en_double": CANONIQUE.replace(b"{", b'{"syncClaudeAiSkills": true,', 1),
+    "memes_donnees": json.dumps(json.loads(CANONIQUE)).encode(),
+    "crlf": CANONIQUE.replace(b"\n", b"\r\n"),
+    "un_octet_de_plus": CANONIQUE + b"\n",
+    "un_octet_de_moins": CANONIQUE[:-1],
+    "liste": b"[]",
+    "json_tronque": b'{"theme": "' + VALEUR.encode(),
+    "vide": b"",
+    "non_utf8": b"\xff\xfe\x00" + VALEUR.encode(),
+    "nul": b"\x00" * 64,
+    "tres_imbrique": b'{"theme": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+    "canonique_puis_tres_gros": CANONIQUE + b" " * (17 * MIO),
+}
+
+
+def poser_reglages(config: Path, contenu: bytes, mode: int = 0o600) -> Path:
+    config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fichier = config / "settings.json"
+    fichier.write_bytes(contenu)
+    fichier.chmod(mode)
+    return fichier
+
+
+def attributs(chemin: Path) -> tuple:
+    """Tout ce qu'une ecriture ou un `chmod` changerait, sans lire le contenu : le
+    `ctime` ne se remet pas."""
+    e = os.lstat(chemin)
+    return (e.st_mode, e.st_uid, e.st_nlink, e.st_ino, e.st_size, e.st_ctime_ns)
+
+
+def attributs_sous(racine: Path) -> dict[str, tuple]:
+    return {str(p): attributs(p) for p in (racine, *racine.rglob("*"))}
+
+
+def exiger_prive(fichier: Path, contenu: bytes):
+    e = os.lstat(fichier)
+    assert stat.S_ISREG(e.st_mode)
+    assert (stat.S_IMODE(e.st_mode), e.st_uid, e.st_nlink) == (0o600, os.geteuid(), 1)
+    assert fichier.read_bytes() == contenu
+
+
+def exiger_canonique(config: Path):
+    exiger_prive(config / "settings.json", CANONIQUE)
+
+
+def copies(config: Path) -> dict[str, bytes]:
+    """Les copies par rang (le texte apres le prefixe)."""
+    return {
+        p.name.removeprefix(ECARTES): p.read_bytes()
+        for p in config.iterdir()
+        if p.name.startswith(ECARTES)
+    }
+
+
+def rangs(*contenus: bytes) -> dict[str, bytes]:
+    return {str(i): c for i, c in enumerate(contenus, start=1)}
+
+
+def poser_copies(config: Path, *contenus: bytes):
+    for rang, contenu in rangs(*contenus).items():
+        copie = config / f"{ECARTES}{rang}"
+        copie.write_bytes(contenu)
+        copie.chmod(0o600)
+
+
+def temporaires(config: Path) -> list[str]:
+    return [p.name for p in config.iterdir() if p.name.startswith(PREFIXE_SETTINGS)]
+
+
+def ligne_d_ecart(config: Path) -> str:
+    return (
+        "sophia : avertissement : config dir : reglages differents du profil, non"
+        f" conserves ; copie : {config / ECARTES}1\n"
+    )
+
+
+class Versions:
+    """La vraie lecture de version, qui note le settings.json qu'elle trouve."""
+
+    def __init__(self, config: Path, avant=None, rendu=None):
+        self.fichier = config / "settings.json"
+        self.avant = avant
+        self.rendu = rendu
+        self.vus: list[bytes] = []
+
+    def __call__(self, moteur, environnement, repertoire):
+        self.vus.append(self.fichier.read_bytes())
+        if self.avant is not None:
+            self.avant()
+        if self.rendu is not None:
+            return self.rendu
+        return lanceur.lire_version_moteur(moteur, environnement, repertoire)
+
+
+def autour_du_remplacement(monkeypatch, fichier: Path, avant=None, apres=None):
+    """Appelle `avant()` et `apres()` autour de tout `os.replace` vers `fichier`."""
+    reel = os.replace
+
+    def replace(source, cible, *a, **kw):
+        vise = Path(os.fspath(cible)) == fichier
+        if vise and avant is not None:
+            avant()
+        rendu = reel(source, cible, *a, **kw)
+        if vise and apres is not None:
+            apres()
+        return rendu
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_u1_ecart_les_constantes_du_contrat():
+    assert lanceur.PREFIXE_ECARTES == ECARTES
+    assert lanceur.NOMBRE_ECARTES == 10
+    assert lanceur.TAILLE_MAX_ECARTE == MIO
+
+
+# Tout contenu est repare.
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+@pytest.mark.parametrize("cas", ECARTS)
+def test_u1_ecart_tout_contenu_est_garde_remis_annonce_et_le_moteur_lance(
+    monde, faux_moteur, depot_et_home_factices, capsys, cas, option
+):
+    contenu = ECARTS[cas]
+    assert contenu != CANONIQUE
+    poser_reglages(monde.config, contenu)
+    versions = Versions(monde.config)
+    argv = [*arguments(monde), *option]
+
+    with pytest.raises(Exec):
+        main(argv, version_moteur=versions)
+
+    # Remis avant le premier lancement du moteur, `--version` compris.
+    assert versions.vus == [CANONIQUE]
+    assert [list(a) for _, a, _ in faux_moteur["exec"]] == [
+        [str(monde.moteur), *option]
+    ]
+    exiger_canonique(monde.config)
+    assert copies(monde.config) == {"1": contenu[:MIO]}
+    exiger_prive(monde.config / f"{ECARTES}1", contenu[:MIO])
+    assert temporaires(monde.config) == []
+    sortie = capsys.readouterr()
+    assert sortie.err == ligne_d_ecart(monde.config)
+    assert VALEUR not in sortie.out
+
+    # Le lancement suivant n'a plus rien a dire ni a garder.
+    with pytest.raises(Exec):
+        main(argv)
+    assert capsys.readouterr().err == ""
+    assert copies(monde.config) == {"1": contenu[:MIO]}
+
+
+@pytest.mark.parametrize("cas", ECARTS)
+def test_u1_ecart_la_verification_ne_juge_pas_le_contenu_et_n_ecrit_rien(monde, cas):
+    poser_reglages(monde.config, ECARTS[cas])
+    avant = attributs_sous(monde.racine)
+    assert verifier_config(monde, monde.config) == monde.config
+    assert attributs_sous(monde.racine) == avant
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o666, 0o640, 0o602, 0o400, 0o700, 0o4600])
+def test_u1_ecart_le_mode_ne_compte_pas_et_la_copie_est_privee(
+    monde, faux_moteur, depot_et_home_factices, capsys, mode
+):
+    fichier = poser_reglages(monde.config, ECARTS["hooks"], mode)
+    assert stat.S_IMODE(os.lstat(fichier).st_mode) == mode
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    exiger_canonique(monde.config)
+    exiger_prive(monde.config / f"{ECARTES}1", ECARTS["hooks"])
+    assert capsys.readouterr().err == ligne_d_ecart(monde.config)
+
+
+def test_u1_ecart_un_lien_dur_garde_contenu_et_mode_sous_son_autre_nom(
+    monde, faux_moteur, depot_et_home_factices
+):
+    fichier = poser_reglages(monde.config, ECARTS["env"], 0o644)
+    autre = monde.racine / "second_nom"
+    os.link(fichier, autre)
+    inode = os.lstat(autre).st_ino
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    exiger_canonique(monde.config)
+    exiger_prive(monde.config / f"{ECARTES}1", ECARTS["env"])
+    e = os.lstat(autre)
+    assert (stat.S_IMODE(e.st_mode), e.st_nlink, e.st_ino) == (0o644, 1, inode)
+    assert autre.read_bytes() == ECARTS["env"]
+
+
+@pytest.mark.parametrize("forme", ["0644", "0400", "deux_noms", "absent"])
+def test_u1_ecart_un_canonique_ou_un_absent_ne_laisse_ni_copie_ni_ligne(
+    monde, faux_moteur, depot_et_home_factices, capsys, forme
+):
+    if forme != "absent":
+        mode = 0o600 if forme == "deux_noms" else int(forme, 8)
+        fichier = poser_reglages(monde.config, CANONIQUE, mode)
+        if forme == "deux_noms":
+            os.link(fichier, monde.racine / "second_nom")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert capsys.readouterr().err == ""
+    assert copies(monde.config) == {}
+    exiger_canonique(monde.config)
+
+
+# La copie : bornee, tournante, sans doublon.
+
+
+@pytest.mark.parametrize("taille", [MIO - 1, MIO, MIO + 1])
+def test_u1_ecart_la_copie_est_tronquee_a_un_mio_exactement(config_bs, taille):
+    contenu = (bytes(range(1, 252)) * (taille // 251 + 1))[:taille]
+    poser_reglages(config_bs, contenu)
+    remettre_settings(config_bs, CANONIQUE.decode())
+    assert copies(config_bs) == {"1": contenu[:MIO]}
+
+
+def test_u1_ecart_un_fichier_demesure_n_est_pas_lu_en_entier(config_bs):
+    """2 Gio creux : au plus la borne de la copie passe en memoire."""
+    fichier = poser_reglages(config_bs, b"{")
+    os.truncate(fichier, 2 * 2**30)
+    tracemalloc.start()
+    try:
+        remettre_settings(config_bs, CANONIQUE.decode())
+        pointe = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert pointe < 16 * MIO
+    exiger_canonique(config_bs)
+    assert copies(config_bs) == {"1": b"{" + b"\0" * (MIO - 1)}
+
+
+def test_u1_ecart_dix_copies_au_plus_la_plus_recente_en_un(config_bs):
+    gardees: list[bytes] = []
+    for i in range(13):
+        contenu = b'{"n": %d}' % i
+        poser_reglages(config_bs, contenu)
+        rendu = remettre_settings(config_bs, CANONIQUE.decode())
+        assert rendu == config_bs / f"{ECARTES}1"
+        gardees = [contenu, *gardees][:10]
+        assert copies(config_bs) == rangs(*gardees)
+        exiger_canonique(config_bs)
+    for rang in range(1, 11):
+        exiger_prive(config_bs / f"{ECARTES}{rang}", gardees[rang - 1])
+
+
+def test_u1_ecart_les_copies_reculent_jusqu_au_premier_rang_libre(config_bs):
+    poser_copies(config_bs, b"a", b"b", b"trou", b"d")
+    (config_bs / f"{ECARTES}3").unlink()
+    quatrieme = attributs(config_bs / f"{ECARTES}4")
+    poser_reglages(config_bs, b"neuf")
+    remettre_settings(config_bs, CANONIQUE.decode())
+    assert copies(config_bs) == rangs(b"neuf", b"a", b"b", b"d")
+    assert attributs(config_bs / f"{ECARTES}4") == quatrieme
+
+
+@pytest.mark.parametrize("cas", ["hooks", "vide", "canonique_puis_tres_gros"])
+def test_u1_ecart_un_contenu_egal_a_la_derniere_copie_n_en_chasse_aucune(
+    config_bs, cas
+):
+    anciennes = [b"%d" % i for i in range(9)]
+    poser_copies(config_bs, ECARTS[cas][:MIO], *anciennes)
+    (config_bs / f"{ECARTES}1").chmod(0o644)
+    for _ in range(3):
+        poser_reglages(config_bs, ECARTS[cas])
+        assert (
+            remettre_settings(config_bs, CANONIQUE.decode())
+            == config_bs / f"{ECARTES}1"
+        )
+        assert copies(config_bs) == rangs(ECARTS[cas][:MIO], *anciennes)
+    # Reecrite, donc privee de nouveau.
+    exiger_prive(config_bs / f"{ECARTES}1", ECARTS[cas][:MIO])
+
+
+def test_u1_ecart_un_contenu_egal_a_une_copie_plus_ancienne_est_garde_en_un(config_bs):
+    poser_copies(config_bs, b"a", b"b")
+    poser_reglages(config_bs, b"b")
+    remettre_settings(config_bs, CANONIQUE.decode())
+    assert copies(config_bs) == rangs(b"b", b"a", b"b")
+
+
+def test_u1_ecart_une_copie_en_lien_n_est_ni_suivie_ni_ecrite(config_bs, tmp_path):
+    """Un lien pose au rang 1, vers un fichier de meme contenu : la cible n'est pas
+    touchee, et la copie est un vrai fichier."""
+    cible = tmp_path / "precieux"
+    cible.write_bytes(b"neuf")
+    avant = attributs(cible)
+    (config_bs / f"{ECARTES}1").symlink_to(cible)
+    poser_reglages(config_bs, b"neuf")
+    remettre_settings(config_bs, CANONIQUE.decode())
+    assert attributs(cible) == avant
+    exiger_prive(config_bs / f"{ECARTES}1", b"neuf")
+    exiger_canonique(config_bs)
+
+
+# Ce qui n'est pas un contenu reste refuse, sans aucun effet.
+
+
+def _autre_compte(monkeypatch, fichier: Path):
+    """`fstat` rend un autre proprietaire pour ce seul fichier : un vrai `chown`
+    demanderait root."""
+    inode, reel = os.lstat(fichier).st_ino, os.fstat
+
+    def fstat(fd):
+        e = reel(fd)
+        if e.st_ino != inode:
+            return e
+        champs = list(e)
+        champs[stat.ST_UID] = os.geteuid() + 1
+        return os.stat_result(champs)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+
+
+def poser_non_contenu(monkeypatch, config: Path, ailleurs: Path, forme: str) -> str:
+    """Pose un settings.json qui n'est pas un fichier ordinaire du compte et rend le
+    debut du refus attendu. Le contenu vise est canonique : seule la forme refuse."""
+    fichier = config / "settings.json"
+    if forme == "lien":
+        cible = poser_reglages(ailleurs, CANONIQUE)
+        fichier.symlink_to(cible)
+        return "lien symbolique"
+    if forme == "lien_casse":
+        fichier.symlink_to(ailleurs / "absent")
+        return "lien symbolique"
+    if forme == "repertoire":
+        fichier.mkdir()
+    elif forme == "fifo":
+        os.mkfifo(fichier)
+    elif forme == "socket":
+        # Nom relatif au repertoire : la longueur d'une adresse AF_UNIX est bornee.
+        with socket.socket(socket.AF_UNIX) as prise, _bs_fd(config) as fd:
+            prise.bind(f"/proc/self/fd/{fd}/settings.json")
+    elif forme == "illisible":
+        poser_reglages(config, CANONIQUE, 0o200)
+    else:
+        assert forme == "autre_compte"
+        _autre_compte(monkeypatch, poser_reglages(config, CANONIQUE))
+        return "reglages d'un autre compte"
+    return "reglages illisibles"
+
+
+NON_CONTENUS = [
+    "lien",
+    "lien_casse",
+    "repertoire",
+    "fifo",
+    "socket",
+    pytest.param(
+        "illisible",
+        marks=pytest.mark.skipif(SOUS_ROOT, reason="root ignore les permissions"),
+    ),
+    "autre_compte",
+]
+
+
+@pytest.mark.parametrize("option", [[], [REMOTE]], ids=["sans", "avec"])
+@pytest.mark.parametrize("forme", NON_CONTENUS)
+def test_u1_ecart_ce_qui_n_est_pas_un_contenu_est_refuse_sans_effet(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, capsys, forme, option
+):
+    attendu = poser_non_contenu(
+        monkeypatch, monde.config, monde.racine / "ailleurs", forme
+    )
+    versions = Versions(monde.config)
+    avant = attributs_sous(monde.racine)
+    with delai():
+        code = main([*arguments(monde), *option], version_moteur=versions)
+    erreur = capsys.readouterr().err
+    assert code == 1
+    assert erreur.startswith(f"sophia : {attendu}")
+    assert str(monde.config / "settings.json") in erreur
+    assert "avertissement" not in erreur
+    assert versions.vus == [] and faux_moteur["exec"] == []
+    assert attributs_sous(monde.racine) == avant
+
+
+@pytest.mark.parametrize("forme", NON_CONTENUS)
+def test_u1_ecart_remettre_refuse_ce_qui_n_est_pas_un_contenu(
+    config_bs, tmp_path, monkeypatch, forme
+):
+    attendu = poser_non_contenu(monkeypatch, config_bs, tmp_path / "ailleurs", forme)
+    avant = attributs_sous(tmp_path)
+    gc.collect()  # voir le commentaire de tete
+    fds = _bs_fds()
+    with delai(), pytest.raises(LancementRefuse, match=f"^{attendu}"):
+        remettre_settings(config_bs, CANONIQUE.decode())
+    assert _bs_fds() == fds
+    assert attributs_sous(tmp_path) == avant
+
+
+REFUS_AVANT_ECRITURE = {
+    "marqueur": lambda m: poser(m.srv, ".git"),
+    "moteur_absent": lambda m: m.moteur.unlink(),
+    "valeurs_absentes": lambda m: m.valeurs.unlink(),
+    "extensions": lambda m: (m.config / "CLAUDE.md").write_text("x"),
+    "etat_historique": lambda m: (m.config / ".config.json").write_text('{"a": 1}'),
+}
+
+
+@pytest.mark.parametrize("cas", REFUS_AVANT_ECRITURE)
+def test_u1_ecart_un_autre_refus_vient_avant_la_remise(
+    monde, faux_moteur, depot_et_home_factices, capsys, cas
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    REFUS_AVANT_ECRITURE[cas](monde)
+    avant = attributs_sous(monde.racine)
+    assert main(arguments(monde)) == 1
+    assert "reglages differents" not in capsys.readouterr().err
+    assert faux_moteur["exec"] == []
+    assert attributs_sous(monde.racine) == avant
+
+
+@pytest.mark.parametrize("tenu", ["sophia", "lecteur"])
+def test_u1_ecart_une_session_ou_une_lecture_en_cours_laisse_le_fichier_intact(
+    monde, faux_moteur, depot_et_home_factices, capsys, tenu
+):
+    fichier = poser_reglages(monde.config, ECARTS["hooks"])
+    avant = attributs(fichier)
+    verrou = prendre_verrou(monde.execution if tenu == "sophia" else monde.lecteur)
+    try:
+        assert main(arguments(monde)) == 1
+    finally:
+        os.close(verrou)
+    assert "reglages differents" not in capsys.readouterr().err
+    assert faux_moteur["exec"] == []
+    assert attributs(fichier) == avant
+    assert copies(monde.config) == {}
+
+
+def test_u1_ecart_le_verrou_du_config_dir_tenu_refuse_fichier_intact(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, capsys
+):
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    fichier = poser_reglages(monde.config, ECARTS["hooks"])
+    avant = attributs(fichier)
+    porteur = _bs_tenir_ici(monde.config)
+    try:
+        assert main(arguments(monde)) == 1
+    finally:
+        os.close(porteur)
+    assert "reglages differents" not in capsys.readouterr().err
+    assert faux_moteur["exec"] == []
+    assert attributs(fichier) == avant
+    assert copies(monde.config) == {}
+
+
+# La remise : d'un bloc, sous le verrou, puis comparee.
+
+
+def test_u1_ecart_la_copie_precede_un_remplacement_d_un_bloc_sous_le_verrou(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch
+):
+    fichier = poser_reglages(monde.config, ECARTS["hooks"])
+    vus = []
+
+    def noter():
+        vus.append(
+            (_bs_libre(monde.config), fichier.read_bytes(), copies(monde.config))
+        )
+
+    autour_du_remplacement(monkeypatch, fichier, avant=noter, apres=noter)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    gardee = {"1": ECARTS["hooks"]}
+    assert vus == [(False, ECARTS["hooks"], gardee), (False, CANONIQUE, gardee)]
+
+
+def reecrire(fichier: Path, forme: str):
+    if forme == "supprime":
+        fichier.unlink()
+    elif forme == "lien":
+        fichier.rename(fichier.parent.parent / "deplace.json")
+        fichier.symlink_to(fichier.parent.parent / "deplace.json")
+    else:
+        fichier.write_bytes(ECARTS[forme])
+
+
+FORMES_TARDIVES = ["hooks", "meme_longueur", "un_octet_de_plus", "supprime", "lien"]
+
+
+@pytest.mark.parametrize("ecart", [True, False], ids=["ecart", "canonique"])
+@pytest.mark.parametrize("forme", FORMES_TARDIVES)
+def test_u1_ecart_reecrit_juste_apres_la_remise_refuse_avant_version(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, capsys, forme, ecart
+):
+    """Le moteur ne prend pas le verrou du config dir : ce qu'il y ecrit entre la remise
+    et la comparaison ne doit pas etre lance."""
+    fichier = poser_reglages(monde.config, ECARTS["env"] if ecart else CANONIQUE)
+    autour_du_remplacement(monkeypatch, fichier, apres=lambda: reecrire(fichier, forme))
+    versions = Versions(monde.config)
+    assert main(arguments(monde), version_moteur=versions) == 1
+    erreur = capsys.readouterr().err
+    attendu = "lien symbolique" if forme == "lien" else "reglages changes pendant le"
+    assert attendu in erreur
+    assert erreur.count(ligne_d_ecart(monde.config)) == ecart
+    assert versions.vus == [] and faux_moteur["exec"] == []
+    assert _bs_libre(monde.config)
+
+
+@pytest.mark.parametrize("forme", FORMES_TARDIVES)
+def test_u1_ecart_reecrit_pendant_version_refuse_avant_l_exec(
+    monde, faux_moteur, depot_et_home_factices, capsys, forme
+):
+    fichier = poser_reglages(monde.config, CANONIQUE)
+    versions = Versions(monde.config, avant=lambda: reecrire(fichier, forme))
+    assert main(arguments(monde), version_moteur=versions) == 1
+    erreur = capsys.readouterr().err
+    attendu = "lien symbolique" if forme == "lien" else "reglages changes pendant le"
+    assert attendu in erreur
+    assert "avertissement" not in erreur
+    assert versions.vus == [CANONIQUE] and faux_moteur["exec"] == []
+
+
+# L'avertissement : verrous liberes, jamais perdu, jamais bloquant.
+
+
+class SondeVerrous:
+    """stderr qui note, a chaque ecriture, quels verrous sont libres. `config` a `None` :
+    le verrou du config dir n'est pas sonde."""
+
+    def __init__(self, monde, config: Path | None):
+        self.config = config
+        self.fichiers = (monde.lecteur / VERROU, monde.execution / VERROU)
+        self.texte = ""
+        self.libres: set[tuple] = set()
+
+    @staticmethod
+    def _libre(fichier: Path) -> bool:
+        with open(fichier, "rb") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        return True
+
+    def write(self, texte: str) -> int:
+        config = True if self.config is None else _bs_libre(self.config)
+        if "avertissement" in texte:
+            self.libres.add((config, *map(self._libre, self.fichiers)))
+        self.texte += texte
+        return len(texte)
+
+    def flush(self) -> None:
+        pass
+
+
+# Config dir et Lecteur libres, execution de Sophia tenue.
+LIBRES_SAUF_SOPHIA = {(True, True, False)}
+
+
+@pytest.mark.parametrize("issue", ["lance", "refuse"])
+def test_u1_ecart_les_avertissements_s_ecrivent_verrou_du_lecteur_libere(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, issue
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    _bs_poser(monde.config, f"{PREFIXE_SETTINGS}abcdefgh")
+    sonde = SondeVerrous(monde, monde.config)
+    versions = Versions(
+        monde.config, rendu=None if issue == "lance" else "2.1.1 (Claude Code)"
+    )
+    monkeypatch.setattr(sys, "stderr", sonde)
+    if issue == "lance":
+        with pytest.raises(Exec):
+            main(arguments(monde), version_moteur=versions)
+    else:
+        assert main(arguments(monde), version_moteur=versions) == 1
+        assert faux_moteur["exec"] == []
+    monkeypatch.undo()
+    lignes = sonde.texte.splitlines(keepends=True)
+    avertissements = [ligne for ligne in lignes if "avertissement" in ligne]
+    assert sorted(avertissements) == sorted(
+        [
+            (
+                "sophia : avertissement : config dir : 1 .sophia-settings-* orphelin(s)"
+                " retire(s)\n"
+            ),
+            ligne_d_ecart(monde.config),
+        ]
+    )
+    assert len(lignes) == (2 if issue == "lance" else 3)
+    assert sonde.libres == LIBRES_SAUF_SOPHIA
+    exiger_canonique(monde.config)
+
+
+def test_u1_ecart_la_liberation_en_echec_s_annonce_verrou_du_lecteur_libere(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch
+):
+    sonde = SondeVerrous(monde, None)
+    _bs_instrumenter_verrou(monkeypatch, monde.config, OSError(errno.EIO, "panne"))
+    monkeypatch.setattr(sys, "stderr", sonde)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    monkeypatch.undo()
+    assert "liberation du verrou en echec" in sonde.texte
+    assert sonde.libres == LIBRES_SAUF_SOPHIA
+
+
+@pytest.mark.parametrize(
+    "etape", ["ecrire_profil_lecteur", "preparer_journal", "version"]
+)
+def test_u1_ecart_un_refus_apres_la_remise_annonce_une_fois_la_copie(
+    monde, faux_moteur, depot_et_home_factices, capsys, etape
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+
+    def panne(*_a, **_kw):
+        raise LancementRefuse("refus injecte")
+
+    kw = {"version_moteur": panne} if etape == "version" else {}
+    with pytest.MonkeyPatch.context() as mp:
+        if etape != "version":
+            mp.setattr(lanceur, etape, panne)
+        assert main(arguments(monde), **kw) == 1
+    assert capsys.readouterr().err == (
+        ligne_d_ecart(monde.config) + "sophia : refus injecte\n"
+    )
+    assert faux_moteur["exec"] == []
+    exiger_canonique(monde.config)
+    # Deja annonce : le lancement suivant est muet.
+    monde.preparer_puis_liberer()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("forme", ["aucun", "ferme", "casse"])
+def test_u1_ecart_un_stderr_inutilisable_n_arrete_pas_le_lancement(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, forme
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+
+    class Casse:
+        def write(self, _):
+            raise BrokenPipeError(errno.EPIPE, "tube ferme")
+
+        def flush(self):
+            raise BrokenPipeError(errno.EPIPE, "tube ferme")
+
+    if forme == "ferme":
+        flux = open(os.devnull, "w")  # noqa: SIM115
+        flux.close()
+    else:
+        flux = None if forme == "aucun" else Casse()
+    monkeypatch.setattr(sys, "stderr", flux)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    exiger_canonique(monde.config)
+    assert copies(monde.config) == {"1": ECARTS["hooks"]}
+
+
+def test_u1_ecart_ecrire_profil_remet_ses_lignes_a_avertir(monde, monkeypatch, capfd):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    _bs_poser(monde.config, f"{PREFIXE_SETTINGS}abcdefgh")
+    _bs_instrumenter_verrou(monkeypatch, monde.config, OSError(errno.EIO, "panne"))
+    recus = []
+    ecrire_profil(monde.execution, monde.config, rendre_profil(), avertir=recus.append)
+    monkeypatch.undo()
+    assert len(recus) == 3
+    assert f"1 {PREFIXE_SETTINGS}* orphelin(s) retire(s)" in recus
+    assert (
+        "reglages differents du profil, non conserves ; copie :"
+        f" {monde.config / ECARTES}1"
+    ) in recus
+    assert any(r.startswith("liberation du verrou en echec") for r in recus)
+    assert tuple(capfd.readouterr()) == ("", "")
+
+
+def test_u1_ecart_ecrire_profil_ecrit_sur_stderr_par_defaut(monde, monkeypatch):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    sonde = _BsStderrSonde(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    ecrire_profil(monde.execution, monde.config, rendre_profil())
+    monkeypatch.undo()
+    assert sonde.texte == ligne_d_ecart(monde.config)
+    assert sonde.libre and all(sonde.libre)
+
+
+@pytest.mark.parametrize(
+    "balayage",
+    [Balayage(2, 0, None), Balayage(1, 1, errno.EIO), Balayage(0, 1, 5, True)],
+    ids=["retires", "melange", "liste"],
+)
+def test_u1_ecart_avertir_balayage_remet_les_memes_lignes_a_avertir(capsys, balayage):
+    avertir_balayage(balayage)
+    lignes = capsys.readouterr().err.splitlines()
+    recus = []
+    avertir_balayage(balayage, recus.append)
+    assert recus
+    assert [f"sophia : avertissement : config dir : {r}" for r in recus] == lignes
+    assert capsys.readouterr().err == ""
+
+
+# Pannes : l'ancien fichier entier ou le canonique, a chaque instant.
+
+ANCIENNES = [b"copie-a", b"copie-b", b"copie-c"]
+PLEINES = [b"copie-%d" % i for i in range(10)]
+
+
+def casser(monkeypatch, config: Path, etape: str, erreur: BaseException):
+    """Une seule operation du config dir echoue. `recul_N` : le recul de la copie N ;
+    `copie_*`, `remise_*` : le temporaire a moitie ecrit (disque plein), ou son
+    remplacement."""
+    if etape.startswith("recul_"):
+        source_en_panne = config / f"{ECARTES}{etape.removeprefix('recul_')}"
+    else:
+        source_en_panne = None
+    cible_en_panne = {
+        "copie_remplacement": config / f"{ECARTES}1",
+        "remise_remplacement": config / "settings.json",
+    }.get(etape)
+    reel_replace, reel_fsync = os.replace, os.fsync
+
+    def replace(source, cible, *a, **kw):
+        if source_en_panne == Path(os.fspath(source)):
+            raise erreur
+        if cible_en_panne == Path(os.fspath(cible)):
+            raise erreur
+        return reel_replace(source, cible, *a, **kw)
+
+    def fsync(fd):
+        chemin = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        if chemin.parent == config and etape.endswith("_ecriture"):
+            remise = chemin.read_bytes() == CANONIQUE
+            if remise == etape.startswith("remise"):
+                os.ftruncate(fd, 5)
+                raise erreur
+        return reel_fsync(fd)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+ETAPES = [
+    "recul_3",
+    "recul_2",
+    "recul_1",
+    "copie_ecriture",
+    "copie_remplacement",
+    "remise_ecriture",
+    "remise_remplacement",
+]
+
+
+@pytest.mark.parametrize("etape", ETAPES)
+def test_u1_ecart_une_panne_refuse_sans_rien_perdre_puis_le_lancement_suivant_repare(
+    monde, faux_moteur, depot_et_home_factices, capsys, etape
+):
+    fichier = poser_reglages(monde.config, ECARTS["hooks"])
+    poser_copies(monde.config, *ANCIENNES)
+    avant = attributs(fichier)
+    with pytest.MonkeyPatch.context() as mp:
+        casser(mp, monde.config, etape, OSError(errno.ENOSPC, "disque plein"))
+        assert main(arguments(monde)) == 1
+    erreur = capsys.readouterr().err
+    assert "disque plein" in erreur
+    # Annoncee des qu'elle existe, pas avant.
+    copiee = etape.startswith("remise")
+    assert erreur.count(ligne_d_ecart(monde.config)) == copiee
+    assert erreur.count("reglages differents") == copiee
+    assert faux_moteur["exec"] == []
+    assert attributs(fichier) == avant
+    assert fichier.read_bytes() == ECARTS["hooks"]
+    assert set(ANCIENNES) <= set(copies(monde.config).values())
+    assert temporaires(monde.config) == []
+    assert _bs_libre(monde.config)
+
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert capsys.readouterr().err == ligne_d_ecart(monde.config)
+    exiger_canonique(monde.config)
+    assert copies(monde.config) == rangs(ECARTS["hooks"], *ANCIENNES)
+
+
+@pytest.mark.parametrize("etape", ETAPES)
+@pytest.mark.parametrize(
+    "erreur",
+    [OSError(errno.ENOSPC, "disque plein"), MemoryError(), KeyboardInterrupt()],
+    ids=["disque", "memoire", "interruption"],
+)
+def test_u1_ecart_remettre_en_panne_propage_sans_rien_perdre(config_bs, etape, erreur):
+    fichier = poser_reglages(config_bs, ECARTS["hooks"])
+    poser_copies(config_bs, *ANCIENNES)
+    avant = attributs(fichier)
+    gc.collect()  # voir le commentaire de tete
+    fds = _bs_fds()
+    with pytest.MonkeyPatch.context() as mp:
+        casser(mp, config_bs, etape, erreur)
+        with pytest.raises(type(erreur)) as info:
+            remettre_settings(config_bs, CANONIQUE.decode())
+    assert info.value is erreur
+    assert _bs_fds() == fds
+    assert attributs(fichier) == avant
+    assert set(ANCIENNES) <= set(copies(config_bs).values())
+    assert temporaires(config_bs) == []
+    assert _bs_libre(config_bs)
+    remettre_settings(config_bs, CANONIQUE.decode())
+    exiger_canonique(config_bs)
+    assert copies(config_bs) == rangs(ECARTS["hooks"], *ANCIENNES)
+
+
+def mourir_avant(n: int, config: Path, action) -> bool:
+    """`action` dans un processus tue sans menage juste avant sa n-ieme operation sur
+    `config` (creation d'un temporaire, `fsync`, remplacement) : aucun `finally` ne
+    passe, comme sous SIGKILL. Vrai si elle a fini avant."""
+    pid = os.fork()
+    if pid == 0:
+        code = 3
+        try:
+            faites = 0
+
+            def compter(reel, vise):
+                def appel(*a, **kw):
+                    nonlocal faites
+                    if vise(*a, **kw):
+                        faites += 1
+                        if faites == n:
+                            os._exit(9)
+                    return reel(*a, **kw)
+
+                return appel
+
+            os.replace = compter(
+                os.replace, lambda _s, c, *a, **kw: Path(c).parent == config
+            )
+            os.fsync = compter(
+                os.fsync,
+                lambda fd: Path(os.readlink(f"/proc/self/fd/{fd}")).parent == config,
+            )
+            tempfile.mkstemp = compter(
+                tempfile.mkstemp, lambda *a, **kw: Path(kw["dir"]) == config
+            )
+            action()
+            code = 0
+        finally:
+            os._exit(code)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert code in (0, 9)
+    return code == 0
+
+
+@pytest.mark.parametrize("voie", ["remettre", "ecrire_profil"])
+@pytest.mark.parametrize("copies_avant", [[], ANCIENNES, PLEINES], ids=len)
+def test_u1_ecart_un_arret_brutal_a_chaque_etape_se_reprend(
+    tmp_path, capsys, voie, copies_avant
+):
+    ancien = ECARTS["hooks"]
+    for n in range(1, 100):
+        config, execution = tmp_path / f"c{n}", tmp_path / f"x{n}"
+        fichier = poser_reglages(config, ancien)
+        poser_copies(config, *copies_avant)
+
+        def profil(execution=execution, config=config):
+            ecrire_profil(execution, config, rendre_profil())
+
+        def remettre(config=config):
+            remettre_settings(config, CANONIQUE.decode())
+
+        fini = mourir_avant(n, config, remettre if voie == "remettre" else profil)
+
+        # L'instant de l'arret : un fichier entier, et l'ancien quelque part.
+        trouve = fichier.read_bytes()
+        assert trouve in (ancien, CANONIQUE)
+        assert ancien in (trouve, *copies(config).values())
+        assert set(copies_avant[:9]) <= set(copies(config).values())
+
+        profil()
+        exiger_canonique(config)
+        assert copies(config) == rangs(*[ancien, *copies_avant][:10])
+        assert temporaires(config) == []
+        if fini:
+            break
+    # Deux temporaires crees, ecrits et poses, plus un recul par copie.
+    assert n > 6 + min(len(copies_avant), 9)
+
+
+def test_u1_ecart_un_temporaire_orphelin_ne_bloque_pas(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    _bs_poser(monde.config, f"{PREFIXE_SETTINGS}abcdefgh")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    exiger_canonique(monde.config)
+    assert temporaires(monde.config) == []
+    assert ligne_d_ecart(monde.config) in capsys.readouterr().err
+
+
+# `remettre_settings` : la remise du Lecteur, muette.
+
+
+def test_u1_ecart_remettre_agit_sous_le_verrou_et_se_tait(
+    config_bs, monkeypatch, capfd
+):
+    fichier = poser_reglages(config_bs, ECARTS["hooks"])
+    libres = []
+    autour_du_remplacement(
+        monkeypatch, fichier, avant=lambda: libres.append(_bs_libre(config_bs))
+    )
+    gc.collect()  # voir le commentaire de tete
+    fds = _bs_fds()
+    assert remettre_settings(config_bs, CANONIQUE.decode()) == config_bs / f"{ECARTES}1"
+    assert _bs_fds() == fds
+    assert libres == [False]
+    assert _bs_libre(config_bs)
+    exiger_canonique(config_bs)
+    assert copies(config_bs) == {"1": ECARTS["hooks"]}
+    assert remettre_settings(config_bs, CANONIQUE.decode()) is None
+    assert copies(config_bs) == {"1": ECARTS["hooks"]}
+    assert tuple(capfd.readouterr()) == ("", "")
+
+
+@pytest.mark.parametrize("forme", ["0600", "0644", "deux_noms", "absent"])
+def test_u1_ecart_remettre_n_ecrit_rien_ni_n_attend_si_rien_ne_differe(
+    config_bs, tmp_path, monkeypatch, forme
+):
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    if forme != "absent":
+        mode = 0o644 if forme == "0644" else 0o600
+        fichier = poser_reglages(config_bs, CANONIQUE, mode)
+        if forme == "deux_noms":
+            os.link(fichier, tmp_path / "second_nom")
+    avant = attributs_sous(tmp_path)
+    porteur = _bs_tenir_ici(config_bs)
+    try:
+        assert remettre_settings(config_bs, CANONIQUE.decode()) is None
+    finally:
+        os.close(porteur)
+    assert attributs_sous(tmp_path) == avant
+
+
+def test_u1_ecart_remettre_refuse_si_le_verrou_est_tenu(config_bs, monkeypatch):
+    monkeypatch.setattr(lanceur, "ATTENTE_CONFIG_S", 0.0)
+    poser_reglages(config_bs, ECARTS["hooks"])
+    avant = attributs_sous(config_bs)
+    porteur = _bs_tenir_ici(config_bs)
+    try:
+        with pytest.raises(VerrouTenu):
+            remettre_settings(config_bs, CANONIQUE.decode())
+    finally:
+        os.close(porteur)
+    assert attributs_sous(config_bs) == avant
+
+
+@pytest.mark.parametrize("devenu", ["env", "canonique", "absent", "lien"])
+def test_u1_ecart_remettre_relit_le_fichier_sous_le_verrou(
+    config_bs, tmp_path, monkeypatch, devenu
+):
+    """Le fichier change pendant l'attente du verrou : seul compte ce qu'il est
+    ensuite."""
+    fichier = poser_reglages(config_bs, ECARTS["hooks"])
+    ailleurs = tmp_path / "ailleurs.json"
+    reel, apres = lanceur.verrouiller_config_dir, []
+
+    def verrouiller(*a, **kw):
+        fd = reel(*a, **kw)
+        if devenu == "absent":
+            fichier.unlink()
+        elif devenu == "lien":
+            fichier.rename(ailleurs)
+            fichier.symlink_to(ailleurs)
+        else:
+            poser_reglages(config_bs, ECARTS.get(devenu, CANONIQUE))
+        apres.append(attributs_sous(tmp_path))
+        return fd
+
+    monkeypatch.setattr(lanceur, "verrouiller_config_dir", verrouiller)
+    if devenu == "env":
+        assert remettre_settings(config_bs, CANONIQUE.decode()) is not None
+        assert copies(config_bs) == {"1": ECARTS["env"]}
+        exiger_canonique(config_bs)
+        return
+    if devenu == "lien":
+        with pytest.raises(LancementRefuse, match="lien symbolique"):
+            remettre_settings(config_bs, CANONIQUE.decode())
+    else:
+        assert remettre_settings(config_bs, CANONIQUE.decode()) is None
+    assert apres == [attributs_sous(tmp_path)]
+    assert _bs_libre(config_bs)
+
+
+# Un repertoire sous un nom de copie ne compte pas parmi les rangs (H3-1).
+
+TOUS_LES_RANGS = tuple(range(1, 11))
+
+
+def poser_repertoires_de_copie(config: Path, *numeros: int) -> list[Path]:
+    """Non vides : ni remplacables par `os.replace` ni effacables par megarde."""
+    poses = []
+    for rang in numeros:
+        repertoire = config / f"{ECARTES}{rang}"
+        repertoire.mkdir(mode=0o700)
+        (repertoire / "temoin").write_bytes(b"temoin")
+        poses.append(repertoire)
+    return poses
+
+
+def copies_hors_repertoires(config: Path) -> dict[int, bytes]:
+    return {
+        int(p.name.removeprefix(ECARTES)): p.read_bytes()
+        for p in config.iterdir()
+        if p.name.startswith(ECARTES) and not p.is_dir()
+    }
+
+
+def attributs_des(repertoires: list[Path]) -> list[dict]:
+    return [attributs_sous(r) for r in repertoires]
+
+
+@pytest.mark.parametrize("remplis", [True, False], ids=["pleins", "vides"])
+@pytest.mark.parametrize(
+    "numeros",
+    [(1,), (9,), (10,), (1, 10), (1, 2, 3), TOUS_LES_RANGS[1:], TOUS_LES_RANGS[:-1]],
+    ids=["en_1", "en_9", "en_10", "aux_bouts", "en_tete", "seul_1", "seul_10"],
+)
+def test_u1_ecart_un_repertoire_n_est_pas_un_rang(config_bs, numeros, remplis):
+    libres = [r for r in TOUS_LES_RANGS if r not in numeros]
+    repertoires = poser_repertoires_de_copie(config_bs, *numeros)
+    anciennes = [b"ancienne %d" % r for r in libres] if remplis else []
+    for rang, contenu in zip(libres, anciennes):
+        (config_bs / f"{ECARTES}{rang}").write_bytes(contenu)
+    avant = attributs_des(repertoires)
+    poser_reglages(config_bs, b"neuf")
+
+    rendu = remettre_settings(config_bs, CANONIQUE.decode())
+
+    assert rendu == config_bs / f"{ECARTES}{libres[0]}"
+    attendues = [b"neuf", *anciennes][: len(libres)]
+    assert copies_hors_repertoires(config_bs) == dict(zip(libres, attendues))
+    assert attributs_des(repertoires) == avant
+    exiger_canonique(config_bs)
+
+
+def test_u1_ecart_le_recul_saute_un_repertoire_et_s_arrete_au_rang_libre(config_bs):
+    (config_bs / f"{ECARTES}1").write_bytes(b"a")
+    (config_bs / f"{ECARTES}4").write_bytes(b"d")
+    repertoires = poser_repertoires_de_copie(config_bs, 2)
+    avant = attributs_des(repertoires)
+    quatrieme = attributs(config_bs / f"{ECARTES}4")
+    poser_reglages(config_bs, b"neuf")
+    remettre_settings(config_bs, CANONIQUE.decode())
+    assert copies_hors_repertoires(config_bs) == {1: b"neuf", 3: b"a", 4: b"d"}
+    assert attributs(config_bs / f"{ECARTES}4") == quatrieme
+    assert attributs_des(repertoires) == avant
+
+
+def test_u1_ecart_le_doublon_se_juge_sur_le_premier_rang_hors_repertoire(config_bs):
+    poser_repertoires_de_copie(config_bs, 1)
+    (config_bs / f"{ECARTES}2").write_bytes(b"meme")
+    (config_bs / f"{ECARTES}3").write_bytes(b"autre")
+    poser_reglages(config_bs, b"meme")
+    assert remettre_settings(config_bs, CANONIQUE.decode()) == (
+        config_bs / f"{ECARTES}2"
+    )
+    assert copies_hors_repertoires(config_bs) == {2: b"meme", 3: b"autre"}
+
+
+@pytest.mark.parametrize("rang", [1, 10])
+def test_u1_ecart_un_lien_vers_un_repertoire_reste_un_rang(config_bs, tmp_path, rang):
+    cible = tmp_path / "cible"
+    cible.mkdir()
+    (cible / "temoin").write_bytes(b"temoin")
+    for autre in TOUS_LES_RANGS:
+        if autre != rang:
+            (config_bs / f"{ECARTES}{autre}").write_bytes(b"%d" % autre)
+    (config_bs / f"{ECARTES}{rang}").symlink_to(cible)
+    avant = attributs_sous(cible)
+    poser_reglages(config_bs, b"neuf")
+    assert remettre_settings(config_bs, CANONIQUE.decode()) == (
+        config_bs / f"{ECARTES}1"
+    )
+    assert attributs_sous(cible) == avant
+    exiger_prive(config_bs / f"{ECARTES}1", b"neuf")
+    if rang == 1:
+        assert (config_bs / f"{ECARTES}2").is_symlink()
+    else:
+        # Le dernier rang : le plus ancien, chasse par le neuvieme.
+        dernier = config_bs / f"{ECARTES}10"
+        assert not dernier.is_symlink() and dernier.read_bytes() == b"9"
+
+
+@pytest.mark.parametrize("numeros", [(1,), (1, 2)], ids=["en_2", "en_3"])
+def test_u1_ecart_l_avertissement_donne_le_rang_reellement_ecrit(
+    monde, faux_moteur, depot_et_home_factices, capsys, numeros
+):
+    poser_reglages(monde.config, ECARTS["hooks"])
+    poser_repertoires_de_copie(monde.config, *numeros)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    copie = monde.config / f"{ECARTES}{len(numeros) + 1}"
+    assert capsys.readouterr().err == (
+        "sophia : avertissement : config dir : reglages differents du profil, non"
+        f" conserves ; copie : {copie}\n"
+    )
+    exiger_prive(copie, ECARTS["hooks"])
+
+
+def test_u1_ecart_dix_repertoires_remettre_refuse_sans_rien_ecrire(config_bs):
+    poser_repertoires_de_copie(config_bs, *TOUS_LES_RANGS)
+    poser_reglages(config_bs, ECARTS["hooks"])
+    avant = attributs_sous(config_bs)
+    with pytest.raises(LancementRefuse, match="reglages ecartes impossibles a garder"):
+        remettre_settings(config_bs, CANONIQUE.decode())
+    assert attributs_sous(config_bs) == avant
+    assert _bs_libre(config_bs)
+
+
+def test_u1_ecart_dix_repertoires_et_un_canonique_ne_refusent_rien(
+    monde, faux_moteur, depot_et_home_factices, capsys
+):
+    poser_reglages(monde.config, CANONIQUE)
+    poser_repertoires_de_copie(monde.config, *TOUS_LES_RANGS)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("retire", [1, 5, 10])
+def test_u1_ecart_dix_repertoires_refusent_le_lancement_jusqu_a_en_retirer_un(
+    monde, faux_moteur, depot_et_home_factices, capsys, retire
+):
+    fichier = poser_reglages(monde.config, ECARTS["hooks"])
+    repertoires = poser_repertoires_de_copie(monde.config, *TOUS_LES_RANGS)
+    intact, avant = attributs(fichier), attributs_des(repertoires)
+    versions = Versions(monde.config)
+
+    assert main(arguments(monde), version_moteur=versions) == 1
+
+    erreur = capsys.readouterr().err
+    assert erreur.startswith("sophia : reglages ecartes impossibles a garder")
+    assert erreur.count("\n") == 1
+    assert versions.vus == [] and faux_moteur["exec"] == []
+    assert attributs(fichier) == intact
+    assert attributs_des(repertoires) == avant
+    assert copies_hors_repertoires(monde.config) == {}
+    assert temporaires(monde.config) == []
+
+    repertoires[retire - 1].rename(monde.racine / "deplace")
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    exiger_canonique(monde.config)
+    assert copies_hors_repertoires(monde.config) == {retire: ECARTS["hooks"]}
+
+
+# Pendant les avertissements : la derniere comparaison vient apres eux (H3-3).
+
+
+class SondeReecrit(SondeVerrous):
+    """stderr qui reecrit settings.json a la premiere ligne d'avertissement."""
+
+    def __init__(self, monde, forme: str):
+        super().__init__(monde, monde.config)
+        self.forme = forme
+        self.reecrit = False
+
+    def write(self, texte: str) -> int:
+        if "avertissement" in texte and not self.reecrit:
+            self.reecrit = True
+            reecrire(self.config / "settings.json", self.forme)
+        return super().write(texte)
+
+
+@pytest.mark.parametrize("ecart", [True, False], ids=["ecart", "balayage_seul"])
+@pytest.mark.parametrize("forme", FORMES_TARDIVES)
+def test_u1_ecart_reecrit_pendant_les_avertissements_refuse_avant_l_exec(
+    monde, faux_moteur, depot_et_home_factices, monkeypatch, forme, ecart
+):
+    poser_reglages(monde.config, ECARTS["env"] if ecart else CANONIQUE)
+    if not ecart:
+        _bs_poser(monde.config, f"{PREFIXE_SETTINGS}abcdefgh")
+    sonde = SondeReecrit(monde, forme)
+    versions = Versions(monde.config)
+    monkeypatch.setattr(sys, "stderr", sonde)
+    assert main(arguments(monde), version_moteur=versions) == 1
+    monkeypatch.undo()
+    assert sonde.reecrit
+    attendu = "lien symbolique" if forme == "lien" else "reglages changes pendant le"
+    assert attendu in sonde.texte
+    assert versions.vus == [CANONIQUE] and faux_moteur["exec"] == []
+    assert SondeVerrous._libre(monde.execution / VERROU)
+    assert SondeVerrous._libre(monde.lecteur / VERROU)
+    assert _bs_libre(monde.config)
