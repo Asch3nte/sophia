@@ -29,6 +29,8 @@
       "src/sophia/depot.py": "tests/test_declenchement.py tests/test_definitions_neutres.py tests/test_depot.py tests/test_enveloppe_crochet.py tests/test_lecteur_claude_code.py tests/test_noms.py tests/test_quarantaine.py tests/test_repertoires_graphe.py",
       "src/sophia/disjonction.py": "tests/test_declenchement.py tests/test_definitions_neutres.py",
       "src/sophia/document.py": "tests/test_boite_entree.py tests/test_crochet_claude_code.py tests/test_declenchement.py tests/test_definitions_neutres.py tests/test_enveloppe_crochet.py tests/test_executant_journal.py tests/test_executant_magasin_noms.py tests/test_noms.py tests/test_reprise.py tests/test_vidage.py",
+      "src/sophia/espace_interne.py": "tests/test_definitions_neutres.py tests/test_espace_ensemble.py tests/test_espace_interne.py",
+      "src/sophia/espace_mcp.py": "tests/test_definitions_neutres.py tests/test_espace_ensemble.py tests/test_espace_mcp.py",
       "src/sophia/essais.py": "tests/test_classement_refus.py tests/test_declenchement.py tests/test_definitions_neutres.py tests/test_enveloppe_crochet.py tests/test_essais.py tests/test_jeton.py tests/test_lecteur_claude_code.py tests/test_quarantaine.py tests/test_reprise.py tests/test_vidage.py",
       "src/sophia/executant_journal.py": "tests/test_definitions_neutres.py tests/test_executant_journal.py",
       "src/sophia/executant_magasin_noms.py": "tests/test_definitions_neutres.py tests/test_executant_journal.py tests/test_executant_magasin_noms.py tests/test_noms.py",
@@ -56,7 +58,7 @@
       "src/sophia/resumer.py": "tests/test_definitions_neutres.py tests/test_resumer.py",
       "src/sophia/resumeur_claude_code.py": "tests/test_definitions_neutres.py tests/test_resumer.py tests/test_resumeur_claude_code.py",
       "src/sophia/sortie_claude_code.py": "tests/test_classement_refus.py tests/test_definitions_neutres.py tests/test_enveloppe_crochet.py tests/test_lecteur_claude_code.py tests/test_quarantaine.py tests/test_reprise.py tests/test_resumer.py tests/test_resumeur_claude_code.py tests/test_sortie_claude_code.py",
-      "src/sophia/sortie_lecteur.py": "tests/test_agents.py tests/test_classement_refus.py tests/test_crochet_session.py tests/test_definitions_neutres.py tests/test_executant_journal.py tests/test_executant_magasin_noms.py tests/test_executant_noms.py tests/test_executant_rapport.py tests/test_executant_reference.py tests/test_lecteur_claude_code.py tests/test_magasin.py tests/test_noms.py tests/test_quarantaine.py tests/test_rendu_claude_code.py tests/test_reprise.py tests/test_resumeur_claude_code.py tests/test_sortie_claude_code.py tests/test_sortie_lecteur.py tests/test_sortie_lecteur_cache.py tests/test_sorties.py tests/test_souvenirs.py tests/test_vidage.py",
+      "src/sophia/sortie_lecteur.py": "tests/test_agents.py tests/test_classement_refus.py tests/test_crochet_session.py tests/test_definitions_neutres.py tests/test_espace_mcp.py tests/test_executant_journal.py tests/test_executant_magasin_noms.py tests/test_executant_noms.py tests/test_executant_rapport.py tests/test_executant_reference.py tests/test_lecteur_claude_code.py tests/test_magasin.py tests/test_noms.py tests/test_quarantaine.py tests/test_rendu_claude_code.py tests/test_reprise.py tests/test_resumeur_claude_code.py tests/test_sortie_claude_code.py tests/test_sortie_lecteur.py tests/test_sortie_lecteur_cache.py tests/test_sorties.py tests/test_souvenirs.py tests/test_vidage.py",
       "src/sophia/sorties.py": "tests/test_crochet_memoire.py tests/test_crochet_reprise.py tests/test_crochet_session.py tests/test_definitions_neutres.py tests/test_sorties.py",
       "src/sophia/souvenirs.py": "tests/test_crochet_memoire.py tests/test_crochet_reprise.py tests/test_definitions_neutres.py tests/test_executant_journal.py tests/test_executant_magasin_noms.py tests/test_executant_noms.py tests/test_executant_rapport.py tests/test_noms.py tests/test_oubli.py tests/test_reporter_oublis.py tests/test_resumer.py tests/test_resumeur_claude_code.py tests/test_souvenirs.py",
       "src/sophia/transcription_claude_code.py": "tests/test_crochet_reprise.py tests/test_definitions_neutres.py tests/test_oubli.py tests/test_resumer.py tests/test_resumeur_claude_code.py tests/test_transcription_claude_code.py",
@@ -79,6 +81,9 @@
       "tests/test_definitions_neutres.py": "tests/test_definitions_neutres.py tests/test_essais.py",
       "tests/test_depot.py": "tests/test_depot.py",
       "tests/test_enveloppe_crochet.py": "tests/test_enveloppe_crochet.py",
+      "tests/test_espace_ensemble.py": "tests/test_espace_ensemble.py",
+      "tests/test_espace_interne.py": "tests/test_espace_ensemble.py tests/test_espace_interne.py",
+      "tests/test_espace_mcp.py": "tests/test_espace_ensemble.py tests/test_espace_mcp.py",
       "tests/test_essais.py": "tests/test_essais.py",
       "tests/test_executant_journal.py": "tests/test_executant_journal.py",
       "tests/test_executant_magasin_noms.py": "tests/test_executant_magasin_noms.py",
@@ -159,6 +164,8 @@
     {"chemins": ["src/sophia/souvenirs.py"], "signaux": ["entree-tierce", "ressource", "invariant", "concurrence", "etat-externe"], "niveau": 2, "raison": "souvenirs ecrits par un agent, relus comme texte tiers : schema ferme, bornes, canonique, memoire par resumes (registre sophia-v0-3, decision de la personne du 2026-11-15) ; verrou du repertoire de memoire entre oubli et ecriture (V0-3d2a, cadrage expert V0-3d2 §4)"},
     {"chemins": ["src/sophia/resumer.py"], "signaux": ["etat-externe", "concurrence", "entree-tierce", "invariant", "temps"], "niveau": 2, "raison": "sophia-resumer : liste d'oubli lue au journal avant et apres l'appel au modele, transcription tierce du config dir, ecriture du souvenir sous verrou de la memoire tenu hors de l'appel, aucune ligne de journal (registre sophia-v0-3, cadrage expert V0-3d2 §1 et §4, decisions P1-P4 du 2026-11-17)"},
     {"chemins": ["src/sophia/resumeur_claude_code.py"], "signaux": ["entree-tierce", "invariant", "etat-externe", "temps", "ressource"], "niveau": 2, "raison": "lancement -p du resumeur : transcription tierce en stdin, garde d'outils par drapeaux (M1), echeance et sortie bornees, souvenir rebati par notre code (registre sophia-v0-3, cadrage expert V0-3d, decisions du 2026-11-17)"},
+    {"chemins": ["src/sophia/espace_mcp.py"], "signaux": ["entree-tierce", "concurrence", "temps", "ressource"], "niveau": 2, "raison": "serveur MCP cote sophia et client de la socket : reponse d'un conteneur non fiable, delais globaux, aucune relance apres envoi (registre sophia-agir, contrat P1, 2026-12-27)"},
+    {"chemins": ["src/sophia/espace_interne.py"], "signaux": ["etat-externe", "concurrence", "temps", "ressource"], "niveau": 2, "raison": "executeur du conteneur : travaux en fond, ecritures avec version precedente, PID 1 (registre sophia-agir, contrat P1, 2026-12-27)"},
     {"chemins": ["src/sophia/prompts/resumeur.md"], "signaux": ["invariant"], "niveau": 1, "raison": "prompt du resumeur : memoire par resumes, aucune extraction sur l'utilisateur (registre sophia-v0-3, cadrage expert V0-3d)"}
   ]
 }
