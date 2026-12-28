@@ -1,7 +1,8 @@
 # Reste a faire — sophia
 
-> Mis a jour le 2026-12-28. **Etat present** : main@e476073 (PR #89 a #100 et #102 fusionnees) ; **la VM porte cd92d95**
-> (M-b1, deploye le 2026-12-28, **non fusionne**, PR #103). **Prochain : M-b2, puis M-c.**
+> Mis a jour le 2026-12-29. **Etat present** : main@201720c (PR #103, M-b1, fusionnee) ; **la VM porte cd92d95**
+> (M-b1, deploye le 2026-12-28). **M-b2a ecrit sur `lot-mb2-oubli`, NON commite, NON fusionne, NON deploye** ;
+> **M-b2b a faire** ; les deux se deploient ensemble. **Ensuite M-c.**
 > **File des lots** (cadrage `docs/scoping/free-action.md`, valide par la personne le 2026-12-27) : M-b, M-c, puis L1+L2
 > (deployes ensemble), L3, L4, U2 (gematria), E1, I-1d, W. **En parallele** : P1.
 > **Rien de ce cadrage n'est en service** : web, fichiers et scripts restent fermes a Sophia jusqu'a L1 et L2, le « oui » jusqu'a L3.
@@ -27,24 +28,38 @@
   `docs/scoping/automatic-memory.md`, valide le 2026-12-27 ; il **remplace la decision Q2** (resume par commande
   explicite) ; registre `/home/aschnt/projets/registres/sophia-memoire-auto.md`.
   - **M-b** souvenir remplacable, masquage, mode confidentiel, oubli de la transcription : EN COURS.
-    - **M-b1** (epoques `ouverture`, une seule Sophia par journal, masquage, souvenir remplacable) : commit cd92d95 sur
-      `lot-mb1-memoire`, PR #103 en brouillon, CI verte ; **deploye le 2026-12-28, NON FUSIONNE** (EXPLOITATION §3.1).
-      Relectures hostiles closes (3/3). Reste : sortir la PR #103 du brouillon et fusionner.
     - Vu sur la VM le 2026-12-28 : ligne `ouverture` sur le vrai journal `+a` ; verrou du journal tenu par le seul moteur
       (2.1.322) pendant la session, libre apres ; V5 : 1 souvenir, 11 textes, 0 masquage ; seconde Sophia refusee, mais par
       le verrou du repertoire d'execution.
-    - **Non fait sur la VM** : heritage du verrou par un Bash de Sophia, `--sans-memoire`, telephone, masquage d'un vrai
-      numero, refus propre au verrou du journal.
+    - **Non fait sur la VM** (M-b1, fusionne) : heritage du verrou par un Bash de Sophia, `--sans-memoire`, telephone,
+      masquage d'un vrai numero, refus propre au verrou du journal.
     - Residus acceptes de M-b1 : EXPLOITATION §2.2 (session sans aucune ligne sous `--sans-memoire`) et §3.14
       (masquage, message futur, meme milliseconde, 32 dates).
-    - **M-b2** (demandes, confidentialite, effacement, `.remplacement.tmp`) : prochain, apres les mesures V1 et V2.
+    - **M-b2a** (demandes reconnues, crochet `UserPromptSubmit`, mode confidentiel, familles de copies,
+      `Familles.effacable`, code 5 de `sophia-resumer`) : code ecrit, tests ecrits ; au dernier rapport (serie 4,
+      2026-12-29), 12 rouges dus aux annonces dans `test_crochet_message`, en cours d'adaptation ; ni `delta` ni suite
+      complete sur cet etat. **NON fusionne, NON deploye.** Budget hostile epuise (3/3, dernier constat C3) : pas de 4e
+      passe (a dire a la personne) ; le modele aleatoire de la passe 3 reste a porter en test du depot.
+      **A deployer AVEC M-b2b** : l'annonce « effacee a la prochaine ouverture » n'est vraie qu'avec lui.
+    - **M-b2b** : a faire (`menage.py`, effacement a l'ouverture par le lanceur, sous la seule autorisation de
+      `Familles.effacable` ; retrait des souvenirs deja ecrits d'une conversation confidentielle ou a oublier, encore
+      injectes avec b2a ; dire a l'ouverture « ecartee, pas effacee » ; `sophia-oublier` ; `.remplacement.tmp`). Ses
+      passes hostiles attaquent `effacable` au bout de sa chaine.
+    - Residus acceptes de M-b2a (EXPLOITATION §2.7) : retour en arriere apres l'oubli puis depart sans rien taper ;
+      copie disparue (annulation perdue avec son fichier, ou copie nee apres la demande sans ancetre restant) ; deux
+      copies de part et d'autre d'une compaction, originale disparue ; demande manquee par le journal ; un fichier de
+      session illisible rend l'annonce reduite et empeche tout effacement ; messages en file avec deux copies ouvertes ;
+      deux annulations dans la meme seconde ; demande envoyee pendant une ouverture sans memoire (les copies restent
+      sans memoire) ; « annule la suppression » sans aucune annonce.
+    - **A mesurer sur la VM avant le deploiement de b2a et b2b (V4)** : photo du telephone (piece jointe de l'oubli,
+      `uploads/`) ; profil reel de Sophia (fin de session apres un oubli) ; cout a l'ouverture et d'une demande ;
+      fichier d'une copie juste apres `/branch` ; premier message d'une conversation ; `derived-from` (existe-t-il sur
+      le 2.1.322) ; apres b2b, ouverture, `/resume` et telephone normaux et aucun fichier recree.
   - **M-c** resumes automatiques par un timer de la VM, seuils, plafond, alertes : a faire.
   - **M-d** « retiens ca » : a faire.
   - **M-e** conversations de plus de 100 000 caracteres : a faire.
   - **Retour arriere** : une fois une ligne `debut_reprise` ecrite au journal, l'ancien code refuse le journal.
 - [ ] **Restes de M-a pour les sous-lots suivants** (registre `sophia-memoire-auto`) :
-  - M-b1 : limites F1/D1 du solde `debut_session` / `debut_memoire` traitees par les epoques, **en service** depuis le deploiement
-    de M-b1 (2026-12-28, non fusionne) ; l'ancien compte reste sur les lignes d'avant la premiere `ouverture` (EXPLOITATION §2.2).
   - M-b : revoir la coupe d'un long texte de Sophia (seul le debut est garde).
   - M-c : conditions d'usage automatise de l'abonnement (Q8) a verifier ; jeton d'un an a poser par la personne ; jeu V0-5 a
     trancher ; ne pas reprendre le critere « une ligne `debut_memoire` » seul.
@@ -52,7 +67,7 @@
   - Journal lu en entier a chaque ouverture : vers 35 000 lignes (estime hors VM), l'echeance de 2 s supprime l'extrait
     (l'echec est dit).
 - [ ] **Mesures VM de M-a** (restantes) : `/clear` puis `/exit` sans rien dire ; `/resume` (`session_id`, `source`) ;
-  `/branch` (lignes recopiees dans la nouvelle session ?) ; delegations paralleles et `leafUuid` hors chaine ; `/clear`
+  `/branch` : mesure le 2026-12-28 (lignes recopiees avec leurs `uuid`, `source` `fork` ; registre `sophia-memoire-auto`) ; delegations paralleles et `leafUuid` hors chaine ; `/clear`
   depuis le telephone.
 
 - **V0-3 Memoire par resumes** — EN COURS, decoupe en six sous-lots a..f (une PR chacun ;

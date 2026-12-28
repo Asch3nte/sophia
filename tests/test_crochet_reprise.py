@@ -23,6 +23,7 @@ import re
 import select
 import time
 import unicodedata
+import uuid
 
 import pytest
 import test_crochet_memoire as tcm
@@ -114,6 +115,12 @@ def ligne_image():
     return ligne_user([{"type": "image", "source": {}}])
 
 
+def uuid_de(session, n):
+    """L'`uuid` de la ligne `n` d'`octets` (0 : la racine), propre a sa `session` : deux
+    conversations qui en partagent un sont des copies (`Familles`)."""
+    return str(uuid.uuid5(uuid.UUID(session), str(n)))
+
+
 def octets(session, lignes, debut="2026-12-27T08:00:00") -> bytes:
     """Les `lignes` chainees, une par minute, derriere une racine sans texte."""
     t0 = datetime.datetime.fromisoformat(debut)
@@ -124,8 +131,8 @@ def octets(session, lignes, debut="2026-12-27T08:00:00") -> bytes:
         sortie.append(
             json.dumps(
                 {
-                    "uuid": sid(0x1000 + n),
-                    "parentUuid": sid(0x1000 + n - 1) if n else None,
+                    "uuid": uuid_de(session, n),
+                    "parentUuid": uuid_de(session, n - 1) if n else None,
                     "sessionId": session,
                     "timestamp": t.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                     "isSidechain": False,
@@ -414,7 +421,7 @@ def test_ma_source_de_demarrage_ou_inconnue_injecte(lr, source):
     assert len(reprises(lr)) == 1
 
 
-@pytest.mark.parametrize("source", ["resume", "compact", "clear"])
+@pytest.mark.parametrize("source", ["resume", "compact", "clear", "fork"])
 def test_ma_source_sans_reprise_ne_rend_rien(lr, tmp_path, source):
     converser(lr, sid(1), (H, TEMOIN))
     avant = tcs.octets_journal(lr)
@@ -506,6 +513,64 @@ def test_ma_les_essais_sont_bornes(lr):
     assert TEMOIN not in texte
 
 
+def ecartees(lr, premiere, nombre):
+    """`nombre` conversations minuscules, ecartees par leur propre texte ou, une sur
+    deux, par le journal seul."""
+    for i in range(premiere, premiere + nombre):
+        if i % 2:
+            converser(lr, sid(i), (H, PHRASES["oubli"]))
+        else:
+            converser(lr, sid(i), (H, TEMOIN))
+            demander(lr, sid(i), "confidentiel")
+
+
+def test_mb2_t2_huit_conversations_ecartees_ne_cachent_pas_la_neuvieme(lr):
+    tours = converser(lr, sid(1), (H, "gardee"))
+    ecartees(lr, 2, cc.ESSAIS_REPRISE)
+    texte = tcs.contexte(appel(lr))
+    exiger(texte, tours, passees=0)
+    assert TEMOIN not in texte
+
+
+@pytest.mark.parametrize("sans_transcription", [7, 8])
+def test_mb2_t2_seules_les_sessions_non_ecartees_consomment_un_essai(
+    lr, sans_transcription
+):
+    tours = converser(lr, sid(1), (H, "gardee"))
+    for i in range(2, 2 + sans_transcription):
+        # Une ecartee devant chaque session comptee.
+        ecartees(lr, 100 + i, 1)
+        ouvrir(lr, sid(i))
+    texte = tcs.contexte(appel(lr))
+    if sans_transcription < cc.ESSAIS_REPRISE:
+        exiger(texte, tours, passees=sans_transcription)
+    else:
+        exiger(texte, [], passees=cc.ESSAIS_REPRISE)
+    assert TEMOIN not in texte
+
+
+@pytest.mark.parametrize("au_dela", [0, 1], ids=["a_la_limite", "au_dela"])
+def test_mb2_t2_le_parcours_est_borne_en_sessions_examinees(lr, au_dela):
+    assert cc.EXAMENS_REPRISE > cc.ESSAIS_REPRISE
+    tours = converser(lr, sid(1), (H, "gardee"))
+    # La lisible est la `EXAMENS_REPRISE`-ieme examinee, ou la suivante.
+    ecartees(lr, 2, cc.EXAMENS_REPRISE - 1 + au_dela)
+    texte = tcs.contexte(appel(lr))
+    exiger(texte, [] if au_dela else tours, passees=0)
+    assert TEMOIN not in texte
+
+
+def test_mb2_t2_une_session_oubliee_ne_compte_pas_parmi_les_examinees(lr):
+    tours = converser(lr, sid(1), (H, "gardee"))
+    ecartees(lr, 2, cc.EXAMENS_REPRISE - 1)
+    for i in range(200, 210):
+        converser(lr, sid(i), (H, TEMOIN))
+        oublier(lr, sid(i))
+    texte = tcs.contexte(appel(lr))
+    exiger(texte, tours, passees=0)
+    assert TEMOIN not in texte
+
+
 def _remplacer(session, avant, apres):
     return octets(session, lignes_de([(H, "a"), (S, "b"), (H, "c")])).replace(
         avant, apres, 1
@@ -518,7 +583,7 @@ ILLISIBLES = {
         s, b'"isSidechain": false', b'"isSidechain": true'
     ),
     "autre_session": lambda s: _remplacer(s, s.encode(), sid(0x99).encode()),
-    "orpheline": lambda s: _remplacer(s, sid(0x1001).encode(), sid(0x77).encode()),
+    "orpheline": lambda s: _remplacer(s, uuid_de(s, 1).encode(), sid(0x77).encode()),
     "trop_longue": lambda s: octets(s, lignes_de([(H, "a" * 100_001)])),
     "que_des_lacunes": lambda s: octets(s, [ligne_image()]),
 }
@@ -1593,7 +1658,7 @@ def annonce(session, rang):
     ligne = {
         "type": "last-prompt",
         "sessionId": session,
-        "leafUuid": sid(0x1000 + rang),
+        "leafUuid": uuid_de(session, rang),
         "lastPrompt": "x",
     }
     return json.dumps(ligne).encode() + b"\n"
@@ -1832,3 +1897,262 @@ def test_s4_une_entree_non_validee_ne_donne_aucune_session(lr):
     assert appel(lr, entree, horodater=horodater).stdout == ""
     (ligne,) = tcs.lignes_journal(lr)
     assert (ligne["motif"], ligne["session"]) == ("erreur_interne", ABSENT)
+
+
+# --- M-b2a : une conversation confidentielle ou a oublier ne ressort pas -----------------
+#
+# Contrat M-b, §3.3 et §3.4 : ecartee si le journal OU la conversation laisse la demande
+# active ; passee sans etre comptee, comme une oubliee ; l'annulation de la personne
+# marche meme si le crochet l'a manquee.
+
+PHRASES = {
+    "confidentiel": "mode confidentiel",
+    "confidentiel_annule": "annule le mode confidentiel",
+    "oubli": "oublie cette conversation",
+    "oubli_annule": "annule l'oubli",
+}
+
+
+def demander(lr, session, mode, t="2026-12-27T08:01:00Z"):
+    """La ligne `demande_memoire` du crochet. `t` : la conversation du banc commence a
+    08:00, une ligne par minute ; la premiere demande y est a 08:01."""
+    ecrire(
+        lr["journal"],
+        Entree(
+            evenement=Evenement.DEMANDE_MEMOIRE,
+            session=session,
+            principal="sophia",
+            appelant=APPELANT_PRINCIPAL,
+            outil=ABSENT,
+            classe=SansObjet.SANS_OBJET,
+            verdict=Constat.CONSTATE,
+            motif=None,
+            mode=mode,
+            empreinte_entree=ABSENT,
+            tool_use_id=ABSENT,
+            t=t,
+        ),
+        lire_attributs=tcs.avec_append,
+    )
+
+
+def deux_conversations(lr, *suite):
+    """La plus recente, sid(2), porte le temoin puis `suite` ; rend les tours des deux."""
+    anciens = converser(lr, sid(1), (H, "gardee"), (S, "Bien."))
+    recents = converser(lr, sid(2), (H, TEMOIN), *((H, texte) for texte in suite))
+    return anciens, recents
+
+
+@pytest.mark.parametrize("source", ["journal", "conversation", "les_deux"])
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_une_conversation_ecartee_laisse_la_place_a_la_precedente(lr, mode, source):
+    dites = () if source == "journal" else (PHRASES[mode],)
+    anciens, recents = deux_conversations(lr, *dites)
+    exiger(tcs.contexte(appel(lr)), recents if source == "journal" else anciens)
+    if source != "conversation":
+        demander(lr, sid(2), mode)
+    texte = tcs.contexte(appel(lr))
+    exiger(texte, anciens, passees=0)  # ni rendue, ni comptee
+    assert TEMOIN not in texte
+
+
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_seule_conversation_ecartee_extrait_vide(lr, mode):
+    converser(lr, sid(1), (H, TEMOIN), (H, PHRASES[mode]))
+    texte = tcs.contexte(appel(lr))
+    exiger(texte, [])
+    assert TEMOIN not in texte
+
+
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_une_annulation_que_le_crochet_a_manquee_marche_quand_meme(lr, mode):
+    _, tours = deux_conversations(lr, PHRASES[mode], PHRASES[f"{mode}_annule"])
+    demander(lr, sid(2), mode)
+    exiger(tcs.contexte(appel(lr)), tours)
+
+
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_une_annulation_au_journal_seul_ne_leve_pas_la_demande_dite(lr, mode):
+    anciens, _ = deux_conversations(lr, PHRASES[mode])
+    demander(lr, sid(2), mode)
+    demander(lr, sid(2), f"{mode}_annule", t="2026-12-27T08:05:00Z")
+    exiger(tcs.contexte(appel(lr)), anciens)
+
+
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_une_demande_annulee_partout_ou_d_une_autre_session_n_ecarte_rien(lr, mode):
+    _, tours = deux_conversations(lr)
+    demander(lr, sid(2), mode)
+    demander(lr, sid(2), f"{mode}_annule")
+    demander(lr, sid(1), mode)
+    demander(lr, tcs.SESSION_ID, mode)
+    exiger(tcs.contexte(appel(lr)), tours)
+
+
+def test_mb2_une_annulation_dite_avant_la_demande_du_journal_ne_leve_rien(lr):
+    anciens, _ = deux_conversations(lr, PHRASES["oubli_annule"])
+    demander(lr, sid(2), "oubli", t="2026-12-27T09:00:00Z")
+    exiger(tcs.contexte(appel(lr)), anciens)
+
+
+def test_mb2_sophia_ou_un_texte_cite_n_ecarte_rien(lr):
+    converser(lr, sid(1), (H, "gardee"))
+    tours = converser(
+        lr,
+        sid(2),
+        (H, "Elle a ecrit : oublie cette conversation. Pourquoi"),
+        (S, "oublie cette conversation"),
+        (S, "mode confidentiel"),
+    )
+    texte = tcs.contexte(appel(lr))
+    # Deux reponses a une minute : un seul tour, comme partout ailleurs.
+    exiger(texte, [tours[0], (S, "oublie cette conversation\n\nmode confidentiel")])
+
+
+@pytest.mark.parametrize("source", ["journal", "conversation"])
+def test_mb2_une_conversation_ecartee_et_ramifiee_ne_rend_pas_de_refus(lr, source):
+    anciens = converser(lr, sid(1), (H, "gardee"))
+    ouvrir(lr, sid(2))
+    frere = {"parentUuid": uuid_de(sid(2), 0)}
+    phrase = "Bonjour" if source == "journal" else PHRASES["oubli"]
+    lignes = [ligne_user(TEMOIN), ligne_user(phrase, **frere)]
+    deposer(lr, sid(2), octets(sid(2), lignes))
+    if source == "journal":
+        exiger_echec(appel(lr), "reprise_refusee")  # temoin : elle se dit, sans demande
+        demander(lr, sid(2), "oubli")
+    exiger(tcs.contexte(appel(lr)), anciens)
+
+
+def test_mb2_une_conversation_ecartee_illisible_ou_absente_n_est_pas_comptee(lr):
+    anciens = converser(lr, sid(1), (H, "gardee"))
+    ouvrir(lr, sid(2))
+    deposer(lr, sid(2), b'{"human"\n')
+    demander(lr, sid(2), "confidentiel")
+    ouvrir(lr, sid(3))  # sans transcription
+    demander(lr, sid(3), "oubli")
+    exiger(tcs.contexte(appel(lr)), anciens, passees=0)
+
+
+@pytest.mark.parametrize("mode", PHRASES)
+def test_mb2_une_demande_arrivee_pendant_le_calcul_ecarte(lr, monkeypatch, mode):
+    # §4 : toute `demande_memoire` de la session, annulation comprise.
+    anciens, _ = deux_conversations(lr)
+
+    def effet(session):
+        if session == sid(2):
+            demander(lr, session, mode)
+
+    lues = pendant_la_lecture(monkeypatch, effet)
+    texte = tcs.contexte(appel(lr))
+    assert lues == [sid(2), sid(1)]
+    exiger(texte, anciens)
+    assert TEMOIN not in texte
+
+
+def test_mb2_une_demande_d_une_autre_session_pendant_le_calcul_n_ecarte_rien(
+    lr, monkeypatch
+):
+    _, tours = deux_conversations(lr)
+    pendant_la_lecture(monkeypatch, lambda s: demander(lr, sid(9), "oubli"))
+    exiger(tcs.contexte(appel(lr)), tours)
+
+
+@pytest.mark.parametrize("mode", ["confidentiel", "oubli"])
+def test_mb2_r1_clear_puis_une_demande_passe_a_la_conversation_quittee(lr, mode):
+    # Arbitrage R1 : §3.4.4 a la lettre, sans la mention de `/clear`.
+    anciens = converser(lr, sid(1), (H, "gardee"))
+    suivre(lr, sid(2), [*commande("/clear"), ligne_user(PHRASES[mode])])
+    exiger(tcs.contexte(appel(lr)), anciens)
+
+
+def test_mb2_du_message_a_l_ouverture_suivante_par_le_vrai_main(lr, tmp_path):
+    # Bout en bout : le crochet des messages, puis l'extrait de la session d'apres.
+    anciens, recents = deux_conversations(lr)
+
+    def dire(prompt):
+        entree = tcs.donnees(
+            hook_event_name="UserPromptSubmit", session_id=sid(2), prompt=prompt
+        )
+        argv = ["UserPromptSubmit", *argv_reprise(lr)[1:7]]
+        fini = tcs.lancer(lr, tmp_path, argv, tcs.brut(entree))
+        assert (fini.returncode, fini.stderr) == (0, b"") and fini.stdout
+
+    dire("Mode confidentiel, j'ai mal au dos")
+    exiger(tcs.contexte(appel(lr)), anciens)
+    dire("Annule le mode confidentiel")
+    exiger(tcs.contexte(appel(lr)), recents)
+
+
+# --- M-b2a, serie 3 : ce que l'ouverture lit ---------------------------------------------
+
+
+def lectures(monkeypatch, lr):
+    """Rend l'extrait, et les transcriptions ouvertes pour lui, une fois par ouverture ;
+    `None` parmi elles : le repertoire a ete parcouru."""
+    vues = []
+    ouvrir_vrai, lister_vrai = os.open, os.listdir
+
+    def espion(chemin, *a, **k):
+        nom = os.path.basename(chemin)
+        if nom.endswith(".jsonl") and nom != FICHIER:
+            vues.append(nom.removesuffix(".jsonl"))
+        return ouvrir_vrai(chemin, *a, **k)
+
+    def lister(*a):
+        vues.append(None)
+        return lister_vrai(*a)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", espion)
+        m.setattr(os, "listdir", lister)
+        return tcs.contexte(appel(lr)), vues
+
+
+def test_mb2_s3_sans_demande_l_ouverture_ne_lit_que_la_derniere_conversation(
+    lr, monkeypatch
+):
+    # Compte, pas chronometre : ses demandes puis ses tours, comme avant les familles.
+    # Aucune des douze autres, et le repertoire n'est pas parcouru.
+    for i in range(1, 13):
+        converser(lr, sid(i), (H, f"message {i}"), (S, "Bien."))
+    tours = converser(lr, sid(20), (H, "la derniere"), (S, "Bien."))
+    texte, vues = lectures(monkeypatch, lr)
+    exiger(texte, tours)
+    assert vues == [sid(20)] * 2
+    # Temoin : une seule demande, et chacune est lue une fois pour reunir les copies.
+    demander(lr, sid(3), "confidentiel")
+    texte, vues = lectures(monkeypatch, lr)
+    exiger(texte, tours)
+    assert vues.count(None) == 1
+    assert sorted(v for v in vues if v is not None) == sorted(
+        [*(sid(i) for i in range(1, 13)), *[sid(20)] * 3]
+    )
+
+
+def test_mb2_s3_sans_demande_une_conversation_passee_ne_coute_que_les_siennes(
+    lr, monkeypatch
+):
+    converser(lr, sid(1), (H, "jamais lue"))
+    tours = converser(lr, sid(2), (H, "rendue"))
+    ouvrir(lr, sid(3))  # sans transcription : on passe a la precedente
+    texte, vues = lectures(monkeypatch, lr)
+    exiger(texte, tours, passees=1)
+    assert vues == [sid(2)] * 2
+
+
+def test_mb2_s3_une_demande_annulee_dans_la_conversation_seule_n_est_lue_que_par_elle(
+    lr, monkeypatch
+):
+    # Le journal n'a rien pris : la conversation examinee porte une demande, ses copies
+    # sont donc cherchees, meme si elle est annulee.
+    converser(lr, sid(1), (H, "autre"))
+    tours = converser(
+        lr,
+        sid(2),
+        (H, PHRASES["confidentiel"]),
+        (S, "Fait."),
+        (H, PHRASES["confidentiel_annule"]),
+    )
+    texte, vues = lectures(monkeypatch, lr)
+    exiger(texte, tours)
+    assert vues.count(None) == 1 and vues.count(sid(1)) == 1

@@ -13,7 +13,7 @@ Tout vit sous `tmp_path` : vrai journal (`journal.ecrire`), vraie memoire
 `sophia.oubli`) :
 
 - `resumer` : un faux, jamais le moteur ;
-- `sessions_oubliees` et `relire_depuis` : les vrais, l'attribut append-only seul
+- `sessions_sous_memoire` et `relire_depuis` : les vrais, l'attribut append-only seul
   injecte (seul root le pose) ;
 - `verrouiller_memoire`, `ecrire_souvenir` : les vrais, sous espion (etat du verrou
   a l'appel) ou remplaces pour poser un refus ;
@@ -50,7 +50,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pytest
 from aide_echeance import echeance
 from test_journal_relecture import _ajouter, _entree, _lignes, _rechainer, avec_append
-from test_transcription_claude_code import SESSION, base, octets, user_str
+from test_transcription_claude_code import SESSION, base, humain, octets, user_str
 from test_transcription_claude_code import ecrire as ecrire_transcription
 
 from sophia import journal, souvenirs
@@ -194,7 +194,9 @@ class Monde:
         self.faux = FauxResumeur(self)
         self.oubliees = Espion(
             self,
-            functools.partial(journal.sessions_oubliees, lire_attributs=avec_append),
+            functools.partial(
+                journal.sessions_sous_memoire, lire_attributs=avec_append
+            ),
         )
         self.relire = Espion(
             self, functools.partial(journal.relire_depuis, lire_attributs=avec_append)
@@ -203,7 +205,7 @@ class Monde:
         self.ecriture = Espion(self, souvenirs.ecrire_souvenir)
         self.remplacement = Espion(self, souvenirs.remplacer_souvenir)
         monkeypatch.setattr(cmd, "resumer", self.faux)
-        monkeypatch.setattr(cmd, "sessions_oubliees", self.oubliees)
+        monkeypatch.setattr(cmd, "sessions_sous_memoire", self.oubliees)
         monkeypatch.setattr(cmd, "relire_depuis", self.relire)
         monkeypatch.setattr(cmd, "verrouiller_memoire", self.verrou)
         monkeypatch.setattr(cmd, "ecrire_souvenir", self.ecriture)
@@ -541,8 +543,8 @@ def test_journal_absent_code_un_jamais_liste_vide(monde, capfd):
 
 
 def test_journal_sans_attribut_ajout_seul_est_indisponible(monde, capfd, monkeypatch):
-    # Les vrais `sessions_oubliees` : sous tmp_path, aucun fichier ne porte +a.
-    monkeypatch.setattr(cmd, "sessions_oubliees", journal.sessions_oubliees)
+    # Le vrai `sessions_sous_memoire` : sous tmp_path, aucun fichier ne porte +a.
+    monkeypatch.setattr(cmd, "sessions_sous_memoire", journal.sessions_sous_memoire)
     refus(monde.lancer(capfd), 1, "journal indisponible")
     assert monde.faux.appels == []
     assert monde.octets() == monde.attendu
@@ -1958,13 +1960,13 @@ def _lever(erreur):
     ids=["sigint", "runtime", "memoire", "systemexit", "oserror"],
 )
 @pytest.mark.parametrize(
-    "ou", ["sessions_oubliees", "resumer", "verrou", "relire", "ecriture"]
+    "ou", ["sessions_sous_memoire", "resumer", "verrou", "relire", "ecriture"]
 )
 def test_toute_exception_imprevue_est_interrompu_verrou_libere(
     monde, capfd, erreur, ou
 ):
     cible = {
-        "sessions_oubliees": monde.oubliees,
+        "sessions_sous_memoire": monde.oubliees,
         "verrou": monde.verrou,
         "relire": monde.relire,
         "ecriture": monde.ecriture,
@@ -2440,3 +2442,145 @@ def test_encodage_des_fichiers_non_utf8_est_refuse_un_par_le_resumeur(monde, val
     assert fini.stderr == b"sophia-resumer : encodage des fichiers non UTF-8 (locale)\n"
     assert monde.octets() == avant
     assert monde.souvenirs() == []
+
+
+# --- M-b2a : conversation confidentielle ou a oublier (contrat M-b, §3.3, §3.4.5) --------
+#
+# Code 5 (confidentielle) ou 4 (oubli demande), avant tout appel au modele ; sous verrou,
+# la demande arrivee pendant le resume le perd et l'ancien souvenir reste
+# (`test_remplacement_souvenir.py`, §8, pour les autres suites de demandes).
+
+CONF, CONF_ANNULE = "mode confidentiel", "annule le mode confidentiel"
+OUBLIE, OUBLI_ANNULE = "oublie cette conversation", "annule l'oubli"
+PHRASE = {"confidentiel": CONF, "oubli": OUBLIE}
+RETOUR = {"confidentiel": CONF_ANNULE, "oubli": OUBLI_ANNULE}
+REFUS_DEMANDE = {
+    "confidentiel": (5, "session confidentielle"),
+    "oubli": (4, "oubli demande"),
+}
+
+
+def noter(monde, mode, session=SESSION, t="2026-11-16T13:04:00Z") -> None:
+    """La ligne `demande_memoire` du crochet ; `t` : la minute de la ligne n4."""
+    monde.ecrire(
+        replace(
+            ligne_oubli(session),
+            evenement=journal.Evenement.DEMANDE_MEMOIRE,
+            principal="sophia",
+            appelant="principal",
+            mode=mode,
+            t=t,
+        )
+    )
+
+
+def dire(monde, *textes) -> None:
+    """`base()`, puis un tour humain par texte, a partir de 13:04, un par minute."""
+    suite = [humain(n, n - 1, texte) for n, texte in enumerate(textes, 4)]
+    ecrire_transcription(monde.projet, [*base(), *suite])
+
+
+@pytest.mark.parametrize("ancien", ["aucun", "en_retard", "a_jour"])
+@pytest.mark.parametrize("source", ["journal", "conversation", "les_deux"])
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_conversation_ecartee_rend_son_code_avant_tout_appel(
+    monde, capfd, mode, source, ancien
+):
+    if source != "journal":
+        dire(monde, PHRASE[mode])
+    if source != "conversation":
+        noter(monde, mode)
+    if ancien != "aucun":
+        pose = souvenir()
+        if ancien == "a_jour":
+            tour = DERNIER_TOUR if source == "journal" else "2026-11-16T13:04:00.004Z"
+            pose = replace(pose, dernier_tour=tour)
+        souvenirs.ecrire_souvenir(monde.memoire, pose)
+    avant = _etat_memoire(monde.memoire)
+    refus(monde.lancer(capfd), *REFUS_DEMANDE[mode])
+    assert monde.faux.appels == []
+    assert _etat_memoire(monde.memoire) == avant
+    assert monde.octets() == monde.attendu
+
+
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_annulation_que_le_crochet_a_manquee_laisse_resumer(monde, capfd, mode):
+    dire(monde, PHRASE[mode], RETOUR[mode])
+    noter(monde, mode)
+    assert monde.lancer(capfd)[0] == 0
+    assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
+
+
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_annulation_au_journal_seul_ne_leve_pas_la_demande_dite(
+    monde, capfd, mode
+):
+    dire(monde, PHRASE[mode])
+    noter(monde, mode)
+    noter(monde, f"{mode}_annule", t="2026-11-16T13:30:00Z")
+    refus(monde.lancer(capfd), *REFUS_DEMANDE[mode])
+    assert monde.faux.appels == []
+
+
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_demande_annulee_ou_d_une_autre_session_laisse_resumer(
+    monde, capfd, mode
+):
+    noter(monde, mode)
+    noter(monde, f"{mode}_annule")
+    noter(monde, mode, session=AUTRE)
+    assert monde.lancer(capfd)[0] == 0
+
+
+def test_mb2_les_deux_demandes_l_oubli_d_abord(monde, capfd):
+    noter(monde, "oubli")
+    noter(monde, "confidentiel")
+    refus(monde.lancer(capfd), *REFUS_DEMANDE["oubli"])
+
+
+@pytest.mark.parametrize("etat", ["absente", "ramifiee"])
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_conversation_ecartee_le_reste_meme_illisible(monde, capfd, mode, etat):
+    if etat == "absente":
+        (monde.projet / f"{SESSION}.jsonl").unlink()
+        noter(monde, mode)
+    else:
+        frere = humain(5, 3, "une autre branche")
+        ecrire_transcription(monde.projet, [*base(), humain(4, 3, PHRASE[mode]), frere])
+    refus(monde.lancer(capfd), *REFUS_DEMANDE[mode])
+    assert monde.faux.appels == []
+
+
+@pytest.mark.parametrize("ancien", [False, True], ids=["sans_ancien", "avec_ancien"])
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_demande_redite_pendant_le_resume_le_perd(monde, capfd, mode, ancien):
+    # Annulee avant, dans les deux sources ; redite pendant : la derniere gagne.
+    dire(monde, PHRASE[mode], RETOUR[mode])
+    noter(monde, mode)
+    noter(monde, f"{mode}_annule", t="2026-11-16T13:05:00Z")
+    if ancien:
+        souvenirs.ecrire_souvenir(monde.memoire, souvenir())
+    avant = _etat_memoire(monde.memoire)
+    monde.faux.action = lambda: noter(monde, mode, t="2026-11-16T14:00:00Z")
+    code, message = REFUS_DEMANDE[mode]
+    refus(monde.lancer(capfd), code, f"{message}, resume perdu")
+    assert len(monde.faux.appels) == 1
+    assert _etat_memoire(monde.memoire) == avant
+    assert monde.ecriture.appels == [] and monde.remplacement.appels == []
+
+
+def test_mb2_une_demande_arrivee_sous_le_verrou_est_vue(monde, capfd):
+    # L'instant d'avant la relecture, verrou de la memoire tenu.
+    monde.relire.avant = lambda: noter(monde, "confidentiel")
+    refus(monde.lancer(capfd), 5, "session confidentielle, resume perdu")
+    assert monde.relire.verrou_libre == [False]
+    assert monde.souvenirs() == []
+
+
+@pytest.mark.parametrize("mode", PHRASE)
+def test_mb2_une_annulation_pendant_le_resume_n_empeche_rien(monde, capfd, mode):
+    # La demande annulee avant le resume n'est pas ressuscitee par la seconde lecture.
+    dire(monde, PHRASE[mode], RETOUR[mode])
+    noter(monde, mode)
+    monde.faux.action = lambda: noter(monde, f"{mode}_annule", t="2026-11-16T14:00:00Z")
+    assert monde.lancer(capfd)[0] == 0

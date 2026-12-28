@@ -21,6 +21,12 @@ retires restent comptees. Restent des refus de la transcription entiere : ramifi
 chaine rompue, sous-agent, autre session, ligne illisible ailleurs qu'a la fin, borne
 depassee, droits.
 
+`demandes_humaines` lit le meme fichier pour les seules demandes de la personne sur la
+memoire (`demandes.reconnaitre`), dans l'ordre des lignes ; la chaine n'y dit que
+quelles annulations sont prouvees. `Familles` reunit les copies d'une meme conversation et
+repond, pour elles toutes, aux deux seules questions qu'un appelant pose : `ecart`, faut-il
+l'ecarter et pourquoi ; `effacable`, peut-on l'effacer.
+
 Ce module n'appelle aucun modele, n'ecrit rien, ne journalise rien, ne prend ni
 verrou ni attente (l'horodatage se construit depuis les groupes de `HORODATAGE`, sans
 `datetime.strptime` qui prend `_strptime._cache_lock` : mesure du relecteur, 2026-11-16,
@@ -36,9 +42,10 @@ lecture) porte dans son texte le nom `<session>.jsonl`, pas le repertoire, comme
 Cadres de trace (consigner une exception avec ses variables locales,
 `TracebackException(capture_locals=True)`, restitue ce qu'elles tiennent : mesure
 du 2026-11-07, `sortie_lecteur`). La trace d'une `TranscriptionIllisible` n'a que le
-cadre de `lire_transcription`, dont les locales ne tiennent aucun texte lu. Toute
+cadre de la fonction publique appelee (`lire_transcription`, `demandes_humaines`),
+dont les locales ne tiennent aucun texte lu. Toute
 autre exception qui sort (`OSError`, `MemoryError`, `KeyboardInterrupt`) sort, au
-mieux, apres que `lire_transcription` a vide les cadres termines de sa trace et de
+mieux, apres que `_proteger` a vide les cadres termines de sa trace et de
 celle des exceptions qu'elle enchaine nees pendant l'appel : ceux de ce module et de
 la bibliotheque standard qu'il appelle (`json`). Le vidage n'est pas garanti : un
 signal (`KeyboardInterrupt`) ou une `MemoryError` qui survient pendant le vidage peut
@@ -51,14 +58,28 @@ chemin de lecture, lu dans le code). Mesure : `/tmp/hv03c/cadres.py`, rejoue le
 import enum
 import errno
 import json
+import math
 import os
 import re
 import stat
 import sys
-from dataclasses import dataclass, field
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import NamedTuple, NoReturn
 
+from sophia.demandes import (
+    ANNULATIONS,
+    Demande,
+    DemandeDatee,
+    EtatMemoire,
+    demande_active,
+    demandes_du_journal,
+    oubli_dementi,
+    reconnaitre,
+)
 from sophia.magasin import _fermer
 
 # Bornes (cadrage expert V0-3c §4, supposees, a recaler sur des sessions reelles :
@@ -134,6 +155,15 @@ TETES_COMMANDE = ("<command-name>", "<local-command-")
 # Releve local du 2026-12-27 (moteurs 2.1.205 a 2.1.357, structure seule) : toujours en
 # tete, sans `turnOrigin`, `origin` ni `promptSource`.
 TETE_CLEAR = "<command-name>/clear</command-name>"
+# Commande locale qui ferme ou quitte la conversation, sans argument : pas un geste apres
+# un oubli (`_finit_par_oubli`).
+_COMMANDE_DE_FIN = re.compile(
+    r"<command-name>/(?:exit|clear)</command-name>"
+    r"(?!.*<command-args>(?!\s*</command-args>))",
+    re.DOTALL,
+)
+_TETE_COMMANDE = "<command-name>"
+_TETE_SORTIE = "<local-command-stdout>"
 # Une ligne `user` qui porte l'un d'eux a vrai n'est jamais un tour humain.
 DRAPEAUX_NON_HUMAINS = ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
 # Parmi eux, ceux qui font ecarter une ligne sans `turnOrigin` (cadrage V0-3c §3).
@@ -146,7 +176,10 @@ DRAPEAUX_ECARTES = ("isMeta", "isCompactSummary")
 # registre `sophia-memoire-auto`, contrat M-a, A2) ; ecartees ici, 29 sans
 # `promptSource`, dont la sortie d'une commande `!` (`<bash-stdout>`, texte tiers,
 # passe hostile 1 V0-3c).
-SOURCES_HUMAINES = frozenset({"typed", "queued", "suggestion_accepted"})
+# Une suggestion acceptee est rendue comme un tour, mais le modele en a ecrit le texte :
+# elle ne leve ni n'efface rien (`demandes_humaines`, `_finit_par_oubli`).
+SOURCE_SUGGEREE = "suggestion_accepted"
+SOURCES_HUMAINES = frozenset({"typed", "queued", SOURCE_SUGGEREE})
 ORIGINE_HUMAINE = "human"
 # `turnOrigin` et `origin.kind` d'une fin de delegation, ecrite par le moteur : les
 # deux ensemble font ignorer la ligne (mesure 1 du registre `sophia-memoire-auto`).
@@ -165,6 +198,11 @@ MODELE_SYNTHETIQUE = "<synthetic>"
 SOUS_TYPE_EN_FILE = "queued_command"
 MODE_EN_FILE_HUMAIN = "prompt"
 ORIGINES_NON_HUMAINES = frozenset({ORIGINE_TACHE, "peer"})
+# Mouvements de la file des messages, lignes `queue-operation`. Releve local du 2026-12-28
+# (900 transcriptions, comptes seulement) : aucun autre, et autant d'entrees que de sorties
+# a la fin de 879 fichiers sur les 880 qui en portent.
+MISE_EN_FILE = "enqueue"
+SORTIES_DE_FILE = frozenset({"dequeue", "remove"})
 # Blocs d'une ligne `assistant` ecartes par decision (Q1 C), pas des lacunes.
 BLOCS_ECARTES = frozenset({"thinking", "redacted_thinking", "tool_use"})
 # Plus grand `dir_fd` accepte par `os.stat`/`os.open` : au-dela, `OverflowError`
@@ -296,31 +334,284 @@ def lire_transcription(projet: int, session: str) -> Transcription:
     une `OSError` autre que `ELOOP`/`ENXIO` a l'ouverture traverse. Toute exception
     autre que `TranscriptionIllisible` sort cadres vides (docstring du module).
     """
+    code, transcription = _proteger(_lire, projet, session)
+    if code is not None:
+        raise TranscriptionIllisible(code)
+    return transcription
+
+
+def demandes_humaines(projet: int, session: str) -> tuple[DemandeDatee, ...]:
+    """Les demandes de la personne sur la memoire (`demandes.reconnaitre`) que porte la
+    transcription `<session>.jsonl` du repertoire ouvert `projet`, dans l'ordre du
+    fichier ; vide s'il n'y en a pas. Aucun texte n'en sort. Elles ne disent pas a elles
+    seules quoi faire : `Familles`.
+
+    Seul compte un tour humain prouve (`_tour_humain`, `_tour_en_file`) ; ce qui y serait
+    une lacune est ignore, une derniere ligne coupee aussi. Un message deja vu
+    (`_deja_rendu`) ne compte qu'une fois, a sa premiere place.
+
+    `DemandeDatee.prouvee` n'est vrai que d'une annulation tapee, non suggeree par le
+    modele (`SOURCE_SUGGEREE`), dans la conversation gardee (`_uuids_gardes`) : ni retiree
+    par un retour en arriere annonce, ni hors de la chaine. Une ramification n'empeche pas
+    une demande de proteger.
+
+    Memes arguments, ouverture, bornes de fichier et exceptions que `lire_transcription`,
+    et memes controles d'une ligne (JSON, session, sous-agent), mais seulement sur celles
+    qui peuvent porter une demande (`_peut_etre_humaine`) : sur un fichier inchange, ce qui
+    est refuse ici l'est aussi la-bas, pas l'inverse. Un refus peut ne pas durer : une
+    conversation qui s'ecrit pendant la lecture (`EN_COURS`) peut se lire juste apres. Une
+    telle ligne illisible refuse tout, plutot que de
+    cacher une annulation. Une seconde lecture, entiere, n'a lieu que s'il y a une
+    annulation tapee.
+    """
+    code, demandes = _proteger(_lire_demandes, projet, session)
+    if code is not None:
+        raise TranscriptionIllisible(code)
+    return demandes
+
+
+class Ecart(enum.Enum):
+    """Pourquoi une conversation n'est ni resumee, ni reprise dans une autre."""
+
+    OUBLIEE = "oubliee"
+    SANS_MEMOIRE = "sans_memoire"
+    OUBLI_DEMANDE = "oubli_demande"
+    CONFIDENTIELLE = "confidentielle"
+
+
+class Familles:
+    """Les conversations du repertoire ouvert `projet`, copies reunies, devant l'`etat` de
+    la memoire au journal.
+
+    Une famille : les sessions qui partagent au moins un `uuid` de ligne, de proche en
+    proche, ou dont l'une nomme l'autre (`_lire_marques`), son fichier disparu compris.
+    `/branch` garde les `uuid` des lignes qu'il recopie, et ne recopie que ce qui suit la
+    derniere compaction (mesure VM du 2026-12-28, moteur 2.1.322, registre
+    `sophia-memoire-auto`, serie 3) : comparer les premieres lignes ne suffirait pas. Une
+    famille n'a qu'un etat, celui de tous ses membres.
+
+    `ecart` et `effacable` sont les seules reponses : la premiere ne permet jamais
+    d'effacer. `copies_presentes` ne sert qu'a noter une demande au nom de chaque copie, tant
+    que leurs fichiers les relient. Les lectures sont faites a la demande et gardees : un
+    objet vaut pour un instant, a refaire apres une attente. `echeance`, un instant de
+    `time.monotonic` : au-dela, plus aucune transcription n'est lue pour reunir les copies,
+    et ce qui manque compte comme un fichier refuse. Un autre fichier refuse (lien, droits),
+    enorme ou
+    en panne ne fait rien lever, et rend `effacable` faux ; seule une panne, `OSError`, sur
+    une copie de la session ou sur une session que le journal ecarte traverse. `projet` a
+    `None` (repertoire absent) : le journal seul decide.
+
+    Residus : une session que le journal ecarte, au fichier refuse, n'ecarte que les copies
+    qui la nomment ; deux copies de part et d'autre d'une compaction, dont l'originale a disparu,
+    si aucune ne la nomme ; une demande que le journal a manquee n'ecarte les copies que si
+    l'etat n'est pas vide, ou si la session qui la porte est examinee avant elles. Le moteur
+    retire les vieux fichiers, et avec eux ce qui relie une famille : une copie nee apres une
+    demande n'est plus ecartee si toutes les conversations qu'elle nomme, ou dont elle
+    partage des lignes, ont disparu sans que le journal porte la demande a leur nom ; une
+    annulation tapee dans une conversation disparue depuis ne leve plus rien, la famille est
+    de nouveau ecartee jusqu'a ce que l'annulation soit tapee dans l'un de ses membres.
+    """
+
+    def __init__(
+        self, projet: int | None, etat: EtatMemoire, *, echeance: float = math.inf
+    ) -> None:
+        self._projet = projet
+        self._etat = etat
+        self._echeance = echeance
+        # Faux : rien ne peut ecarter une conversation, sauf ce qu'elle dit elle-meme.
+        self._demandes_ailleurs = any(etat)
+        self._dites: dict[str, tuple[DemandeDatee, ...]] = {}
+        # Les sessions dont les demandes n'ont pas pu etre lues : le code du refus, `None`
+        # si la transcription est absente.
+        self._non_lues: dict[str, CodeTranscription | None] = {}
+        self._groupes: dict[str, set[str]] | None = None
+        # Les sessions dont `_grouper` a lu la transcription, en entier ou non.
+        self._presentes: set[str] = set()
+        # Vrai si tous les fichiers de session du repertoire ont ete lus en entier.
+        self._groupes_surs = False
+
+    def ecart(self, session: str) -> Ecart | None:
+        """Pourquoi ecarter `session` ; `None` : rien ne s'y oppose.
+
+        Une session oubliee ou sans memoire ecarte sa famille, et aucune annulation n'y
+        fait rien ; sinon `demandes.demande_active` sur les demandes de toute la famille.
+        Une annulation que le journal seul porte ne leve rien si la transcription ou elle a
+        ete envoyee n'a pas ete lue en entier. Quand c'est ce doute seul qui ecarterait
+        `session`, et que sa propre transcription n'a pas ete lue, le refus de cette lecture
+        est leve au lieu d'etre tu : `TranscriptionIllisible`, ou `FileNotFoundError` si
+        elle est absente. Repertoire absent : rien ne pourra etre lu, le journal decide.
+        `OSError` si le repertoire ne se parcourt pas, ou panne (docstring de la classe).
+        Rien n'est lu que la session
+        elle-meme, une fois, si ni le journal ni elle ne portent de demande."""
+        if not self._demandes_ailleurs and not self._dites_par(session):
+            return None
+        self._demandes_ailleurs = True
+        famille = self.famille(session)
+        if not famille.isdisjoint(self._etat.oubliees):
+            return Ecart.OUBLIEE
+        if not famille.isdisjoint(self._etat.sans_memoire):
+            return Ecart.SANS_MEMOIRE
+        dites = self._dites_en(famille)
+        lues = None if self._projet is None else famille.difference(self._non_lues)
+        demande = demande_active(
+            demandes_du_journal(self._etat.lignes, famille, lues=lues), dites
+        )
+        if (
+            demande is not None
+            and session in self._non_lues
+            and demande_active(demandes_du_journal(self._etat.lignes, famille), dites)
+            is None
+        ):
+            code = self._non_lues[session]
+            if code is None:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+            raise TranscriptionIllisible(code)
+        if demande is Demande.OUBLI:
+            return Ecart.OUBLI_DEMANDE
+        return None if demande is None else Ecart.CONFIDENTIELLE
+
+    def effacable(self, session: str) -> bool:
+        """La seule autorisation d'effacer `session` pour toujours. Faux au moindre doute :
+        la conversation est alors ecartee, et l'oubli se redemande. Vrai, `ecart` ne rend
+        jamais `None` ni `CONFIDENTIELLE`. Ne leve pas d'`OSError`."""
+        try:
+            return (
+                _proteger(_finit_par_oubli, self._projet, session) == (None, True)
+                and self.famille(session) == {session}
+                and self._groupes_surs
+                and not oubli_dementi(
+                    demandes_du_journal(self._etat.lignes, {session}),
+                    self._dites_par(session),
+                )
+            )
+        except OSError:
+            return False
+
+    def famille(self, session: str) -> frozenset[str]:
+        """`session` et toutes ses copies, a tout degre. `OSError` : `ecart`."""
+        if self._groupes is None:
+            self._groupes = self._grouper()
+        return frozenset(self._groupes.get(session, {session}))
+
+    def copies_presentes(self, session: str) -> tuple[frozenset[str], bool]:
+        """Les copies de `session` dont la transcription est dans le repertoire et s'ouvre ;
+        et vrai s'il ne peut pas y en avoir d'autre : celle de `session` comprise, tous les
+        fichiers de session ont ete lus en entier. `OSError` : `ecart`."""
+        famille = self.famille(session)
+        return (
+            (famille & self._presentes) - {session},
+            self._groupes_surs and session in self._presentes,
+        )
+
+    def _grouper(self) -> dict[str, set[str]]:
+        groupes: dict[str, set[str]] = {}
+        porteurs: dict[bytes, str] = {}
+
+        def unir(une: str, autre: str) -> None:
+            groupe = groupes.setdefault(une, {une})
+            absorbe = groupes.setdefault(autre, {autre})
+            if absorbe is not groupe:
+                groupe |= absorbe
+                groupes.update(dict.fromkeys(absorbe, groupe))
+
+        if self._projet is None:
+            return groupes
+        visees = {ligne.session for ligne in self._etat.lignes}
+        visees |= self._etat.oubliees | self._etat.sans_memoire
+        surs = True
+        for nom in os.listdir(self._projet):
+            session = nom.removesuffix(SUFFIXE_TRANSCRIPTION)
+            if session == nom or UUID_MOTEUR.fullmatch(session) is None:
+                continue
+            if time.monotonic() >= self._echeance:
+                surs = False
+                break
+            marques = None
+            try:
+                _, marques = _proteger(
+                    partial(_lire_marques, echeance=self._echeance),
+                    self._projet,
+                    session,
+                )
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # Une panne sur un fichier qui en ecarte d'autres ne se tait pas.
+                if session in visees:
+                    raise
+            if marques is None:
+                surs = False
+                continue
+            self._presentes.add(session)
+            surs = surs and marques.entieres
+            for nommee in marques.nommees:
+                unir(session, nommee)
+            for uuid in marques.uuids:
+                porteur = porteurs.setdefault(uuid, session)
+                if porteur != session:
+                    unir(porteur, session)
+        self._groupes_surs = surs
+        return groupes
+
+    def _dites_par(self, session: str) -> tuple[DemandeDatee, ...]:
+        """`demandes_humaines` ; vide si la transcription est absente ou refusee
+        (`_non_lues`). Une autre `OSError` traverse."""
+        if session not in self._dites:
+            self._dites[session] = ()
+            try:
+                self._dites[session] = demandes_humaines(self._projet, session)
+            except FileNotFoundError:
+                self._non_lues[session] = None
+            except TranscriptionIllisible as refus:
+                self._non_lues[session] = refus.code
+        return self._dites[session]
+
+    def _dites_en(self, famille: frozenset[str]) -> tuple[DemandeDatee, ...]:
+        """Les demandes de toute la `famille`, un message recopie comptant une fois. Entre
+        plusieurs fichiers, seuls les horodatages ordonnent ; au meme instant, l'annulation
+        passe avant la demande, qui reste donc active. Une annulation n'est prouvee que si
+        chaque copie qui la porte la garde."""
+        if len(famille) == 1:
+            return self._dites_par(*famille)
+        vues: dict[tuple[str | None, Demande], DemandeDatee] = {}
+        for session in famille:
+            for dite in self._dites_par(session):
+                cle = (dite.ligne, dite.demande)
+                if cle not in vues or not dite.prouvee:
+                    vues[cle] = dite
+        return tuple(
+            sorted(
+                vues.values(), key=lambda d: (d.instant, d.demande not in ANNULATIONS)
+            )
+        )
+
+
+def _proteger[T](
+    lire: Callable[[int, str], T], projet: int, session: str
+) -> tuple[CodeTranscription | None, T | None]:
+    """Ce que rend `lire(projet, session)`, ou le code de son refus. Les arguments sont
+    controles avant (`lire_transcription`) ; toute autre exception sort cadres vides
+    (docstring du module)."""
     if (
         type(projet) is not int
         or not 0 <= projet <= _DESCRIPTEUR_MAX
         or type(session) is not str
         or UUID_MOTEUR.fullmatch(session) is None
     ):
-        raise TranscriptionIllisible(CodeTranscription.ENTREE)
+        return CodeTranscription.ENTREE, None
     # L'exception que traite l'appelant, s'il appelle depuis un `except` : la
     # chaine `__context__` de ce qui sort d'ici y aboutit, et ses cadres sont les
     # siens.
     avant = sys.exception()
-    code = None
-    transcription = None
     try:
-        # Les textes lus ne vivent que dans les cadres de `_lire` et de ce qu'il
+        # Les textes lus ne vivent que dans les cadres de `lire` et de ce qu'il
         # appelle, jamais dans celui-ci.
-        transcription = _lire(projet, session)
+        return None, lire(projet, session)
     except _Refus as refus:
-        code = refus.code
+        return refus.code, None
     except BaseException as erreur:
         _vider_cadres(erreur, avant)
         raise
-    if code is not None:
-        raise TranscriptionIllisible(code)
-    return transcription
 
 
 def _lire(projet: int, session: str) -> Transcription:
@@ -332,11 +623,368 @@ def _lire(projet: int, session: str) -> Transcription:
     return _assembler(lecture, session)
 
 
+def _tour_de_la_personne(donnees: dict, genre: str) -> tuple[_Apport | None, int]:
+    """L'apport humain et les lacunes d'une ligne de type `genre` ; leve `_Lacune`."""
+    if genre == "attachment":
+        return _tour_en_file(donnees)
+    if genre == "user":
+        return _tour_humain(donnees)
+    return None, 0
+
+
+def _lire_demandes(projet: int, session: str) -> tuple[DemandeDatee, ...]:
+    # `prouvee` : ce que la ligne seule en dit, la conversation gardee non lue.
+    vues: list[DemandeDatee] = []
+    # Ne sert qu'a `_deja_rendu` : elle ne garde que le texte des demandes.
+    lecture = _Lecture()
+
+    def voir(ligne: bytes) -> None:
+        if not _peut_etre_humaine(ligne):
+            return
+        donnees = _decoder(ligne)
+        genre = _genre(donnees, session)
+        try:
+            apport, _ = _tour_de_la_personne(donnees, genre)
+        except _Lacune:
+            return
+        demande = None if apport is None else reconnaitre(apport[1])
+        if demande is None:
+            return
+        uuid = _uuid_ou_rien(donnees.get("uuid"))
+        if uuid is None:
+            raise _Refus(CodeTranscription.FORME)
+        if not _deja_rendu(lecture, donnees, uuid, apport):
+            annule = demande in ANNULATIONS
+            vues.append(
+                DemandeDatee(
+                    demande,
+                    apport[2],
+                    prouvee=annule and not _suggeree(donnees),
+                    ligne=uuid,
+                )
+            )
+
+    descripteur, etat = _ouvrir(projet, session + SUFFIXE_TRANSCRIPTION)
+    try:
+        _parcourir_lignes(descripteur, etat, voir)
+        gardes: set[str] = set()
+        if any(dite.prouvee for dite in vues):
+            # Le meme fichier, inchange : `_parcourir_lignes` compare encore a `etat`.
+            os.lseek(descripteur, 0, os.SEEK_SET)
+            gardes = _uuids_gardes(descripteur, session, etat)
+    finally:
+        _fermer(descripteur)
+    return tuple(
+        replace(dite, prouvee=dite.prouvee and dite.ligne in gardes) for dite in vues
+    )
+
+
+def _suggeree(donnees: dict) -> bool:
+    """Vrai si un tour humain est une suggestion acceptee, ligne `user` ou piece jointe
+    (forme non relevee pour celle-ci)."""
+    piece = donnees.get("attachment")
+    return SOURCE_SUGGEREE in (
+        donnees.get("promptSource"),
+        piece.get("promptSource") if type(piece) is dict else None,
+    )
+
+
+@dataclass
+class _Fil:
+    """Interne : les liens entre les lignes, sans rien exiger d'eux."""
+
+    liens: dict[str, str | None] = field(default_factory=dict)
+    derniere: str | None = None
+    # La ligne que designe le dernier `last-prompt`.
+    feuille: str | None = None
+
+    def noter(self, donnees: dict, genre: str) -> str | None:
+        """Range une ligne ; rend son `uuid`."""
+        if genre == "last-prompt" and type(donnees.get("leafUuid")) is str:
+            self.feuille = donnees["leafUuid"]
+        uuid = _uuid_ou_rien(donnees.get("uuid"))
+        if uuid is None:
+            return None
+        parent = _uuid_ou_rien(donnees.get("parentUuid"))
+        if parent is None:
+            parent = _uuid_ou_rien(donnees.get("logicalParentUuid"))
+        self.liens.setdefault(uuid, parent)
+        self.derniere = uuid
+        return uuid
+
+    def remonter(self, uuid: str | None) -> set[str]:
+        """`uuid` et ses ancetres ; un lien rompu ou un cycle arrete la remontee."""
+        atteints: set[str] = set()
+        while uuid in self.liens and uuid not in atteints:
+            atteints.add(uuid)
+            uuid = self.liens[uuid]
+        return atteints
+
+
+def _uuids_gardes(descripteur: int, session: str, initial: os.stat_result) -> set[str]:
+    """Les `uuid` de la conversation que `_chaine` garderait, sans rien exiger d'elle : ce
+    qu'on atteint en remontant depuis la derniere ligne et, si un retour en arriere est
+    annonce sans rien apres lui, aussi depuis la ligne qu'il designe. Une ligne illisible
+    est ignoree ; ce qui n'est pas atteint n'est pas garde."""
+    lecture = _Lecture()
+    fil = _Fil()
+
+    def voir(ligne: bytes) -> None:
+        try:
+            donnees = _decoder(ligne)
+            genre = _genre(donnees, session)
+            uuid = fil.noter(donnees, genre)
+            if genre == "last-prompt":
+                lecture.annonce_finale = True
+            if uuid is not None and _apport_de(lecture, donnees, genre, uuid)[2]:
+                lecture.annonce_finale = False
+        except _Refus:
+            return
+
+    _parcourir_lignes(descripteur, initial, voir)
+    gardes = fil.remonter(fil.derniere)
+    if lecture.annonce_finale:
+        gardes &= fil.remonter(fil.feuille)
+    return gardes
+
+
+def _finit_par_oubli(projet: int, session: str) -> bool:
+    """Vrai si le dernier geste de la personne dans la conversation est un oubli
+    (`demandes.reconnaitre`) tape, seul dans son message, sans image ni autre bloc, non
+    suggere, et que rien ne l'a retire.
+
+    Toute ligne qui le suit doit etre surement sans geste (`_geste_possible`) ; la derniere
+    ligne et la derniere feuille annoncee apres lui doivent en descendre ; aucun message ne
+    doit attendre dans la file. Refus, donc pas d'effacement : une ligne illisible, meme
+    ailleurs, et ce que `_ouvrir`, `_parcourir_lignes` et `_genre` refusent. Une derniere
+    ligne coupee rend faux.
+
+    Residu : revenir en arriere juste apres l'oubli et partir sans rien taper n'ecrit
+    aucune ligne (mesure VM, moteur 2.1.322, registre `sophia-memoire-auto`, serie 4) :
+    rien ne le montre ici, et l'oubli tient. Seule l'annulation y renonce, ce que disent
+    l'annonce et le prompt ; tout message tape ensuite empeche d'effacer."""
+    fil = _Fil()
+    oubli: str | None = None
+    fermee = False
+    en_file = 0
+
+    def voir(ligne: bytes) -> None:
+        nonlocal oubli, fermee, en_file
+        donnees = _decoder(ligne)
+        genre = _genre(donnees, session)
+        uuid = fil.noter(donnees, genre)
+        if genre == "queue-operation":
+            operation = donnees.get("operation")
+            if operation == MISE_EN_FILE:
+                en_file += 1
+            elif type(operation) is str and operation in SORTIES_DE_FILE:
+                en_file -= 1
+            else:
+                raise _Refus(CodeTranscription.FORME)
+        try:
+            apport, lacunes = _tour_de_la_personne(donnees, genre)
+        except _Lacune:
+            apport, lacunes = None, 1
+        if (
+            apport is not None
+            and lacunes == 0
+            and not _suggeree(donnees)
+            and reconnaitre(apport[1]) is Demande.OUBLI
+        ):
+            oubli, fermee, fil.feuille = uuid, False, None
+        elif apport is not None or lacunes or _geste_possible(donnees, genre, fermee):
+            oubli = None
+        elif genre in ("user", "system"):
+            fermee = fermee or _commande_de_fin(_texte_local(donnees, genre))
+
+    descripteur, etat = _ouvrir(projet, session + SUFFIXE_TRANSCRIPTION)
+    try:
+        coupee = _parcourir_lignes(descripteur, etat, voir)
+    finally:
+        _fermer(descripteur)
+    return (
+        oubli is not None
+        and not coupee
+        and en_file == 0
+        and oubli in fil.remonter(fil.derniere)
+        and (fil.feuille is None or oubli in fil.remonter(fil.feuille))
+    )
+
+
+def _texte_local(donnees: dict, genre: str) -> object:
+    """Ou une ligne `user` ou `system` porte le texte d'une commande locale."""
+    return _contenu(donnees) if genre == "user" else donnees.get("content")
+
+
+def _commande_de_fin(contenu: object) -> bool:
+    return type(contenu) is str and _COMMANDE_DE_FIN.match(contenu) is not None
+
+
+def _geste_possible(donnees: dict, genre: str, fermee: bool) -> bool:
+    """Vrai si une ligne qui n'est ni un tour humain ni une lacune peut encore porter un
+    geste de la personne. Liste de ce qui n'en porte pas : le reste en est un.
+
+    Un resultat d'outil en est toujours un : la reponse a une question (`OUTIL_QUESTION`) et
+    le mot joint a un accord ou a un refus y arrivent, et rien ici ne les distingue d'un
+    resultat ordinaire. `fermee` : une commande de fin suit deja l'oubli, sa sortie n'est
+    donc pas celle d'une autre commande."""
+    if genre == "assistant":
+        return False
+    if genre == "attachment":
+        return _en_file_humaine(donnees)
+    if genre == "queue-operation":
+        return donnees["operation"] == MISE_EN_FILE
+    if genre not in ("user", "system"):
+        return genre not in TYPES_METADONNEES or "uuid" in donnees
+    if donnees.get("turnOrigin") == ORIGINE_HUMAINE:
+        return True
+    contenu = _texte_local(donnees, genre)
+    if type(contenu) is list:
+        return any(type(b) is dict and b.get("type") == "tool_result" for b in contenu)
+    if type(contenu) is str and contenu.startswith(_TETE_COMMANDE):
+        return not _commande_de_fin(contenu)
+    if type(contenu) is str and contenu.startswith(_TETE_SORTIE):
+        return not fermee
+    return False
+
+
+# Sur les octets d'une ligne, a tout niveau, sans la decoder. Dans une chaine JSON les
+# guillemets sont echappes : un texte tiers n'en fabrique pas. Un objet d'outil, si.
+# Reunir deux conversations sans rapport n'est pas sans danger : l'annulation de l'une
+# leverait la protection de l'autre. `_uuid_de_ligne` et `_copie_de` ne gardent donc que le
+# premier niveau de la ligne.
+_UUID = rb"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+_UUID_DE_LIGNE = re.compile(rb'"uuid"\s*:\s*"' + _UUID + rb'"')
+_COPIE_DE = re.compile(
+    rb'"forkedFrom"\s*:\s*\{[^{}]*?"sessionId"\s*:\s*"' + _UUID + rb'"'
+)
+# Debut d'une ligne de la chaine telle que le moteur l'ecrit. Releve local du 2026-12-28
+# (5 520 transcriptions, moteur 2.1.322 compris) : les 93 625 lignes a `uuid`, sans
+# exception, et chacune n'en porte qu'un.
+_DEBUT_DE_CHAINE = b'{"parentUuid":'
+
+
+class _Marques(NamedTuple):
+    """Interne : ce qui relie une transcription a ses copies. `entieres` : le fichier a ete
+    lu jusqu'au bout, et tout ce qui pouvait en nommer une autre compris."""
+
+    uuids: frozenset[bytes]
+    nommees: frozenset[str]
+    entieres: bool
+
+
+def _uuid_de_ligne(ligne: bytes) -> tuple[list[bytes], bool]:
+    """L'`uuid` de premier niveau de `ligne`, s'il y en a un ; faux si la ligne, entiere,
+    ne se decode pas.
+
+    Une ligne de la chaine en a toujours un (`_retenir` refuse l'autre) : le seul qu'elle
+    porte est donc le sien, sans la decoder. Toute autre qui en porte est decodee. Au-dela
+    de `LIGNE_MAX`, pas de decodage : tous sont rendus, ceux des objets compris. Personne ne
+    lit une telle transcription (`_parcourir_lignes`), que reunir a tort ne peut donc pas
+    faire rendre, et une annulation que le journal porte pour elle ne leve rien."""
+    vus = _UUID_DE_LIGNE.findall(ligne)
+    if (
+        not vus
+        or len(ligne) > LIGNE_MAX
+        or (len(vus) == 1 and ligne.startswith(_DEBUT_DE_CHAINE))
+    ):
+        return vus, True
+    try:
+        donnees = _decoder(ligne)
+    except _Refus:
+        # Coupee, c'est une ecriture interrompue : une copie n'en a rien recopie.
+        return [], not ligne.endswith(b"\n")
+    uuid = donnees.get("uuid") if type(donnees) is dict else None
+    if type(uuid) is not str or UUID_MOTEUR.fullmatch(uuid) is None:
+        return [], True
+    return [uuid.encode()], True
+
+
+def _copie_de(ligne: bytes, connues: set[str]) -> tuple[set[str], bool]:
+    """La session que le `forkedFrom` de premier niveau de `ligne` nomme ; faux comme
+    `_uuid_de_ligne`, et meme regle au-dela de `LIGNE_MAX`. Une copie en porte un par ligne
+    recopiee : une ligne qui ne nomme que des `connues` n'est pas decodee."""
+    vues = {source.decode() for source in _COPIE_DE.findall(ligne)}
+    if vues <= connues or len(ligne) > LIGNE_MAX:
+        return vues, True
+    try:
+        donnees = _decoder(ligne)
+    except _Refus:
+        return set(), not ligne.endswith(b"\n")
+    origine = donnees.get("forkedFrom") if type(donnees) is dict else None
+    source = origine.get("sessionId") if type(origine) is dict else None
+    if type(source) is not str or UUID_MOTEUR.fullmatch(source) is None:
+        return set(), True
+    return {source}, True
+
+
+def _lire_marques(projet: int, session: str, *, echeance: float = math.inf) -> _Marques:
+    """Les `uuid` de la transcription et les sessions dont elle se dit la copie :
+    `forkedFrom.sessionId` (moteur 2.1.322) et une ligne `derived-from` de `via` `fork`
+    (2.1.341, registre `sophia-memoire-auto`, J1). Un fichier trop grand ou qui change donne
+    ce qui en est lu, au plus `TAILLE_MAX` octets, et avant `echeance` (`Familles`).
+
+    Une ligne se lit d'une piece, meme au-dela de `LIGNE_MAX` : coupee, un `uuid` a cheval
+    sur la coupure serait perdu."""
+    uuids: set[bytes] = set()
+    nommees: set[str] = set()
+    entieres = True
+    lus = 0
+    descripteur, _ = _ouvrir(projet, session + SUFFIXE_TRANSCRIPTION, toute_taille=True)
+    try:
+        with open(descripteur, "rb", closefd=False) as fichier:
+            while (
+                lus < TAILLE_MAX
+                and time.monotonic() < echeance
+                and (ligne := fichier.readline(TAILLE_MAX - lus))
+            ):
+                lus += len(ligne)
+                propres, lisible = _uuid_de_ligne(ligne)
+                uuids.update(propres)
+                entieres = entieres and lisible
+                if b'"forkedFrom"' in ligne:
+                    sources, lisible = _copie_de(ligne, nommees)
+                    nommees |= sources
+                    entieres = entieres and lisible
+                if b'"derived-from"' in ligne:
+                    try:
+                        nommees |= _derivee_de(_decoder(ligne))
+                    except _Refus:
+                        entieres = False
+            entieres = entieres and lus == os.fstat(descripteur).st_size
+    finally:
+        _fermer(descripteur)
+    return _Marques(frozenset(uuids), frozenset(nommees), entieres)
+
+
+def _derivee_de(donnees: object) -> set[str]:
+    """Les sessions qu'une ligne `derived-from` dit copiees ; `clear`, `compact` et
+    `resume` y figurent aussi, qui ne copient rien (meme registre)."""
+    if type(donnees) is not dict or donnees.get("type") != "derived-from":
+        return set()
+    sources = donnees.get("sessions")
+    return {
+        source["id"]
+        for source in (sources if type(sources) is list else ())
+        if type(source) is dict
+        and source.get("via") == "fork"
+        and type(source.get("id")) is str
+        and UUID_MOTEUR.fullmatch(source["id"]) is not None
+    }
+
+
+def _peut_etre_humaine(ligne: bytes) -> bool:
+    """Faux si aucune chaine JSON de la ligne ne peut valoir `ORIGINE_HUMAINE`, qu'un
+    tour humain exige : ni en clair, ni par un echappement `\\u00XX`. Evite de decoder les
+    lignes du modele et des outils, l'essentiel du fichier."""
+    return b"human" in ligne or b"\\u00" in ligne
+
+
 def _vider_cadres(erreur: BaseException, avant: BaseException | None) -> None:
     """Vide les cadres termines de la trace de `erreur`, sauf le premier (celui de
-    `lire_transcription`, qui s'execute), et ceux des exceptions qu'elle enchaine
+    `_proteger`, qui s'execute), et ceux des exceptions qu'elle enchaine
     (`__context__`, `__cause__`) jusqu'a `avant` exclu. Ces cadres sont tous ceux
-    de fonctions appelees pendant `lire_transcription`, donc de ce module ou de la
+    de fonctions appelees sous `_proteger`, donc de ce module ou de la
     bibliotheque standard : les exceptions enchainees nees pendant l'appel ont ete
     levees et rattrapees sous lui. Un cadre que `clear` refuse (`RuntimeError` : il
     s'execute ou est suspendu, non mesure ici) est laisse tel quel."""
@@ -383,18 +1031,23 @@ def _classer(etat: os.stat_result) -> CodeTranscription | None:
     return None
 
 
-def _ouvrir(projet: int, nom: str) -> tuple[int, os.stat_result]:
+def _ouvrir(
+    projet: int, nom: str, *, toute_taille: bool = False
+) -> tuple[int, os.stat_result]:
     """Descripteur en lecture seule de l'entree `nom` de `projet` et son `fstat`,
     classee avant ouverture puis exigee la meme une fois ouverte (`REMPLACE`).
 
     Sequence de `souvenirs._lire`, raisons comprises : `stat` sans suivre de lien
     (un FIFO n'est jamais ouvert a ce stade), ouverture sans suivre de lien ni
     bloquer (`O_NONBLOCK` : FIFO substitue, bail `F_WRLCK`, mesures rapportees la).
+    `toute_taille` : `TAILLE_MAX` n'est pas un refus, a l'appelant de borner sa lecture.
     """
     avant = os.stat(nom, dir_fd=projet, follow_symlinks=False)
+    admis = {None, CodeTranscription.TAILLE} if toute_taille else {None}
     code = _classer(avant)
-    if code is not None:
+    if code not in admis:
         raise _Refus(code)
+    code = None
     try:
         descripteur = os.open(
             nom,
@@ -416,26 +1069,42 @@ def _ouvrir(projet: int, nom: str) -> tuple[int, os.stat_result]:
     except BaseException:
         _fermer(descripteur)
         raise
-    if code is not None:
+    if code not in admis:
         _fermer(descripteur)
         raise _Refus(code)
     return descripteur, etat
 
 
 def _lire_lignes(descripteur: int, session: str, initial: os.stat_result) -> _Lecture:
-    """Lit `descripteur` ligne a ligne, sans garder les lignes : seulement la chaine
-    et les textes qui entrent.
+    """Lit `descripteur` ligne a ligne (`_parcourir_lignes`), sans garder les lignes :
+    seulement la chaine et les textes qui entrent. Une derniere ligne coupee est une
+    lacune."""
+    lecture = _Lecture()
+    if _parcourir_lignes(
+        descripteur,
+        initial,
+        lambda ligne: _retenir(lecture, _decoder(ligne), session),
+    ):
+        lecture.lacunes += 1
+    return lecture
+
+
+def _parcourir_lignes(
+    descripteur: int, initial: os.stat_result, voir: Callable[[bytes], None]
+) -> bool:
+    """Passe a `voir` chaque ligne entiere de `descripteur` ; vrai si la derniere est
+    coupee.
 
     `TAILLE` est recompte sur les octets lus : un fichier qui grandit apres `fstat`
     n'est pas lu au-dela d'une ligne de plus. Une derniere ligne sans `\\n` est une
-    ecriture interrompue, une lacune, jamais decodee : `readline` ne rend une ligne sans
+    ecriture interrompue, jamais decodee : `readline` ne rend une ligne sans
     `\\n` qu'en fin de fichier ou a la limite, et la limite est testee avant. Une
     lecture qui s'arrete court (`EAGAIN` sous `O_NONBLOCK`, non verifie : `readline`
     rend alors `b""` comme a la fin) ou un fichier qui change pendant la lecture sont
     `EN_COURS` : octets lus differents de `initial.st_size`, ou `(dev, ino, size,
     mtime_ns)` du `fstat` final different de celui de `initial`.
     """
-    lecture = _Lecture()
+    coupee = False
     lus = 0
     lignes = 0
     # `closefd=False` : le descripteur reste a l'appelant, qui le ferme.
@@ -450,13 +1119,13 @@ def _lire_lignes(descripteur: int, session: str, initial: os.stat_result) -> _Le
             if lignes > LIGNES_MAX:
                 raise _Refus(CodeTranscription.TAILLE)
             if not ligne.endswith(b"\n"):
-                lecture.lacunes += 1
+                coupee = True
                 break
-            _retenir(lecture, _decoder(ligne), session)
+            voir(ligne)
         final = os.fstat(descripteur)
     if lus != initial.st_size or _empreinte(final) != _empreinte(initial):
         raise _Refus(CodeTranscription.EN_COURS)
-    return lecture
+    return coupee
 
 
 def _empreinte(etat: os.stat_result) -> tuple[int, int, int, int]:
@@ -542,12 +1211,8 @@ def _drapeau(donnees: dict, cle: str) -> bool:
     return valeur
 
 
-def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
-    """Range une ligne decodee dans `lecture`, ou refuse la transcription.
-
-    Tout type est controle (session, sous-agent) ; une ligne qui porte `uuid`, ou
-    de type `TYPES_CHAINE`, est un noeud de la chaine.
-    """
+def _genre(donnees: object, session: str) -> str:
+    """Le `type` d'une ligne decodee de `session`, hors d'un sous-agent ; refus sinon."""
     if type(donnees) is not dict:
         raise _Refus(CodeTranscription.FORME)
     genre = donnees.get("type")
@@ -565,6 +1230,16 @@ def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
         raise _Refus(CodeTranscription.SESSION)
     if _drapeau(donnees, "isSidechain"):
         raise _Refus(CodeTranscription.SIDECHAIN)
+    return genre
+
+
+def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
+    """Range une ligne decodee dans `lecture`, ou refuse la transcription.
+
+    Tout type est controle (session, sous-agent) ; une ligne qui porte `uuid`, ou
+    de type `TYPES_CHAINE`, est un noeud de la chaine.
+    """
+    genre = _genre(donnees, session)
     if genre not in TYPES_CHAINE and genre not in TYPES_METADONNEES:
         lecture.inconnues[genre] = lecture.inconnues.get(genre, 0) + 1
         if len(lecture.inconnues) > INCONNUES_MAX:
@@ -588,6 +1263,28 @@ def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
         lecture.versions.add(version)
         if len(lecture.versions) > VERSIONS_MAX:
             raise _Refus(CodeTranscription.FORME)
+    apport, lacunes, conversation = _apport_de(lecture, donnees, genre, uuid)
+    lecture.lacunes += lacunes
+    if apport is not None:
+        _exiger_encodable(apport[1])
+        # Borne avancee : un texte qui depasse seul, ou une somme qui depasse sans
+        # separateurs, depassera aussi une fois assemble ; rien de plus n'est garde.
+        lecture.caracteres += len(apport[1])
+        if len(apport[1]) > TOUR_MAX or lecture.caracteres > TOTAL_MAX:
+            raise _Refus(CodeTranscription.TEXTE)
+    if uuid in lecture.noeuds:
+        raise _Refus(CodeTranscription.DOUBLON)
+    lecture.noeuds[uuid] = _Noeud(parent, logique, conversation, apport)
+    if conversation:
+        lecture.annonce_finale = False
+    lecture.derniere = uuid
+
+
+def _apport_de(
+    lecture: _Lecture, donnees: dict, genre: str, uuid: str
+) -> tuple[_Apport | None, int, bool]:
+    """L'apport et les lacunes d'une ligne de type `genre`, et si elle est une ligne de
+    `conversation` (`_Noeud`). Note dans `lecture` un `/clear` et les tours deja rendus."""
     apport = None
     lacunes = 0
     try:
@@ -602,16 +1299,6 @@ def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
         lacunes = 1
     if lacunes == 0 and _deja_rendu(lecture, donnees, uuid, apport):
         apport = None
-    lecture.lacunes += lacunes
-    if apport is not None:
-        _exiger_encodable(apport[1])
-        # Borne avancee : un texte qui depasse seul, ou une somme qui depasse sans
-        # separateurs, depassera aussi une fois assemble ; rien de plus n'est garde.
-        lecture.caracteres += len(apport[1])
-        if len(apport[1]) > TOUR_MAX or lecture.caracteres > TOTAL_MAX:
-            raise _Refus(CodeTranscription.TEXTE)
-    if uuid in lecture.noeuds:
-        raise _Refus(CodeTranscription.DOUBLON)
     # Une ligne hors de la chaine perdrait son tour en silence : elle compte comme une
     # ligne de conversation si elle porte quelque chose ; un appel d'outil, son resultat
     # ou une ligne du moteur ne portent rien. Une piece jointe dont l'origine humaine
@@ -619,10 +1306,7 @@ def _retenir(lecture: _Lecture, donnees: object, session: str) -> None:
     conversation = apport is not None or (
         lacunes > 0 and (genre != "attachment" or _en_file_humaine(donnees))
     )
-    lecture.noeuds[uuid] = _Noeud(parent, logique, conversation, apport)
-    if conversation:
-        lecture.annonce_finale = False
-    lecture.derniere = uuid
+    return apport, lacunes, conversation
 
 
 def _deja_rendu(

@@ -951,12 +951,13 @@ def crochet_de(evenement, **kw):
 
 def test_les_hooks_couvrent_exactement_leurs_evenements():
     # SL5b2 : Sophia ajoute SessionStart. V0-2c2 (S1) : les deux profils ajoutent
-    # StopFailure aux cinq de la table ; le Lecteur n'a rien d'autre.
+    # StopFailure aux cinq de la table ; le Lecteur n'a rien d'autre. M-b2a : Sophia
+    # seule ajoute UserPromptSubmit.
     assert sorted(hooks_rendus(principal="lecteur")) == sorted(
         [*EVENEMENTS, "StopFailure"]
     )
     assert sorted(hooks_rendus()) == sorted(
-        [*EVENEMENTS, "StopFailure", "SessionStart"]
+        [*EVENEMENTS, "StopFailure", "SessionStart", "UserPromptSubmit"]
     )
 
 
@@ -2419,3 +2420,53 @@ def test_ma_une_reprise_invalide_est_refusee(kw):
     with pytest.raises(DefinitionInvalide) as exc:
         hooks_reprise(**kw)
     assert "/srv/" not in str(exc.value)
+
+
+# --- M-b2a : UserPromptSubmit, au profil de Sophia seul -----------------------------
+#
+# Contrat M-b, §3.2 : profil sophia seul, sans `matcher`, sans `onFailure` (un crochet
+# casse ne retient jamais un message de la personne).
+
+MESSAGE = "UserPromptSubmit"
+
+
+@pytest.mark.parametrize(
+    "rendre",
+    [hooks_rendus, hooks_memoire, hooks_reprise],
+    ids=["sans_memoire", "memoire", "reprise"],
+)
+def test_mb2_le_hook_des_messages_de_sophia(rendre):
+    hooks = rendre()
+    (groupe,) = hooks[MESSAGE]
+    assert set(groupe) == {"hooks"}  # ni `matcher`, ni autre cle
+    (crochet,) = groupe["hooks"]
+    assert "onFailure" not in crochet
+    # La forme d'un crochet de la table sans onFailure, evenement change.
+    (temoin,) = hooks["PostToolUse"][0]["hooks"]
+    args = list(temoin["args"])
+    args[args.index("PostToolUse")] = MESSAGE
+    assert crochet == {**temoin, "args": args}
+    # Et le crochet admet cet argv, sans sorties, memoire ni reprise.
+    argv = crochet["args"][len(COMMANDE) - 1 :]
+    assert _cc._arguments(argv) == (
+        MESSAGE,
+        EXECUTION,
+        JOURNAL,
+        "sophia",
+        None,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize("document", [None, DOC_SL5B2])
+def test_mb2_le_profil_du_lecteur_ne_porte_pas_le_hook_des_messages(document):
+    hooks = rendre_hooks(
+        COMMANDE,
+        execution=EXECUTION,
+        journal=JOURNAL,
+        principal="lecteur",
+        document=document,
+    )
+    assert sorted(hooks) == sorted([*EVENEMENTS, ARRET])
+    assert MESSAGE not in json.dumps(hooks)
