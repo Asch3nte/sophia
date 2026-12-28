@@ -123,11 +123,12 @@
   "invariants": [
     "Aucune couche de valeur ne depend d'un fournisseur de modele : le moteur passe par un adaptateur",
     "Les garde-fous sont dans le code (hooks, listes d'outils, droits par processus), jamais seulement dans le prompt",
-    "Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur",
-    "Le Lecteur ne renvoie que des champs types, jamais de texte libre",
-    "Paiements : Sophia prepare, l'utilisateur signe. Suppressions et envois : validation humaine, refus par defaut sans reponse",
+    "Regle de deux : aucun agent ne cumule contenu non fiable, donnees privees et action vers l'exterieur. Exception nominative decidee le 2026-12-27 : Sophia (aucun secret a sa portee, oui pour trois familles, annulation, journal). ETAT DU CODE : pas en service, la regle s'applique aussi a Sophia jusqu'aux lots L1 et L2",
+    "Le Lecteur ne renvoie que des champs types, jamais de texte libre (ne couvrira pas ce que Sophia lira elle-meme sur le web, lot L1)",
+    "Oui de la personne, par une carte que le programme declenche, pour trois familles seulement (decide le 2026-12-27) : paiement (Sophia prepare, l'utilisateur signe), envoi a quelqu'un, suppression definitive ; sans reponse, aucun effet. ETAT DU CODE : pas en service avant le lot L3 ; d'ici la, suppressions et envois : validation humaine, refus par defaut sans reponse, sauf, a partir du lot L2, les suppressions recuperables dans l'espace de travail",
+    "Espace de travail de Sophia (decide le 2026-12-27) : fichiers, scripts et logiciels libres, isole sous un compte distinct, aucun secret dedans. ETAT DU CODE : n'existe pas, outils fermes jusqu'au lot L2",
     "Rien n'est expose sur Internet : tout passe par le tailnet, sauf Remote Control, canal transitoire sortant via Anthropic jusqu'a la PWA",
-    "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee",
+    "Un outil cree par Sophia n'est jamais publie automatiquement ; les MCP tiers sont audites et leur version est figee (cote moteur ; installation libre dans l'espace de travail au lot L2, rien n'en sort vers le moteur)",
     "Memoire de vie par resumes : pas d'extraction de faits sur l'utilisateur",
     "Le journal est la liste d'oubli : rotation interdite tant que l'outil de rotation root n'existe pas"
   ],
