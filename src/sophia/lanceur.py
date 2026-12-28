@@ -52,12 +52,22 @@ from sophia.disjonction import (
     _present,
     _resoudre,
 )
-from sophia.journal import FICHIER as FICHIER_JOURNAL
 from sophia.journal import (
+    ABSENT,
+    ATTENTE_VERROU_S,
     FS_APPEND_FL,
     FS_IOC_GETFLAGS,  # noqa: F401 - reexporte (bancs)
+    OUVERTURE_AVEC_MEMOIRE,
+    OUVERTURE_SANS_MEMOIRE,
+    Constat,
+    Entree,
+    Evenement,
+    JournalIndisponible,
+    SansObjet,
     lire_attributs_fd,
 )
+from sophia.journal import FICHIER as FICHIER_JOURNAL
+from sophia.journal import ecrire as ecrire_journal
 from sophia.lecture import lire_regulier
 from sophia.rendu_claude_code import (
     MODULE_CROCHET,
@@ -182,6 +192,18 @@ class Lancement:
     # elle, puis dans `executer`, qui s'y place par `fchdir`. Un echange suivi d'un
     # retour pendant la revalidation n'est pas vu (`preparer_lancement`).
     ancre: int
+    # Repertoire du journal, resolu, et `--memoire` ou non : ce que `executer` consigne
+    # (`_consigner_ouverture`). Sans defaut : un lancement qui les oublierait ouvrirait
+    # une session hors de toute epoque.
+    journal: Path
+    avec_memoire: bool
+    # Verrou du repertoire du journal (`verrouiller_journal`), herite par le moteur
+    # comme `verrou`.
+    verrou_journal: int
+    # Config dir, resolu, et le settings.json qui doit s'y trouver encore une fois
+    # l'ouverture consignee (`executer`, `_exiger_settings`).
+    config: Path
+    settings: str
 
 
 def _exiger_parent_sur(argument: str, resolu: Path) -> None:
@@ -911,16 +933,20 @@ def preparer_journal(journal: Path) -> None:
     que de laisser chaque appel echouer. Absent, il est refuse : son fichier ne
     s'ecrit qu'en ajout seul, pose par root, qui pose donc aussi le repertoire.
     """
+    _exiger_journal_present(journal)
+    _exiger_vrai_repertoire(journal)
+    _fermer_aux_tiers(journal)
+    if os.lstat(journal).st_uid != os.geteuid():
+        raise LancementRefuse(f"journal d'un autre compte : {journal}")
+
+
+def _exiger_journal_present(journal: Path) -> None:
     if not _present(journal):
         raise LancementRefuse(
             f"repertoire du journal absent : {journal} ; root doit le creer, au "
             "compte de Sophia en 0700, avec son journal.jsonl en ajout seul : le "
             "lanceur ne le cree pas"
         )
-    _exiger_vrai_repertoire(journal)
-    _fermer_aux_tiers(journal)
-    if os.lstat(journal).st_uid != os.geteuid():
-        raise LancementRefuse(f"journal d'un autre compte : {journal}")
 
 
 def verifier_version_moteur(texte: str) -> tuple[int, int, int]:
@@ -1258,6 +1284,46 @@ def verrouiller_config_dir(
                 f"verrou du config dir tenu : {config_dir} : un autre lancement y "
                 "ecrit, reessayer"
             ) from tenu
+    except BaseException as erreur:
+        if descripteur is not None:
+            _fermer_sans_masquer(descripteur, erreur)
+        raise
+    return descripteur
+
+
+def verrouiller_journal(journal: Path) -> int:
+    """Prend, sans attendre, le verrou exclusif du repertoire `journal` et rend son
+    descripteur ; `os.close` le libere.
+
+    Une seule Sophia par journal : deux sessions ouvertes sur le meme melangeraient
+    leurs epoques (`journal.sessions_sous_memoire`), et les textes d'une session
+    `--sans-memoire` pourraient etre rendus a une autre (registre
+    `sophia-memoire-auto`, S1). Le verrou d'execution ne l'exclut pas : deux
+    repertoires d'execution peuvent nommer un seul journal.
+
+    L'objet verrouille est le repertoire, ouvert par `ouvrir_repertoire` : aucun fichier
+    n'y entre. Ce n'est pas le verrou des ecritures, pose sur `journal.jsonl`
+    (`journal.ecrire`) : les crochets, `sophia-resumer`, `sophia-oublier` et le Lecteur
+    ne prennent pas celui-ci et ecrivent pendant qu'il est tenu.
+
+    Tenu : `VerrouTenu`. Repertoire absent : le refus de `preparer_journal`. Ouverture ou
+    `flock` en echec pour une autre cause : `LancementRefuse`.
+    """
+    _exiger_journal_present(journal)
+    descripteur: int | None = None
+    try:
+        try:
+            descripteur = ouvrir_repertoire(journal)
+            fcntl.flock(descripteur, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as erreur:
+            raise VerrouTenu(
+                f"une autre Sophia utilise deja ce journal : {journal} : attendre sa "
+                "fin, ou donner un autre journal"
+            ) from erreur
+        except OSError as erreur:
+            raise LancementRefuse(
+                f"verrou du journal inutilisable : {journal} ({_cause(erreur)})"
+            ) from erreur
     except BaseException as erreur:
         if descripteur is not None:
             _fermer_sans_masquer(descripteur, erreur)
@@ -2129,7 +2195,7 @@ def sonder_memoire(
 
     Puis `souvenirs.relire_souvenirs(maximum=0)` : il ouvre le repertoire, l'exige
     prive et au compte, le liste (au plus `MAX_ENTREES` noms) et n'ouvre aucun
-    souvenir : sa boucle sort au rang 0, `len(souvenirs) == maximum` (lu,
+    souvenir : a `maximum=0`, sa liste a lire est vide (`candidats[:0]`, lu,
     `relire_souvenirs`). Les `DOUBLON` sont classes au listage (`_candidats`, lu) :
     ils sont vus. Ne sont pas vus : un ecart qui tient au contenu d'un fichier, ni une
     `OSError` d'ENTREE (`EACCES` apres un `chmod`, `EIO`), puisqu'aucune entree n'est
@@ -2467,13 +2533,19 @@ def preparer_lancement(
 ) -> Lancement:
     """Verifie tout, verrouille, ecrit les profils et rend de quoi executer le moteur.
 
-    Deux verrous : celui de l'execution de Sophia, puis celui du Lecteur, pris sans
-    attendre ; un echec a l'un ou l'autre est un refus. Les verifications sont refaites
-    sous les deux. Le profil du Lecteur s'ecrit sous son verrou, qui est relache avant
-    le retour, succes ou echec : la session de Sophia ne le tient pas. Sur un succes,
-    seul le verrou de Sophia reste pris dans `Lancement.verrou`, et le repertoire
-    d'execution reste ouvert dans `Lancement.ancre` : deux descripteurs, que ferme
-    `executer`, ou a defaut deux `os.close`.
+    Rien n'est ecrit au journal : appele seul, comme controle a blanc
+    (`docs/EXPLOITATION.md` §2.5), il n'ouvre aucune session. La ligne `ouverture` est a
+    `executer`.
+
+    Trois verrous : celui de l'execution de Sophia, celui du repertoire du journal
+    (`verrouiller_journal`), puis celui du Lecteur, pris sans attendre ; un echec a l'un
+    d'eux est un refus, et rien n'est encore ecrit hors des fichiers de verrou. Les
+    verifications sont refaites sous les trois. Le profil du Lecteur s'ecrit sous son
+    verrou, qui est relache avant le retour, succes ou echec : la session de Sophia ne le
+    tient pas. Sur un succes, restent pris les verrous de Sophia et du journal
+    (`Lancement.verrou`, `Lancement.verrou_journal`), et le repertoire d'execution reste
+    ouvert dans `Lancement.ancre` : trois descripteurs, que ferme `executer`, ou a defaut
+    trois `os.close`.
 
     L'ancre est prise des le verrou de Sophia pris, avant la revalidation : le
     repertoire doit alors contenir le fichier de verrou tenu. Apres la revalidation,
@@ -2585,10 +2657,12 @@ def preparer_lancement(
         settings=profil.settings_utilisateur,
     )
     ancre: int | None = None
+    verrou_journal: int | None = None
     avertissements: list[str] = []
     verrou = prendre_verrou(chemins.execution)
     try:
         ancre = _ancrer_execution(verrou, chemins.execution)
+        verrou_journal = verrouiller_journal(chemins.journal)
         verrou_lecteur = prendre_verrou(chemins.lecteur)
         try:
             _revalider_sous_verrou(
@@ -2628,32 +2702,126 @@ def preparer_lancement(
         # sans limite, et settings.json peut changer pendant ce temps (mesure le
         # 2026-12-24, hors VM).
         _exiger_settings(chemins.config, profil.settings_utilisateur)
-        # Dans le `try` : un echec de la construction ferme encore les deux.
-        return Lancement(chemins.execution, commande, environnement, verrou, ancre)
+        # Dans le `try` : un echec de la construction ferme encore les trois.
+        return Lancement(
+            chemins.execution,
+            commande,
+            environnement,
+            verrou,
+            ancre,
+            journal=chemins.journal,
+            avec_memoire=memoire is not None,
+            verrou_journal=verrou_journal,
+            config=chemins.config,
+            settings=profil.settings_utilisateur,
+        )
     except BaseException as erreur:
+        if verrou_journal is not None:
+            _fermer_sans_masquer(verrou_journal, erreur)
         if ancre is not None:
             _fermer_sans_masquer(ancre, erreur)
         _fermer_sans_masquer(verrou, erreur)
         raise
 
 
+def _avertir_ouverture(texte: str) -> None:
+    """Sur stderr, `sophia : avertissement : journal : <texte>` ; le lancement
+    continue. Au mieux, comme `_avertir_config_dir`."""
+    if sys.stderr is None:
+        return
+    try:
+        print(
+            f"sophia : avertissement : journal : {texte}", file=sys.stderr, flush=True
+        )
+    except OSError, ValueError:
+        pass
+
+
+def _consigner_ouverture(lancement: Lancement) -> None:
+    """Ecrit la ligne `ouverture` du lancement : avec ou sans memoire, rien d'autre
+    (registre `sophia-memoire-auto`, contrat M-b, §2.1).
+
+    Elle ouvre l'epoque ou `journal.sessions_sous_memoire` range les lignes de la session
+    qui suit. Non ecrite, l'epoque precedente continue. Sous `--sans-memoire`, les textes
+    de cette session pourraient alors etre rendus a une autre : `LancementRefuse`. Sous
+    `--memoire`, au pire la session est ecartee a tort : un avertissement, et le
+    lancement continue.
+
+    L'attente du verrou du journal est bornee (`ATTENTE_VERROU_S`) : `ecrire` n'en a pas
+    par defaut, et rien d'autre ne limite un lancement. Une ligne ecrite dont le `fsync`
+    ou la fermeture echoue compte comme non ecrite (`journal.ecrire`).
+    """
+    try:
+        ecrire_journal(
+            lancement.journal,
+            Entree(
+                evenement=Evenement.OUVERTURE,
+                session=ABSENT,
+                principal=AGENT_PRINCIPAL,
+                appelant=ABSENT,
+                outil=ABSENT,
+                classe=SansObjet.SANS_OBJET,
+                verdict=Constat.CONSTATE,
+                motif=None,
+                mode=(
+                    OUVERTURE_AVEC_MEMOIRE
+                    if lancement.avec_memoire
+                    else OUVERTURE_SANS_MEMOIRE
+                ),
+                empreinte_entree=ABSENT,
+                tool_use_id=ABSENT,
+            ),
+            lire_attributs=lire_attributs_fd,
+            attente=ATTENTE_VERROU_S,
+        )
+    except (JournalIndisponible, OSError) as erreur:
+        # `OSError` : la fermeture du journal, que `ecrire` laisse traverser.
+        cause = (
+            str(erreur)
+            if isinstance(erreur, JournalIndisponible)
+            else type(erreur).__name__
+        )
+        if not lancement.avec_memoire:
+            raise LancementRefuse(
+                f"--sans-memoire : ouverture non consignee au journal : {cause}"
+            ) from erreur
+        _avertir_ouverture(
+            f"ouverture non consignee ({cause}) ; cette conversation pourrait ne pas"
+            " etre reprise a la suivante"
+        )
+
+
 def executer(lancement: Lancement) -> NoReturn:
-    """Remplace le processus courant par le moteur, qui herite du verrou.
+    """Remplace le processus courant par le moteur, qui herite des deux verrous, celui
+    de l'execution et celui du journal.
+
+    Consigne d'abord l'ouverture (`_consigner_ouverture`), ici et non dans
+    `preparer_lancement`, qui sert aussi de controle a blanc. Apres
+    `_exiger_ancre_designee` : le verrou tenu est encore celui du repertoire, la ligne ne
+    tombe pas au milieu de la session d'une autre Sophia. Avant `fchdir` et
+    `_exiger_courant_designe` : l'attente du journal n'allonge pas la fenetre entre ce
+    dernier controle et `exec`. Les reglages sont relus apres elle (`_exiger_settings`) :
+    l'attente du verrou, ou un stderr bloque sur l'avertissement, laisse a un tiers le
+    temps de les changer. Un lancement qui echoue ensuite laisse une epoque sans session,
+    que le suivant clot.
 
     Le moteur demarre dans le repertoire ancre par `preparer_lancement`, par
     `fchdir`, jamais par chemin : s'il ne contient plus le verrou tenu ou si
     `lancement.repertoire` ne le designe plus (`_exiger_ancre_designee`), refus
     avant tout changement de repertoire. L'ancre est fermee avant `exec` (elle est
-    de toute facon `O_CLOEXEC`, `ouvrir_repertoire`) : seul le verrou est herite.
+    de toute facon `O_CLOEXEC`, `ouvrir_repertoire`) : seuls les verrous sont herites.
     Apres `fchdir`, le repertoire courant doit encore avoir `lancement.repertoire`
-    pour chemin (`_exiger_courant_designe`) : sinon refus, ancre et verrou fermes,
+    pour chemin (`_exiger_courant_designe`) : sinon refus, ancre et verrous fermes,
     profils deja ecrits laisses tels quels. Ce qui renomme le repertoire ou un
     ancetre entre ce controle et le premier `getcwd` du moteur,
     apres `exec`, n'est pas vu.
 
     `os.open` rend un descripteur ferme par `exec` : sans `os.set_inheritable`, le
-    verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python : le
-    comportement de `claude` lui-meme n'est pas verifie). Les fermetures ne sont
+    verrou tombe a `exec` (mesure le 2026-11-07, Python 3.14.7, enfant python).
+    `claude` garde ouvert le descripteur recu et ne le transmet ni a un crochet, ni a
+    une commande de l'outil Bash, ni a un processus que celle-ci laisse en arriere-plan :
+    le verrou tombe avec lui (mesure le 2026-12-27, moteur 2.1.358, hors VM ;
+    `VERSION_MOTEUR_ATTENDUE` non mesuree). Les fermetures ne sont
     atteintes que si `exec` n'a pas eu lieu. Sur un echec, elles ne masquent pas
     l'exception qui remonte (`_fermer_sans_masquer`) ; sur un succes de `fchdir`,
     un `os.close` de l'ancre qui leve reste une erreur.
@@ -2663,6 +2831,8 @@ def executer(lancement: Lancement) -> NoReturn:
             _exiger_ancre_designee(
                 lancement.ancre, lancement.verrou, lancement.repertoire
             )
+            _consigner_ouverture(lancement)
+            _exiger_settings(lancement.config, lancement.settings)
             os.fchdir(lancement.ancre)
             _exiger_courant_designe(lancement.repertoire)
         except BaseException as erreur:
@@ -2670,16 +2840,19 @@ def executer(lancement: Lancement) -> NoReturn:
             raise
         os.close(lancement.ancre)
         os.set_inheritable(lancement.verrou, True)
+        os.set_inheritable(lancement.verrou_journal, True)
         os.execvpe(
             lancement.commande[0],
             list(lancement.commande),
             dict(lancement.environnement),
         )
     except BaseException as erreur:
+        _fermer_sans_masquer(lancement.verrou_journal, erreur)
         _fermer_sans_masquer(lancement.verrou, erreur)
         raise
     else:
         # Atteint seulement si un `execvpe` remplace revient sans lever (bancs).
+        os.close(lancement.verrou_journal)
         os.close(lancement.verrou)
 
 

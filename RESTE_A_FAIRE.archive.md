@@ -580,3 +580,7 @@
 - ~~**U1** acces a Sophia : `--remote-control` dans le lanceur, `disableAutoMode`, commande courte depuis le PC, `settings.json` du config dir toujours repare~~ ✅ **fait** (2026-12-27) — PR #99, merge 2713545 ; deploye sur la VM le 2026-12-26 (398b2a8). Essais U1-a a U1-k : **dispenses par la personne le 2026-12-27, NON mesures**. Constate le 2026-12-27 : essai au telephone par `ssh sophia-tel` (4 messages recus, 4 reponses), qui couvre U1-l ; `~/.ssh/config` du PC et compte Aschnt confirmes.
 - ~~**V0-1, option du lanceur pour `--remote-control`**~~ ✅ **fait** (2026-12-27) — couverte par U1, PR #99, merge 2713545.
 - ~~**M-a** reprise immediate de la conversation precedente~~ ✅ **fait** (2026-12-27) — PR #100, merge 2ad57df ; deployee le 2026-12-27 (953d44a) ; critere d'acceptation atteint par la personne le meme jour. Mesures VM restantes et restes pour M-b, M-c, M-e : gardes dans le suivi actif.
+
+### A faire (Sophia agit librement) — archive le 2026-12-28
+
+- ~~**L0** revision de `docs/cadrage.md`, `docs/DOMAINE.md` et des invariants du manifeste~~ ✅ **fait** (2026-12-28) — PR #102, fusionnee.

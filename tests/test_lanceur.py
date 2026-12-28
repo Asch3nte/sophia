@@ -42,11 +42,18 @@ import types
 from pathlib import Path
 
 import pytest
+from conftest import creer_journal_prive
 
 from sophia import crochet_claude_code as cc
 from sophia import lanceur
 from sophia.agents import AGENT_PRINCIPAL, DefinitionInvalide, RegleDeDeuxViolee
-from sophia.journal import verifier_chaine
+from sophia.journal import (
+    CLES,
+    JournalIndisponible,
+    lire_attributs_fd,
+    sessions_sous_memoire,
+    verifier_chaine,
+)
 from sophia.lanceur import (
     CONTENU_EXECUTION_LECTEUR,
     CONTENU_EXECUTION_SOPHIA,
@@ -121,6 +128,8 @@ def rendre_profil(
 # appartient toujours au compte du banc). Les deux lecteurs s'injectent : la fausse
 # protection remplace ceux par defaut (attribut present, parent « a root ») et laisse
 # passer ceux qu'un banc donne. Les bancs des lecteurs reels sont dans « H1 » et « T6 ».
+# M-b1 : la ligne `ouverture` relit l'attribut sur le descripteur ouvert ; meme
+# remplacement, autour du vrai `journal.ecrire`, qui ecrit pour de bon.
 PROTECTION_FACTICE = """
 from sophia import lanceur as _lanceur
 _protege = _lanceur.exiger_journal_protege
@@ -136,6 +145,17 @@ _lanceur.exiger_journal_protege = lambda j, **k: _protege(
         if k["parent_modifiable"] is _lanceur.modifiable_par_le_compte
         else k["parent_modifiable"]
     ),
+)
+_ecrire_journal = _lanceur.ecrire_journal
+_lanceur.ecrire_journal = lambda r, e, *, lire_attributs, **k: _ecrire_journal(
+    r,
+    e,
+    lire_attributs=(
+        (lambda fd: _lanceur.FS_APPEND_FL)
+        if lire_attributs is _lanceur.lire_attributs_fd
+        else lire_attributs
+    ),
+    **k,
 )
 """
 
@@ -159,6 +179,18 @@ def installer_protection_factice(monkeypatch):
         )
 
     monkeypatch.setattr(lanceur, "exiger_journal_protege", protege)
+    reel_ecrire = lanceur.ecrire_journal
+
+    def ecrire(repertoire, entree, *, lire_attributs, **kw):
+        if lire_attributs is lanceur.lire_attributs_fd:
+            lire_attributs = append_factice
+        return reel_ecrire(repertoire, entree, lire_attributs=lire_attributs, **kw)
+
+    monkeypatch.setattr(lanceur, "ecrire_journal", ecrire)
+
+
+def append_factice(descripteur: int) -> int:
+    return FS_APPEND_FL
 
 
 def poser_confiance_fichier(config: Path, execution: Path) -> None:
@@ -189,8 +221,10 @@ class Monde:
         for d in (self.home, self.depot, self.srv):
             d.mkdir(parents=True)
         # Le repertoire du journal, tel que root le pose (0700, au compte) : le lanceur
-        # ne le cree plus (P5, registre V0-2a).
+        # ne le cree plus (P5, registre V0-2a). M-b1 : son fichier aussi, vide, que
+        # `executer` exige pour consigner l'ouverture.
         self.journal.mkdir(mode=0o700)
+        creer_journal_prive(self.journal)
         # Le fichier de valeurs et style, vide (V0-3f1) : `main` le lit.
         self.valeurs = racine / "valeurs" / "valeurs_et_style.md"
         self.valeurs.parent.mkdir(mode=0o755)
@@ -259,6 +293,9 @@ class Monde:
         )
         self.verrous.append((lancement.verrou, os.fstat(lancement.verrou)))
         self.verrous.append((lancement.ancre, os.fstat(lancement.ancre)))
+        self.verrous.append(
+            (lancement.verrou_journal, os.fstat(lancement.verrou_journal))
+        )
         return lancement
 
     def profil(self):
@@ -277,8 +314,13 @@ class Monde:
         """Un lancement complet dont la session est aussitot finie."""
         lancement = self.preparer(**kw)
         os.close(lancement.ancre)
+        os.close(lancement.verrou_journal)
         os.close(lancement.verrou)
         return lancement
+
+    def retirer_journal(self):
+        (self.journal / "journal.jsonl").unlink()
+        self.journal.rmdir()
 
     def fermer_verrous(self):
         """Ferme ce qui reste ouvert. Un numero peut avoir ete reattribue depuis que
@@ -1950,29 +1992,38 @@ sys.stdin.read()
 """
 
 # PATH vide et chemin absolu : rien d'autre que ce programme ne peut etre execute.
-EXECUTER = """
+EXECUTER = (
+    PROTECTION_FACTICE
+    + """
 import sys
 import time
 from pathlib import Path
-from sophia.lanceur import Lancement, executer, prendre_verrou
+from sophia.lanceur import Lancement, executer, prendre_verrou, verrouiller_journal
 from sophia.repertoires import ouvrir_repertoire
 repertoire = Path(sys.argv[1])
 fd = prendre_verrou(repertoire)
+verrou_journal = verrouiller_journal(Path(sys.argv[3]))
 executer(
     Lancement(
         repertoire=repertoire,
-        commande=(sys.executable, sys.argv[2], str(fd)),
+        commande=(sys.executable, sys.argv[2], str(fd), str(verrou_journal)),
         environnement={"PATH": ""},
         verrou=fd,
         ancre=ouvrir_repertoire(repertoire),
+        journal=Path(sys.argv[3]),
+        avec_memoire=False,
+        verrou_journal=verrou_journal,
+        config=Path(sys.argv[4]),
+        settings="{}",
     )
 )
 """
+)
 
 PROGRAMME_DE_TEST = """
 import os, sys
-etat = os.fstat(int(sys.argv[1]))
-print(os.getcwd(), etat.st_dev, etat.st_ino, flush=True)
+etats = [os.fstat(int(fd)) for fd in sys.argv[1:3]]
+print(os.getcwd(), *(n for e in etats for n in (e.st_dev, e.st_ino)), flush=True)
 sys.stdin.read()
 """
 
@@ -2033,6 +2084,19 @@ def descripteurs_ouverts() -> int:
     return len(os.listdir("/proc/self/fd"))
 
 
+def journal_libre(monde) -> bool:
+    """Vrai si le verrou du repertoire du journal (S1) se prend, puis se rend. Un
+    descripteur neuf : `flock` y voit tout autre porteur, ce processus compris."""
+    fd = os.open(monde.journal, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
 def tenir(enfants, execution) -> Enfant:
     enfant = enfants(TENIR, execution)
     assert enfant.ligne() == "tenu"
@@ -2070,6 +2134,7 @@ def test_le_lancement_reussi_garde_le_verrou_pris(monde):
         monde.preparer()
     assert os.fstat(lancement.verrou).st_ino == (monde.execution / VERROU).stat().st_ino
     os.close(lancement.ancre)
+    os.close(lancement.verrou_journal)
     os.close(lancement.verrou)
     monde.preparer_puis_liberer()
 
@@ -2092,6 +2157,7 @@ def test_une_session_tenue_ici_refuse_un_autre_processus(monde, enfants):
     assert second.ligne() == "refuse"
     assert second.proc.wait(DELAI) == 3
     os.close(lancement.ancre)
+    os.close(lancement.verrou_journal)
     os.close(lancement.verrou)
     exiger_libre(enfants, monde.execution)
 
@@ -2124,13 +2190,24 @@ def test_le_verrou_traverse_un_vrai_exec_et_le_descripteur_est_herite(
 ):
     programme = tmp_path / "programme_de_test.py"
     programme.write_text(PROGRAMME_DE_TEST)
-    enfant = enfants(EXECUTER, monde.execution, programme)
+    # Les reglages de ce `Lancement` ecrit a la main, hors du config dir du monde.
+    config = tmp_path / "config_exec"
+    config.mkdir(mode=0o700)
+    (config / "settings.json").write_text("{}")
+    enfant = enfants(EXECUTER, monde.execution, programme, monde.journal, config)
 
-    repertoire, dev, ino = enfant.ligne().split()
+    repertoire, *numeros = enfant.ligne().split()
 
     fichier = (monde.execution / VERROU).stat()
+    journal = monde.journal.stat()
     assert Path(repertoire) == monde.execution
-    assert (int(dev), int(ino)) == (fichier.st_dev, fichier.st_ino)
+    # Le verrou d'execution, puis celui du repertoire du journal (S1).
+    assert [int(n) for n in numeros] == [
+        fichier.st_dev,
+        fichier.st_ino,
+        journal.st_dev,
+        journal.st_ino,
+    ]
     avant = monde.arbre(monde.racine)
     with pytest.raises(LancementRefuse):
         monde.preparer()
@@ -2227,6 +2304,7 @@ def test_le_verrou_est_ferme_si_exec_n_a_pas_lieu(monde, enfants, monkeypatch, a
     monkeypatch.setattr(os, appel, echec_os)
     with pytest.raises(OSError):
         executer(lancement)
+    assert journal_libre(monde)
     exiger_libre(enfants, monde.execution)
 
 
@@ -2783,6 +2861,7 @@ def test_main_sur_la_copie_intacte_va_jusqu_au_moteur_ecrit_par_le_banc(
 ):
     outils = banc_moteur(tmp_path)
     (tmp_path / "jrn").mkdir(mode=0o700)  # pose par root (P5)
+    creer_journal_prive(tmp_path / "jrn")
     sortie = copie.lancer(
         LANCER_MAIN,
         tmp_path / "run",
@@ -2970,6 +3049,7 @@ def test_le_moteur_absolu_gagne_sur_le_faux_de_la_boite(copie, tmp_path):
     faux_moteur_ici(boite, temoin)
     outils = banc_moteur(tmp_path)
     (tmp_path / "jrn").mkdir(mode=0o700)  # pose par root (P5)
+    creer_journal_prive(tmp_path / "jrn")
     sortie = copie.lancer(
         LANCER_MAIN, execution, tmp_path / "cfg", tmp_path / "jrn", chemin=str(outils)
     )
@@ -3031,6 +3111,7 @@ except lanceur.LancementRefuse:
     print("refuse", len(os.listdir("/proc/self/fd")), flush=True)
 else:
     os.close(lancement.ancre)
+    os.close(lancement.verrou_journal)
     os.close(lancement.verrou)
     print("accepte", len(os.listdir("/proc/self/fd")), flush=True)
 """
@@ -3293,7 +3374,7 @@ def verifier_le_journal(monde, journal):
 def test_un_journal_distinct_et_inexistant_passe_la_verification_sans_rien_creer(
     monde,
 ):
-    monde.journal.rmdir()
+    monde.retirer_journal()
     assert verifier_le_journal(monde, monde.journal) == monde.journal
     assert not monde.journal.exists()
 
@@ -3303,7 +3384,7 @@ def test_un_repertoire_du_journal_absent_est_refuse_par_le_geste_root_sans_rien_
 ):
     # P5 : le lanceur ne cree plus le repertoire du journal ; il nomme le geste root.
     assert os.umask(0o022) == 0o022
-    monde.journal.rmdir()
+    monde.retirer_journal()
     avant = monde.arbre(monde.racine)
     with pytest.raises(LancementRefuse, match="root") as exc:
         monde.preparer()
@@ -3408,7 +3489,7 @@ def test_un_journal_en_lien_vers_un_repertoire_sain_est_resolu_comme_le_config(m
 
 @pytest.mark.parametrize("forme", ["fichier", "fifo"])
 def test_un_journal_qui_n_est_pas_un_repertoire_est_refuse(monde, forme):
-    monde.journal.rmdir()
+    monde.retirer_journal()
     if forme == "fichier":
         monde.journal.write_text("x")
     else:
@@ -3440,7 +3521,9 @@ def test_le_repertoire_du_journal_pose_par_root_reste_0700_et_vide_sous_umask_02
     monde.preparer()
     assert mode(monde.journal) == 0o700
     assert monde.journal.is_dir() and not monde.journal.is_symlink()
-    assert list(monde.journal.iterdir()) == []
+    # M-b1 : le fichier pose par root, que preparer n'a pas touche.
+    (fichier,) = monde.journal.iterdir()
+    assert fichier.name == "journal.jsonl" and fichier.read_bytes() == b""
 
 
 def test_un_journal_aux_parents_manquants_est_refuse_sans_rien_creer(monde):
@@ -3479,7 +3562,7 @@ def test_le_lancement_deux_fois_avec_journal_est_idempotent(monde):
 
 
 def test_un_refus_d_un_autre_chemin_ne_cree_pas_le_journal(monde):
-    monde.journal.rmdir()
+    monde.retirer_journal()
     monde.execution.mkdir()
     (monde.execution / "intrus").write_text("x")
     with pytest.raises(LancementRefuse):
@@ -4154,6 +4237,7 @@ def test_preparer_lancement_refuse_un_journal_absent_et_ne_le_cree_pas(
     def lire(fichier):
         raise FileNotFoundError(errno.ENOENT, "absent")
 
+    (monde.journal / "journal.jsonl").unlink()  # M-b1 : `Monde` le pose
     with pytest.raises(LancementRefuse, match="root"):
         monde.preparer(lire_attributs=lire)
     assert not (monde.journal / "journal.jsonl").exists()
@@ -4615,7 +4699,7 @@ def test_t6_k19_des_attributs_illisibles_nomment_le_geste_root(protege, numero):
 def test_t6_p5_preparer_lancement_ne_cree_aucun_repertoire_de_journal(
     monde, depot_et_home_factices, profondeur
 ):
-    monde.journal.rmdir()
+    monde.retirer_journal()
     journal = monde.journal
     for i in range(profondeur):
         journal = journal / f"n{i}"
@@ -4640,7 +4724,7 @@ def test_t6_p5_preparer_lancement_ne_cree_aucun_repertoire_de_journal(
 def test_t6_p5_main_refuse_un_journal_absent_sans_le_creer(
     monde, faux_moteur, depot_et_home_factices, capsys
 ):
-    monde.journal.rmdir()
+    monde.retirer_journal()
     assert main(arguments(monde)) != 0
     assert "root" in capsys.readouterr().err
     assert not monde.journal.exists()
@@ -5066,26 +5150,33 @@ def test_sl4a1_le_verrou_du_lecteur_tenu_refuse_le_lancement_et_libere_sophia(
     monde.preparer_puis_liberer()
 
 
-def test_sl4a1_en_succes_seul_le_verrou_de_sophia_reste_pris(monde, enfants):
-    """Depuis V0-2c3, le repertoire d'execution ancre reste ouvert aussi (F1.f) : les
-    descripteurs nouveaux sont exactement le verrou de Sophia et l'ancre."""
+def test_sl4a1_en_succes_seuls_les_verrous_de_sophia_et_du_journal_restent_pris(
+    monde, enfants
+):
+    """Depuis V0-2c3, le repertoire d'execution ancre reste ouvert aussi (F1.f), et
+    depuis M-b1 (S1) le verrou du journal : les descripteurs nouveaux sont exactement
+    ces trois-la."""
     gc.collect()  # voir le commentaire de tete
     ouverts = fds_ouverts()
     lancement = monde.preparer()
-    assert len(fds_ouverts()) == len(ouverts) + 2
-    assert lancement.verrou != lancement.ancre
+    assert len(fds_ouverts()) == len(ouverts) + 3
+    assert len({lancement.verrou, lancement.ancre, lancement.verrou_journal}) == 3
+    assert os.path.samestat(os.fstat(lancement.verrou_journal), monde.journal.stat())
     assert os.path.samestat(
         os.fstat(lancement.verrou), (monde.execution / VERROU).stat()
     )
     assert os.path.samestat(os.fstat(lancement.ancre), monde.execution.stat())
     exiger_libre(enfants, monde.lecteur)
     exiger_tenu(enfants, monde.execution)
+    assert not journal_libre(monde)
     gc.collect()  # voir le commentaire de tete
     avant_fermeture = descripteurs_ouverts()
     os.close(lancement.ancre)
+    os.close(lancement.verrou_journal)
     os.close(lancement.verrou)
-    assert descripteurs_ouverts() == avant_fermeture - 2
+    assert descripteurs_ouverts() == avant_fermeture - 3
     exiger_libre(enfants, monde.execution)
+    assert journal_libre(monde)
 
 
 def echouer_etape(monkeypatch, etape, erreur):
@@ -5147,6 +5238,7 @@ def test_sl4a1_un_echec_a_chaque_etape_ne_lance_rien_et_libere_les_deux_verrous(
     assert faux_moteur["chdir"] == []
     assert faux_moteur["fchdir"] == []
     assert descripteurs_ouverts() == ouverts
+    assert journal_libre(monde)
     exiger_libre(enfants, monde.execution)
     exiger_libre(enfants, monde.lecteur)
 
@@ -5167,6 +5259,7 @@ def test_sl4a1_un_echec_de_prise_du_verrou_du_lecteur_libere_celui_de_sophia(
     with pytest.raises(LancementRefuse, match="panne du banc"):
         monde.preparer()
     assert vus == [monde.execution, monde.lecteur]
+    assert journal_libre(monde)
     exiger_libre(enfants, monde.execution)
 
 
@@ -5318,11 +5411,10 @@ def commande_du_profil(execution: Path, amorce: Path) -> list[str]:
 
 
 @pytest.fixture
-def cr2(monde, journal_prive, tmp_path):
+def cr2(monde, tmp_path):
     """Les deux profils ecrits par le lanceur reel, magasin garni par `ranger`."""
     from sophia import magasin as mg
 
-    journal_prive(monde.journal)
     monde.preparer_puis_liberer()
     amorce = tmp_path / "amorce_cr2.py"
     amorce.write_text(AMORCE_CR2)
@@ -7379,11 +7471,18 @@ def test_f1_c3_interruption_apres_l_ancrage_ferme_l_ancre(
     exiger_libre(enfants, monde.lecteur)
 
 
-def test_f1_c3_ordre_fchdir_puis_heritage_du_seul_verrou_puis_exec(monde, monkeypatch):
-    """F1.e / F1.g : `fchdir` sur le repertoire, puis le verrou seul rendu heritable,
-    puis `exec`. Aucun `chdir` par chemin."""
+def test_f1_c3_ordre_fchdir_puis_heritage_des_deux_verrous_puis_exec(
+    monde, monkeypatch
+):
+    """F1.e / F1.g, S1 : `fchdir` sur le repertoire, puis le verrou d'execution et
+    celui du journal, eux seuls, rendus heritables, puis `exec`. Aucun `chdir` par
+    chemin."""
     lancement = monde.preparer()
-    verrou = os.fstat(lancement.verrou)
+    verrous = {
+        (e.st_dev, e.st_ino)
+        for e in map(os.fstat, (lancement.verrou, lancement.verrou_journal))
+    }
+    assert len(verrous) == 2
     ordre = []
 
     def chdir(chemin):
@@ -7407,11 +7506,16 @@ def test_f1_c3_ordre_fchdir_puis_heritage_du_seul_verrou_puis_exec(monde, monkey
     monkeypatch.setattr(os, "execvpe", execvpe)
     with pytest.raises(Exec):
         executer(lancement)
-    assert [o[0] for o in ordre] == ["fchdir", "set_inheritable", "execvpe"]
+    assert [o[0] for o in ordre] == [
+        "fchdir",
+        "set_inheritable",
+        "set_inheritable",
+        "execvpe",
+    ]
     assert os.path.samestat(ordre[0][1], monde.execution.stat())
-    assert os.path.samestat(ordre[1][1], verrou)
-    assert ordre[1][2] is True
-    assert ordre[2][1] == str(monde.moteur)
+    assert {(o[1].st_dev, o[1].st_ino) for o in ordre[1:3]} == verrous
+    assert all(o[2] is True for o in ordre[1:3])
+    assert ordre[3][1] == str(monde.moteur)
 
 
 def test_f1_c3_lancement_fige_porte_un_descripteur_d_ancre(monde):
@@ -7446,7 +7550,7 @@ sys.stdin.read()
 """
 
 
-def test_f1_c3_vrai_exec_dans_le_repertoire_ancre_avec_le_seul_verrou(
+def test_f1_c3_vrai_exec_dans_le_repertoire_ancre_avec_les_deux_seuls_verrous(
     monde, enfants, tmp_path
 ):
     monde.poser_confiance()
@@ -7469,13 +7573,15 @@ def test_f1_c3_vrai_exec_dans_le_repertoire_ancre_avec_le_seul_verrou(
     )
     releve = json.loads(enfant.ligne())
     repertoire = monde.execution.stat()
-    verrou = (monde.execution / VERROU).stat()
+    verrous = [(monde.execution / VERROU).stat(), monde.journal.stat()]
     assert Path(releve["cwd"]) == monde.execution
     assert releve["point"] == [repertoire.st_dev, repertoire.st_ino]
     fds = {int(n): tuple(e) for n, e in releve["fds"].items()}
     autres = {n: e for n, e in fds.items() if n not in (0, 1, 2)}
     assert {0, 1, 2} <= set(fds)
-    assert list(autres.values()) == [(verrou.st_dev, verrou.st_ino)], fds
+    # Ni l'ancre, ni `journal.jsonl`, ni un double : un descripteur par verrou.
+    assert sorted(autres.values()) == sorted((v.st_dev, v.st_ino) for v in verrous), fds
+    assert not journal_libre(monde)
     exiger_tenu(enfants, monde.execution)
     exiger_libre(enfants, monde.lecteur)
     assert enfant.finir() == 0
@@ -7753,7 +7859,9 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
     """SF-c3-4 : chaque `os.fstat` des controles d'`executer` (avant `fchdir`) leve a
     son tour. Refus `LancementRefuse` au style `_cause` : cause enveloppee, ni
     `[Errno n]` ni `filename` ; pas de changement de repertoire ni d'`exec` ; rien ne
-    reste ouvert."""
+    reste ouvert. M-b1 : les `fstat` de la ligne `ouverture` en sont, sous
+    `--sans-memoire` ; leur refus nomme le journal, pas le repertoire d'execution. S6 :
+    celui de la relecture des reglages en est aussi ; son refus nomme settings.json."""
     reel_fstat = os.fstat
 
     def fchdir(fd):
@@ -7779,6 +7887,8 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
     faux_moteur["exec"].clear()
     faux_moteur["fchdir"].clear()
     assert total >= 2  # le verrou tenu, et l'identite du repertoire
+    vises, rangs_journal, rangs_reglages = [], 0, 0
+    reglages = str(monde.config / "settings.json")
     for rang in range(total):
         gc.collect()  # voir le commentaire de tete
         ouverts = fds_ouverts()
@@ -7789,6 +7899,7 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
         def fstat(fd, _rang=rang, _vus=vus, _erreur=erreur):
             _vus.append(fd)
             if len(_vus) - 1 == _rang:
+                vises.append(os.readlink(f"/proc/self/fd/{fd}"))
                 raise _erreur
             return reel_fstat(fd)
 
@@ -7798,13 +7909,27 @@ def test_f1_c3_fstat_en_panne_dans_les_controles_d_executer_est_un_refus(
         monkeypatch.setattr(os, "fstat", reel_fstat)
         assert isinstance(info.value, LancementRefuse), (rang, info.value)
         message = str(info.value)
-        assert str(monde.execution) in message, rang
+        du_journal = vises[-1].startswith(str(monde.journal))
+        rangs_journal += du_journal
+        des_reglages = vises[-1] == reglages
+        rangs_reglages += des_reglages
         assert "Errno" not in message, rang
         assert F1_NOM_SECRET not in message, rang
-        assert info.value.__cause__ is erreur, rang
+        if du_journal:
+            assert "journal" in message and "--sans-memoire" in message, rang
+            assert isinstance(info.value.__cause__, JournalIndisponible), rang
+        elif des_reglages:
+            assert message.startswith(f"reglages illisibles : {reglages} ;"), rang
+            assert info.value.__cause__ is erreur, rang
+        else:
+            assert str(monde.execution) in message, rang
+            assert info.value.__cause__ is erreur, rang
         assert faux_moteur["fchdir"] == [], rang
         exiger_rien_lance(faux_moteur)
         assert fds_ouverts() == ouverts, rang
+    # Les trois familles sont vues : les controles d'avant, le journal, les reglages.
+    assert rangs_journal >= 1 and rangs_reglages == 1
+    assert total - rangs_journal - rangs_reglages >= 2
 
 
 def test_f1_c3_memoire_epuisee_a_la_construction_du_lancement_ne_laisse_rien(
@@ -13451,3 +13576,874 @@ def test_u1_ecart_reecrit_pendant_les_avertissements_refuse_avant_l_exec(
     assert SondeVerrous._libre(monde.execution / VERROU)
     assert SondeVerrous._libre(monde.lecteur / VERROU)
     assert _bs_libre(monde.config)
+
+
+# --- M-b1 : la ligne `ouverture` (registre sophia-memoire-auto, contrat M-b, §1 et §2.1) --
+#
+# Ecrite par `executer`, sous le verrou d'execution, avant `exec` ; jamais par
+# `preparer_lancement`, controle a blanc. Non ecrite : `--sans-memoire` refuse,
+# `--memoire` avertit et continue. L'attente du journal est bornee.
+
+SESSION_MB = "0b5e77aa-1c2d-4e3f-8a9b-0123456789ab"
+MODES_MB = {"avec": "avec_memoire", "sans": "sans_memoire"}
+# Borne large : l'attente prevue est de 2 s, celle d'un verrou jamais rendu est infinie.
+BORNE_MB = 10
+
+
+def fichier_journal(monde) -> Path:
+    return monde.journal / "journal.jsonl"
+
+
+def preparer_mb(monde, forme):
+    """Un lancement `--memoire` (« avec ») ou `--sans-memoire` (« sans »)."""
+    if forme == "sans":
+        return monde.preparer()
+    memoire = lieu_memoire(monde) / NOM_MEMOIRE
+    if not memoire.exists():
+        memoire_privee(monde)
+    return monde.preparer(memoire=memoire)
+
+
+def lignes_mb(monde) -> list[dict]:
+    return [json.loads(x) for x in fichier_journal(monde).read_bytes().splitlines()]
+
+
+def exiger_ouverture(donnees: dict, forme: str) -> None:
+    assert tuple(donnees) == CLES
+    assert {k: v for k, v in donnees.items() if k not in ("t", "prec")} == {
+        "v": 3,
+        "evenement": "ouverture",
+        "session": "-",
+        "principal": "sophia",
+        "appelant": "-",
+        "outil": "-",
+        "classe": "sans_objet",
+        "verdict": "constate",
+        "motif": "-",
+        "erreur": "-",
+        "mode": MODES_MB[forme],
+        "empreinte_entree": "-",
+        "tool_use_id": "-",
+    }
+
+
+@pytest.fixture
+def alarme_mb():
+    """Une attente sans borne echoue ici au lieu de bloquer la suite."""
+    with delai(30):
+        yield
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_executer_ecrit_une_seule_ligne_ouverture_avant_exec(
+    monde, faux_moteur, monkeypatch, forme
+):
+    lancement = preparer_mb(monde, forme)
+    assert fichier_journal(monde).read_bytes() == b""
+    a_l_exec = []
+
+    def execvpe(*a):
+        a_l_exec.append(fichier_journal(monde).read_bytes())
+        raise Exec
+
+    monkeypatch.setattr(os, "execvpe", execvpe)
+    with pytest.raises(Exec):
+        executer(lancement)
+    (ligne,) = lignes_mb(monde)
+    exiger_ouverture(ligne, forme)
+    assert a_l_exec == [fichier_journal(monde).read_bytes()]
+    assert verifier_chaine(fichier_journal(monde)) == 1
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_main_ecrit_une_ligne_par_lancement_a_la_suite(
+    monde, faux_moteur, depot_et_home_factices, forme
+):
+    memoire = memoire_privee(monde)
+    modif = {"--memoire": str(memoire)} if forme == "avec" else {}
+    for n in (1, 2, 3):
+        avant = fichier_journal(monde).read_bytes()
+        with pytest.raises(Exec):
+            main(arguments(monde, **modif))
+        assert fichier_journal(monde).read_bytes().startswith(avant)
+        assert verifier_chaine(fichier_journal(monde)) == n
+        exiger_ouverture(lignes_mb(monde)[-1], forme)
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_preparer_seul_n_ecrit_ni_ne_verrouille_le_journal(monde, forme):
+    # Le controle a blanc n'ouvre aucune epoque, et ne depend pas du verrou du journal.
+    with open(fichier_journal(monde), "rb") as tenant:
+        fcntl.flock(tenant, fcntl.LOCK_EX)
+        lancement = preparer_mb(monde, forme)
+    os.close(lancement.ancre)
+    os.close(lancement.verrou_journal)
+    os.close(lancement.verrou)
+    assert fichier_journal(monde).read_bytes() == b""
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_la_ligne_s_ecrit_sous_le_verrou_d_execution(
+    monde, faux_moteur, monkeypatch, forme
+):
+    lancement = preparer_mb(monde, forme)
+    reel = lanceur.ecrire_journal
+    libres = []
+
+    def ecrire(*a, **kw):
+        libres.append(SondeVerrous._libre(monde.execution / VERROU))
+        reel(*a, **kw)
+        libres.append(SondeVerrous._libre(monde.execution / VERROU))
+
+    monkeypatch.setattr(lanceur, "ecrire_journal", ecrire)
+    with pytest.raises(Exec):
+        executer(lancement)
+    assert libres == [False, False]
+
+
+def test_mb_un_lancement_refuse_n_ecrit_rien_dans_la_session_en_cours(
+    monde, enfants, faux_moteur, depot_et_home_factices
+):
+    # Sophia tourne deja (verrou tenu) : l'epoque de sa session ne change pas.
+    enfant = tenir(enfants, monde.execution)
+    assert main(arguments(monde)) == 1
+    assert fichier_journal(monde).read_bytes() == b""
+    assert enfant.finir() == 0
+
+
+@pytest.mark.parametrize("echange", list(F1_ECHANGES))
+def test_mb_un_repertoire_echange_apres_preparer_n_ecrit_rien(
+    monde, faux_moteur, echange
+):
+    # Le verrou tenu n'est plus celui du repertoire : une autre Sophia peut y tourner.
+    lancement = monde.preparer()
+    F1_ECHANGES[echange](monde)
+    with pytest.raises(LancementRefuse):
+        executer(lancement)
+    exiger_rien_lance(faux_moteur)
+    assert fichier_journal(monde).read_bytes() == b""
+
+
+# Pannes du journal entre `preparer_lancement` et la ligne.
+
+
+def _panne_absent(monde, monkeypatch):
+    fichier_journal(monde).unlink()
+
+
+def _panne_altere(monde, monkeypatch):
+    fichier_journal(monde).write_bytes(b"pas une ligne\n")
+
+
+def _panne_queue_coupee(monde, monkeypatch):
+    fichier_journal(monde).write_bytes(b'{"v":3')
+
+
+def _panne_tiers(monde, monkeypatch):
+    fichier_journal(monde).chmod(0o644)
+
+
+def _panne_sans_append(monde, monkeypatch):
+    # Le vrai lecteur, sur un fichier qui n'a pas +a : root l'a retire entre-temps.
+    monkeypatch.setattr(sys.modules[__name__], "append_factice", lambda fd: 0)
+
+
+def _panne_os(nom, numero):
+    def poser(monde, monkeypatch):
+        reel = getattr(os, nom)
+
+        def panne(fd, *a):
+            if os.readlink(f"/proc/self/fd/{fd}") == str(fichier_journal(monde)):
+                if nom == "close":
+                    reel(fd)
+                raise OSError(numero, "panne du banc", F1_NOM_SECRET)
+            return reel(fd, *a)
+
+        monkeypatch.setattr(os, nom, panne)
+
+    return poser
+
+
+PANNES_MB = {
+    "absent": _panne_absent,
+    "altere": _panne_altere,
+    "queue_coupee": _panne_queue_coupee,
+    "lisible_par_un_tiers": _panne_tiers,
+    "sans_append": _panne_sans_append,
+    "write_enospc": _panne_os("write", errno.ENOSPC),
+    "fsync_eio": _panne_os("fsync", errno.EIO),
+    "close_eio": _panne_os("close", errno.EIO),
+}
+
+
+@pytest.mark.parametrize("panne", list(PANNES_MB))
+def test_mb_sans_memoire_un_journal_en_panne_refuse_le_lancement(
+    monde, faux_moteur, monkeypatch, panne
+):
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = preparer_mb(monde, "sans")
+    PANNES_MB[panne](monde, monkeypatch)
+    with pytest.raises(LancementRefuse) as info:
+        executer(lancement)
+    message = str(info.value)
+    assert "journal" in message
+    assert "Errno" not in message and F1_NOM_SECRET not in message
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+    os.close(prendre_verrou(monde.execution))
+
+
+@pytest.mark.parametrize("panne", list(PANNES_MB))
+def test_mb_avec_memoire_un_journal_en_panne_avertit_et_continue(
+    monde, faux_moteur, monkeypatch, capsys, panne
+):
+    lancement = preparer_mb(monde, "avec")
+    capsys.readouterr()
+    PANNES_MB[panne](monde, monkeypatch)
+    with pytest.raises(Exec):
+        executer(lancement)
+    exiger_place_dans(faux_moteur, monde.execution)
+    assert len(faux_moteur["exec"]) == 1
+    sortie = capsys.readouterr()
+    (ligne,) = sortie.err.splitlines()
+    assert ligne.startswith("sophia : avertissement : ") and "journal" in ligne
+    assert "Errno" not in ligne and F1_NOM_SECRET not in ligne
+    assert sortie.out == ""
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_un_lancement_sain_n_avertit_de_rien_au_journal(
+    monde, faux_moteur, capsys, forme
+):
+    lancement = preparer_mb(monde, forme)
+    capsys.readouterr()
+    with pytest.raises(Exec):
+        executer(lancement)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("genre", ["ecrivain", "lecteur"])
+def test_mb_sans_memoire_un_verrou_du_journal_tenu_refuse_en_temps_borne(
+    monde, faux_moteur, depot_et_home_factices, capsys, alarme_mb, genre
+):
+    with open(fichier_journal(monde), "rb") as tenant:
+        fcntl.flock(tenant, fcntl.LOCK_EX if genre == "ecrivain" else fcntl.LOCK_SH)
+        debut = time.monotonic()
+        assert main(arguments(monde)) == 1
+        assert time.monotonic() - debut < BORNE_MB
+    err = capsys.readouterr().err
+    assert err.startswith("sophia : ") and "journal" in err
+    assert "Traceback" not in err
+    exiger_rien_lance(faux_moteur)
+    assert fichier_journal(monde).read_bytes() == b""
+    # Le verrou d'execution est rendu : relancer suffit.
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert verifier_chaine(fichier_journal(monde)) == 1
+
+
+def test_mb_avec_memoire_un_verrou_du_journal_tenu_avertit_en_temps_borne(
+    monde, faux_moteur, depot_et_home_factices, capsys, alarme_mb
+):
+    memoire = memoire_privee(monde)
+    with open(fichier_journal(monde), "rb") as tenant:
+        fcntl.flock(tenant, fcntl.LOCK_EX)
+        debut = time.monotonic()
+        with pytest.raises(Exec):
+            main(arguments(monde, **{"--memoire": str(memoire)}))
+        assert time.monotonic() - debut < BORNE_MB
+    assert len(faux_moteur["exec"]) == 1
+    assert "sophia : avertissement : journal" in capsys.readouterr().err
+    assert fichier_journal(monde).read_bytes() == b""
+
+
+class _FluxCasse:
+    def __init__(self, erreur):
+        self.erreur = erreur
+
+    def write(self, texte):
+        raise self.erreur
+
+    def flush(self):
+        raise self.erreur
+
+
+@pytest.mark.parametrize(
+    "flux",
+    [
+        None,
+        _FluxCasse(BrokenPipeError(errno.EPIPE, "banc")),
+        _FluxCasse(ValueError("I/O operation on closed file")),
+    ],
+    ids=["absent", "tube_rompu", "ferme"],
+)
+def test_mb_un_stderr_inutilisable_n_empeche_pas_le_lancement_avec_memoire(
+    monde, faux_moteur, monkeypatch, flux
+):
+    lancement = preparer_mb(monde, "avec")
+    fichier_journal(monde).unlink()
+    monkeypatch.setattr(sys, "stderr", flux)
+    with pytest.raises(Exec):
+        executer(lancement)
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_mb_une_interruption_pendant_l_ecriture_traverse(
+    monde, faux_moteur, monkeypatch, forme
+):
+    # L'avertissement ne vaut que pour une panne : Ctrl-C arrete le lancement.
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = preparer_mb(monde, forme)
+
+    def interrompre(*a, **kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lanceur, "ecrire_journal", interrompre)
+    with pytest.raises(KeyboardInterrupt):
+        executer(lancement)
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+
+
+def test_mb_le_journal_reel_sans_attribut_refuse_sans_memoire(
+    monde, faux_moteur, monkeypatch
+):
+    # Sans le remplacement du banc : `executer` exige bien l'attribut par le vrai lecteur.
+    lancement = preparer_mb(monde, "sans")
+    monkeypatch.setattr(sys.modules[__name__], "append_factice", lire_attributs_fd)
+    with pytest.raises(LancementRefuse, match="journal"):
+        executer(lancement)
+    exiger_rien_lance(faux_moteur)
+    assert fichier_journal(monde).read_bytes() == b""
+
+
+def _hook_debut_session(monde, session) -> None:
+    """La ligne `debut_session` que le hook des sorties ecrit, seule : les autres hooks
+    ont ete tues."""
+    from sophia import journal as jn
+
+    jn.ecrire(
+        monde.journal,
+        jn.Entree(
+            evenement=jn.Evenement.DEBUT_SESSION,
+            session=session,
+            principal="sophia",
+            appelant=jn.APPELANT_PRINCIPAL,
+            outil=jn.ABSENT,
+            classe=jn.SansObjet.SANS_OBJET,
+            verdict=jn.Constat.CONSTATE,
+            motif=None,
+            mode=jn.ABSENT,
+            empreinte_entree=jn.empreinte("sorties"),
+            tool_use_id=jn.ABSENT,
+        ),
+        lire_attributs=append_factice,
+    )
+
+
+def _sous_memoire_mb(monde):
+    return sessions_sous_memoire(monde.journal, lire_attributs=append_factice)[0]
+
+
+def test_mb_de_bout_en_bout_l_ouverture_du_lanceur_range_la_session(monde, faux_moteur):
+    """H1, F1 : du lancement a la liste, avec la seule `debut_session` de chaque hook."""
+    autre = SESSION_MB.replace("0b5e", "1c6f")
+    with pytest.raises(Exec):
+        executer(preparer_mb(monde, "avec"))
+    _hook_debut_session(monde, SESSION_MB)
+    assert _sous_memoire_mb(monde) == (SESSION_MB,)
+    with pytest.raises(Exec):
+        executer(preparer_mb(monde, "sans"))
+    _hook_debut_session(monde, autre)
+    assert _sous_memoire_mb(monde) == (SESSION_MB,)
+    # La premiere, reprise sans memoire, sort a son tour, et n'est pas rachetee.
+    _hook_debut_session(monde, SESSION_MB)
+    assert _sous_memoire_mb(monde) == ()
+    with pytest.raises(Exec):
+        executer(preparer_mb(monde, "avec"))
+    _hook_debut_session(monde, SESSION_MB)
+    assert _sous_memoire_mb(monde) == ()
+
+
+# --- M-b1, S1 : une seule Sophia par journal (registre sophia-memoire-auto, serie 1) -------
+#
+# Deux repertoires d'execution peuvent nommer un seul journal : le verrou d'execution ne
+# les separe pas. Le second lancement est refuse avant toute ecriture ; le moteur herite
+# du verrou et le rend a sa fin.
+
+
+def refus_du_journal(monde) -> str:
+    """Le message mot a mot."""
+    return (
+        f"une autre Sophia utilise deja ce journal : {monde.journal} : attendre sa fin, "
+        "ou donner un autre journal"
+    )
+
+
+def seconde_sophia(monde, seul=False) -> dict[str, str]:
+    """Les options d'une autre Sophia sur le meme journal : tout differe, ou le seul
+    repertoire d'execution (`seul`). Sa confiance est posee."""
+    execution = monde.srv / "run2"
+    if seul:
+        poser_confiance_fichier(monde.config, execution)
+        fichier = monde.config / ".claude.json"
+        projets = json.loads(fichier.read_text())["projects"]
+        projets[str(monde.execution)] = {"hasTrustDialogAccepted": True}
+        fichier.write_text(json.dumps({"projects": projets}))
+        return {"--repertoire-execution": str(execution)}
+    monde.poser_confiance(monde.srv / "config2", execution)
+    return {
+        "--repertoire-execution": str(execution),
+        "--config-dir": str(monde.srv / "config2"),
+        "--repertoire-lecteur": str(monde.srv / "lecteur2"),
+        "--magasin": str(monde.srv / "magasin2"),
+        "--sorties": str(monde.srv / "sorties2"),
+    }
+
+
+@pytest.mark.parametrize("seul", [False, True], ids=["tout_differe", "execution_seule"])
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_s1_un_second_lancement_sur_le_meme_journal_est_refuse_avant_toute_ecriture(
+    monde, enfants, faux_moteur, depot_et_home_factices, capsys, forme, seul
+):
+    options = seconde_sophia(monde, seul)
+    if forme == "avec":
+        options["--memoire"] = str(memoire_privee(monde))
+    premiere = monde.preparer()
+    # Un temoin que la reecriture d'un profil emporterait.
+    (monde.execution / ".claude" / "agents" / "perime.md").write_text("en cours")
+    avant = monde.arbre(monde.racine)
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    capsys.readouterr()
+
+    assert main(arguments(monde, **options)) == 1
+
+    assert capsys.readouterr().err == f"sophia : {refus_du_journal(monde)}\n"
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+    # Seul le fichier du verrou d'execution, pris d'abord, a pu naitre.
+    run2 = monde.srv / "run2"
+    apres = monde.arbre(monde.racine)
+    assert apres.pop(str(run2)) is None
+    assert apres.pop(str(run2 / VERROU)) == b""
+    assert apres == avant
+    exiger_libre(enfants, run2)
+    exiger_tenu(enfants, monde.execution)
+    assert not journal_libre(monde)
+
+    # La premiere finie, la meme commande passe.
+    for fd in (premiere.ancre, premiere.verrou_journal, premiere.verrou):
+        os.close(fd)
+    with pytest.raises(Exec):
+        main(arguments(monde, **options))
+    assert len(lignes_mb(monde)) == 1
+
+
+def test_s1_le_refus_est_un_verrou_tenu_et_precede_celui_du_lecteur(monde, monkeypatch):
+    """Ordre du contrat : execution, puis repertoire du journal, puis Lecteur."""
+    monde.preparer()
+    reel, vus = lanceur.prendre_verrou, []
+
+    def prendre(repertoire):
+        vus.append(repertoire)
+        return reel(repertoire)
+
+    monkeypatch.setattr(lanceur, "prendre_verrou", prendre)
+    monde.poser_confiance(monde.srv / "config2", monde.srv / "run2")
+    with pytest.raises(VerrouTenu) as info:
+        monde.preparer(execution=monde.srv / "run2", config=monde.srv / "config2")
+    assert str(info.value) == refus_du_journal(monde)
+    assert vus == [monde.srv / "run2"]
+    # Les deux tenus : c'est l'execution qui est dite.
+    with pytest.raises(VerrouTenu, match="^une session tient deja"):
+        monde.preparer()
+
+
+def test_s1_le_verrou_ne_cree_aucun_fichier_et_n_est_pas_celui_des_ecritures(monde):
+    lancement = monde.preparer()
+    assert os.listdir(monde.journal) == ["journal.jsonl"]
+    assert SondeVerrous._libre(fichier_journal(monde))
+    # Pas d'heritage avant `executer` : `--version` et tout autre enfant ne le tiennent pas.
+    assert os.get_inheritable(lancement.verrou_journal) is False
+
+
+def test_s1_deux_journaux_deux_sophia(monde):
+    """Le verrou est celui du journal nomme, pas un verrou de machine."""
+    monde.preparer()
+    autre = monde.srv / "journal2"
+    autre.mkdir(mode=0o700)
+    creer_journal_prive(autre)
+    monde.poser_confiance(monde.srv / "config2", monde.srv / "run2")
+    monde.preparer(
+        execution=monde.srv / "run2", config=monde.srv / "config2", journal=autre
+    )
+
+
+def moteur_qui_devient(tmp_path, programme: str) -> Path:
+    """Un PATH dont le seul `claude` repond a `--version`, puis devient `programme`."""
+    outils = tmp_path / "outils_s1"
+    outils.mkdir()
+    (tmp_path / "programme_s1.py").write_text(programme)
+    moteur = outils / "claude"
+    moteur.write_text(
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{VERSION_VALIDE}"; '
+        f"exit 0; fi\nexec {sys.executable} {tmp_path / 'programme_s1.py'}\n"
+    )
+    moteur.chmod(0o755)
+    return outils
+
+
+@pytest.mark.parametrize("fin", ["normale", "tue"])
+def test_s1_le_moteur_tient_le_verrou_apres_un_vrai_exec_et_le_rend_a_sa_fin(
+    monde, enfants, tmp_path, fin
+):
+    monde.poser_confiance()
+    outils = moteur_qui_devient(tmp_path, INVENTAIRE)
+    enfant = enfants(
+        LANCER_ET_EXECUTER,
+        *(monde.execution, monde.config, monde.journal, monde.lecteur, monde.magasin),
+        *(monde.sorties, monde.depot, monde.home, outils),
+    )
+    etat = monde.journal.stat()
+    assert f"{etat.st_dev}:{etat.st_ino}" in enfant.ligne().split()
+    assert not journal_libre(monde)
+    monde.poser_confiance(monde.srv / "config2", monde.srv / "run2")
+    with pytest.raises(VerrouTenu, match="^une autre Sophia utilise deja ce journal"):
+        monde.preparer(execution=monde.srv / "run2", config=monde.srv / "config2")
+    enfant.tuer() if fin == "tue" else enfant.finir()
+    assert journal_libre(monde)
+    monde.preparer(execution=monde.srv / "run2", config=monde.srv / "config2")
+
+
+# Chaque coureur a son execution, son config dir, son Lecteur, ses sorties ; le journal
+# seul est commun. La barriere est un tube, l'issue ne depend d'aucun delai.
+COURIR_JOURNAL = LANCER_ET_EXECUTER.replace(
+    "lancement = lanceur.preparer_lancement(",
+    'print("pret", flush=True)\nsys.stdin.readline()\n'
+    "try:\n    lancement = lanceur.preparer_lancement(",
+).replace(
+    "lanceur.executer(lancement)",
+    "except lanceur.VerrouTenu as erreur:\n    print(erreur, flush=True)\n"
+    "else:\n    lanceur.executer(lancement)",
+)
+
+
+@pytest.mark.parametrize("nombre", [2, 6])
+def test_s1_course_un_seul_lancement_gagne_le_journal(monde, enfants, tmp_path, nombre):
+    outils = moteur_qui_devient(
+        tmp_path, 'import sys\nprint("moteur", flush=True)\nsys.stdin.read()\n'
+    )
+    coureurs = []
+    for i in range(nombre):
+        srv = monde.srv / f"s{i}"
+        srv.mkdir()
+        monde.poser_confiance(srv / "config", srv / "run")
+        coureurs.append(
+            enfants(
+                COURIR_JOURNAL,
+                *(srv / "run", srv / "config", monde.journal, srv / "lecteur"),
+                *(srv / "magasin", srv / "sorties", monde.depot, monde.home, outils),
+            )
+        )
+    for coureur in coureurs:
+        assert coureur.ligne() == "pret"
+    for coureur in coureurs:
+        coureur.dire("go\n")
+    issues = [coureur.ligne() for coureur in coureurs]
+    refus = refus_du_journal(monde)
+    assert sorted(issues) == sorted(["moteur"] + [refus] * (nombre - 1))
+    # Une seule epoque ouverte ; les perdants n'ont ecrit que leur fichier de verrou.
+    assert [x["evenement"] for x in lignes_mb(monde)] == ["ouverture"]
+    for i, issue in enumerate(issues):
+        ecrits = sorted(p.name for p in (monde.srv / f"s{i}" / "run").iterdir())
+        assert ecrits == ([VERROU] if issue == refus else [".claude", VERROU])
+    assert not journal_libre(monde)
+    assert [c.finir() for c in coureurs] == [0] * nombre
+    assert journal_libre(monde)
+
+
+def test_s1_les_crochets_et_les_commandes_ecrivent_pendant_qu_il_est_tenu(
+    tmp_path, monkeypatch, capfd
+):
+    """Les crochets, `sophia-resumer` et `sophia-oublier` ne prennent pas ce verrou."""
+    import test_resumer as banc
+
+    from sophia import oubli
+
+    m = banc.Monde(tmp_path, creer_journal_prive, monkeypatch)
+    ecrire_oubli = oubli.ecrire
+    monkeypatch.setattr(
+        oubli,
+        "ecrire",
+        lambda r, e: ecrire_oubli(r, e, lire_attributs=append_factice),
+    )
+    execution, sorties = tmp_path / "run", tmp_path / "sorties"
+    execution.mkdir()
+    sorties.mkdir(mode=0o700)
+    entree = {
+        "session_id": SESSION_MB,
+        "transcript_path": "/tmp/t.jsonl",
+        "cwd": "/tmp",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "agent_type": "sophia",
+    }
+    avant = len(m.octets().splitlines())
+    verrou = lanceur.verrouiller_journal(m.journal)
+    try:
+        with delai(30):
+            issue = cc.traiter(
+                "SessionStart",
+                json.dumps(entree).encode(),
+                execution=execution,
+                journal=m.journal,
+                principal="sophia",
+                sorties=sorties,
+                lire_attributs=append_factice,
+            )
+            assert "indisponibles" not in issue.stdout and issue.stdout
+            code, _, err = m.lancer(capfd)
+            assert (code, err) == (0, "")
+            assert len(m.souvenirs()) == 1
+            argv = ["--memoire", str(m.memoire), "--journal", str(m.journal)]
+            assert oubli.main([*argv, "--", banc.SESSION]) == 0
+        assert m.souvenirs() == []
+        lignes = [json.loads(x) for x in m.octets().splitlines()[avant:]]
+        assert [(x["evenement"], x["session"]) for x in lignes] == [
+            ("debut_session", SESSION_MB),
+            ("oubli", banc.SESSION),
+        ]
+        # Toujours tenu : aucun d'eux ne l'a rendu.
+        with pytest.raises(VerrouTenu):
+            lanceur.verrouiller_journal(m.journal)
+    finally:
+        os.close(verrou)
+
+
+@pytest.mark.parametrize(
+    "erreur",
+    [
+        OSError(errno.ENOLCK, os.strerror(errno.ENOLCK), "/nom/secret-du-banc"),
+        KeyboardInterrupt(),
+    ],
+    ids=["enolck", "interruption"],
+)
+def test_s1_un_flock_en_echec_ne_laisse_aucun_descripteur(
+    monde, enfants, monkeypatch, erreur
+):
+    """Une panne n'est pas un verrou tenu : elle se dit, sans `[Errno n]` ni chemin de
+    l'erreur ; l'interruption traverse."""
+    monde.poser_confiance()
+    reel = fcntl.flock
+
+    def flock(fd, operation):
+        if os.path.samestat(os.fstat(fd), monde.journal.stat()):
+            raise erreur
+        return reel(fd, operation)
+
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    with monkeypatch.context() as m:
+        m.setattr(fcntl, "flock", flock)
+        with pytest.raises((LancementRefuse, KeyboardInterrupt)) as info:
+            monde.preparer()
+    if isinstance(erreur, OSError):
+        assert not isinstance(info.value, VerrouTenu)
+        message = str(info.value)
+        assert message.startswith(f"verrou du journal inutilisable : {monde.journal} (")
+        assert "Errno" not in message and "secret-du-banc" not in message
+        assert info.value.__cause__ is erreur
+    else:
+        assert info.value is erreur
+    assert fds_ouverts() == ouverts
+    assert not (monde.execution / ".claude").exists()
+    assert journal_libre(monde)
+    exiger_libre(enfants, monde.execution)
+
+
+def test_s1_un_journal_absent_garde_son_refus_et_n_est_pas_cree(monde):
+    monde.retirer_journal()
+    messages = []
+    for prise in (lanceur.verrouiller_journal, lanceur.preparer_journal):
+        with pytest.raises(LancementRefuse) as info:
+            prise(monde.journal)
+        assert not isinstance(info.value, VerrouTenu)
+        messages.append(str(info.value))
+    assert messages[0] == messages[1]
+    assert messages[0].startswith(f"repertoire du journal absent : {monde.journal} ;")
+    assert not monde.journal.exists()
+
+
+def _echec_ancre(monde, monkeypatch):
+    _f1_recree_par_copie(monde)
+    return LancementRefuse
+
+
+def _echec_journal(monde, monkeypatch):
+    fichier_journal(monde).unlink()
+    return LancementRefuse
+
+
+def _echec_reglages(monde, monkeypatch):
+    (monde.config / "settings.json").write_text("{}")
+    return LancementRefuse
+
+
+def _echec_interruption(monde, monkeypatch):
+    def interrompre(*a, **kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lanceur, "ecrire_journal", interrompre)
+    return KeyboardInterrupt
+
+
+def _echec_heritage(monde, monkeypatch):
+    monkeypatch.setattr(os, "set_inheritable", echec_os)
+    return OSError
+
+
+@pytest.mark.parametrize(
+    "poser",
+    [
+        _echec_ancre,
+        _echec_journal,
+        _echec_reglages,
+        _echec_interruption,
+        _echec_heritage,
+    ],
+    ids=["ancre", "journal", "reglages", "interruption", "heritage"],
+)
+def test_s1_chaque_echec_d_executer_rend_le_verrou_du_journal(
+    monde, faux_moteur, monkeypatch, poser
+):
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = monde.preparer()
+    assert not journal_libre(monde)
+    with monkeypatch.context() as m:
+        attendue = poser(monde, m)
+        with pytest.raises(attendue):
+            executer(lancement)
+    assert faux_moteur["exec"] == []
+    assert fds_ouverts() == ouverts
+    assert journal_libre(monde)
+
+
+# --- M-b1, S6 : les reglages sont relus apres la ligne `ouverture` -------------------------
+
+
+def _reglages_reecrits(fichier: Path) -> None:
+    fichier.write_text('{"permissions":{"defaultMode":"bypassPermissions"}}')
+
+
+def _reglages_en_lien(fichier: Path) -> None:
+    ailleurs = fichier.with_name("ailleurs.json")
+    fichier.rename(ailleurs)
+    fichier.symlink_to(ailleurs)  # memes octets, mais au bout d'un lien
+
+
+REGLAGES_S6 = {
+    "reecrits": _reglages_reecrits,
+    "retires": Path.unlink,
+    "en_lien": _reglages_en_lien,
+}
+
+
+def exiger_reglages_refuses(monde, faux_moteur, lancement, changement, ouverts) -> None:
+    fichier = monde.config / "settings.json"
+    with pytest.raises(LancementRefuse) as info:
+        executer(lancement)
+    if changement == "en_lien":
+        assert str(info.value) == f"lien symbolique : {fichier}"
+    else:
+        assert str(info.value) == (
+            f"reglages changes pendant le lancement : {fichier} ; relancer"
+        )
+    exiger_rien_lance(faux_moteur)
+    assert fds_ouverts() == ouverts
+    assert journal_libre(monde)
+
+
+@pytest.mark.parametrize("changement", list(REGLAGES_S6))
+@pytest.mark.parametrize("forme", ["avec", "sans"])
+def test_s6_des_reglages_changes_pendant_l_attente_du_journal_sont_un_refus(
+    monde, faux_moteur, monkeypatch, alarme_mb, forme, changement
+):
+    """Un autre processus tient le journal ; les reglages changent, puis il le rend."""
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = preparer_mb(monde, forme)
+    tenant = os.open(fichier_journal(monde), os.O_RDONLY)
+    fcntl.flock(tenant, fcntl.LOCK_SH)
+    pauses = []
+
+    def dormir(duree):
+        if not pauses:
+            REGLAGES_S6[changement](monde.config / "settings.json")
+            os.close(tenant)
+        pauses.append(duree)
+
+    monkeypatch.setattr(time, "sleep", dormir)
+    exiger_reglages_refuses(monde, faux_moteur, lancement, changement, ouverts)
+    assert len(pauses) == 1  # le changement a bien eu lieu pendant l'attente
+    # La ligne est ecrite : une epoque sans session, que le lancement suivant clot.
+    (ligne,) = lignes_mb(monde)
+    exiger_ouverture(ligne, forme)
+
+
+class _StderrQuiChange:
+    """Un stderr lent : pendant qu'il prend l'avertissement, les reglages changent."""
+
+    def __init__(self, changer):
+        self.changer, self.texte = changer, ""
+
+    def write(self, texte):
+        if not self.texte:
+            self.changer()
+        self.texte += texte
+        return len(texte)
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("changement", list(REGLAGES_S6))
+def test_s6_des_reglages_changes_pendant_l_avertissement_sont_un_refus(
+    monde, faux_moteur, monkeypatch, changement
+):
+    gc.collect()  # voir le commentaire de tete
+    ouverts = fds_ouverts()
+    lancement = preparer_mb(monde, "avec")
+    fichier_journal(monde).unlink()
+    fichier = monde.config / "settings.json"
+    flux = _StderrQuiChange(lambda: REGLAGES_S6[changement](fichier))
+    monkeypatch.setattr(sys, "stderr", flux)
+    exiger_reglages_refuses(monde, faux_moteur, lancement, changement, ouverts)
+    assert flux.texte.startswith("sophia : avertissement : journal : ")
+
+
+def test_s6_relancer_apres_le_refus_suffit(
+    monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
+):
+    reel = lanceur.ecrire_journal
+    fichier = monde.config / "settings.json"
+
+    def ecrire(*a, **kw):
+        reel(*a, **kw)
+        _reglages_reecrits(fichier)
+
+    with monkeypatch.context() as m:
+        m.setattr(lanceur, "ecrire_journal", ecrire)
+        assert main(arguments(monde)) == 1
+    assert capsys.readouterr().err.endswith(
+        f"sophia : reglages changes pendant le lancement : {fichier} ; relancer\n"
+    )
+    exiger_rien_lance(faux_moteur)
+    with pytest.raises(Exec):
+        main(arguments(monde))
+    assert fichier.read_text() == monde.profil().settings_utilisateur
+    assert verifier_chaine(fichier_journal(monde)) == 2

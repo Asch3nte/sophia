@@ -224,7 +224,11 @@ class Transcription:
     vues sur ses lignes, et le nombre de lignes de chaque type inconnu, par type
     croissant. `lacunes` : le nombre de passages que la lecture n'a pas su rendre
     (docstring du module) ; il ne dit ni ou, ni quoi. `effacee` : la session porte la
-    commande `/clear` (`_commande_clear`)."""
+    commande `/clear` (`_commande_clear`). `dernier_apport` : l'horodatage du dernier
+    texte retenu dans l'ordre de la chaine, fusionne compris, et non le plus tardif : une
+    horloge corrigee peut le faire reculer. `None` sans tour, ou si la construction ne le
+    donne pas. `apports` : les horodatages de tous les textes retenus, le dernier
+    compris."""
 
     session: str
     tours: tuple[Tour, ...]
@@ -232,6 +236,8 @@ class Transcription:
     ignorees: tuple[tuple[str, int], ...]
     lacunes: int = 0
     effacee: bool = False
+    dernier_apport: datetime | None = None
+    apports: frozenset[datetime] = frozenset()
 
 
 class _Refus(Exception):
@@ -920,6 +926,7 @@ def _assembler(lecture: _Lecture, session: str) -> Transcription:
     peuvent donc se suivre. Une chaine coupee (`_chaine`) compte une lacune."""
     tours: list[tuple[str, list[str], datetime]] = []
     precedent = None
+    apports = set()
     if not lecture.noeuds:
         # Une seule ligne, coupee : ce n'est pas une conversation sans rien dedans.
         raise _Refus(
@@ -932,6 +939,7 @@ def _assembler(lecture: _Lecture, session: str) -> Transcription:
         role, texte, horodatage = noeud.apport
         ecart = None if precedent is None else abs(horodatage - precedent)
         precedent = horodatage
+        apports.add(horodatage)
         if (
             role == ROLE_SOPHIA
             and tours
@@ -959,4 +967,6 @@ def _assembler(lecture: _Lecture, session: str) -> Transcription:
         tuple(sorted(lecture.inconnues.items())),
         lecture.lacunes + coupee,
         lecture.effacee,
+        precedent,
+        frozenset(apports),
     )

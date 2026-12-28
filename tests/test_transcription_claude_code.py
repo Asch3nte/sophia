@@ -3535,3 +3535,64 @@ def test_f2_la_derniere_annonce_fait_foi_meme_si_elle_ne_retire_rien(tmp_path):
 def test_f2_retour_au_tout_debut_aucun_tour_et_une_lacune(tmp_path):
     # Sans tour mais avec une lacune : l'appelant la dit illisible, pas vide.
     assert lu(tmp_path, [*base(), last_prompt(uid(1))]) == ([], 1)
+
+
+# ================================================================ M-b1 : les apports
+
+
+def _instants(*horos: str) -> frozenset[datetime]:
+    return frozenset(datetime.fromisoformat(h) for h in horos)
+
+
+@pytest.mark.parametrize("inverse", [False, True], ids=["ts-croissants", "ts-inverses"])
+@pytest.mark.parametrize("graine", [1, 7, 42])
+def test_mb1_dernier_apport_suit_la_chaine_et_apports_est_complet(
+    tmp_path, inverse, graine
+):
+    # Contrat M-b1, S2 : ni l'ordre du fichier, ni le plus tardif.
+    ecrire(tmp_path, nominal(inverse, graine))
+    t = lire(tmp_path)
+    assert t.dernier_apport == datetime.fromisoformat(ts(18, inverse))
+    # Les textes retenus, fusionnes compris (n5 et n8 dans le tour de n4) ; ni pensee,
+    # ni outil, ni resume de compactage, ni commande.
+    retenus = (2, 4, 5, 8, 10, 11, 17, 18)
+    assert t.apports == _instants(*(ts(n, inverse) for n in retenus))
+
+
+@pytest.mark.parametrize("minute", [1, 9], ids=["recul", "avance"])
+def test_mb1_un_complement_fusionne_est_le_dernier_apport(tmp_path, minute):
+    fin = f"2026-11-16T13:0{minute}:00.000Z"
+    ecrire(tmp_path, [*base(), sophia(4, 3, "Encore", fin)])
+    t = lire(tmp_path)
+    assert roles_textes(t) == [BONJOUR, ("sophia", "Salut\n\nEncore")]
+    assert t.tours[-1].horodatage == datetime.fromisoformat(ts(3))
+    assert t.dernier_apport == datetime.fromisoformat(fin)
+    assert t.apports == _instants(ts(2), ts(3), fin)
+
+
+def test_mb1_un_message_en_file_est_un_apport(tmp_path):
+    ecrire(tmp_path, [*base(), file_humaine(4, 3, "Et demain ?")])
+    t = lire(tmp_path)
+    assert t.dernier_apport == datetime.fromisoformat(ts(4))
+    assert t.apports == _instants(ts(2), ts(3), ts(4))
+
+
+def test_mb1_ce_qui_n_est_pas_retenu_n_est_pas_un_apport(tmp_path):
+    # Un texte blanc, un appel d'outil et une fin de tache apres la derniere reponse.
+    lignes = [
+        *base(),
+        sophia(4, 3, " \n"),
+        *outil(5, 4),
+        fin_de_tache(7, 6, "Tache finie"),
+    ]
+    ecrire(tmp_path, lignes)
+    t = lire(tmp_path)
+    assert roles_textes(t) == [BONJOUR, SALUT]
+    assert t.dernier_apport == datetime.fromisoformat(ts(3))
+    assert t.apports == _instants(ts(2), ts(3))
+
+
+def test_mb1_sans_tour_aucun_apport(tmp_path):
+    ecrire(tmp_path, [lg(1, None, "attachment"), humain(2, 1, " ")])
+    t = lire(tmp_path)
+    assert (t.tours, t.dernier_apport, t.apports) == ((), None, frozenset())

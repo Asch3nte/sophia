@@ -955,14 +955,16 @@ def test_sl5b1_trop_d_entrees_temoin_a_la_borne_exacte_injecte(lieux, monkeypatc
     exiger_sans_texte_libre(contexte(session(lieux)), valides)
 
 
-def test_sl5b1_erreur_interne_journalisee_avec_tous_les_champs_bornes_absents(
+def test_sl5b1_erreur_interne_journalisee_avec_la_session_et_aucun_autre_champ_borne(
     lieux, monkeypatch
 ):
+    # S4 : la session, seule, pour que la ligne dise quelle conversation a commence.
     monkeypatch.setattr(mod_sorties, "rendre_sorties", lever(RuntimeError(TEMOIN)))
     session(lieux)
     ligne = _ligne_seule(lieux)
     assert ligne["motif"] == "erreur_interne"
-    for champ in ("session", "appelant", "outil", "mode", "tool_use_id"):
+    assert ligne["session"] == SESSION_ID
+    for champ in ("appelant", "outil", "mode", "empreinte_entree", "tool_use_id"):
         assert ligne[champ] == ABSENT, champ
 
 

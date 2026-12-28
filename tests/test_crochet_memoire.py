@@ -740,11 +740,15 @@ def test_v0_3e1_l_echec_de_la_relecture_remonte_en_constante_et_motif(
     assert TEMOIN.encode() not in tcs.octets_journal(lm)
 
 
-def test_v0_3e1_erreur_interne_tous_les_champs_bornes_absents(lm, monkeypatch):
+def test_v0_3e1_erreur_interne_la_session_validee_et_aucun_autre_champ_borne(
+    lm, monkeypatch
+):
+    # S4 : la session, seule, pour que la ligne dise quelle conversation a commence.
     monkeypatch.setattr(mod_souvenirs, "relire_souvenirs", lever(RuntimeError(TEMOIN)))
     appel(lm)
     ligne = ligne_memoire(lm, "erreur_interne")
-    for champ in ("session", "appelant", "outil", "mode", "tool_use_id"):
+    assert ligne["session"] == tcs.SESSION_ID
+    for champ in ("appelant", "outil", "mode", "empreinte_entree", "tool_use_id"):
         assert ligne[champ] == ABSENT, champ
 
 
@@ -1457,3 +1461,39 @@ def test_v0_3e2_c10_argv_rendu_sur_un_autre_evenement_comme_sous_sorties(
         assert vu[2].decode().startswith("sophia: refus")
     else:
         assert vu == (0, b"", b"")
+
+
+# --- M-b1 : ce qu'une version de retour doit savoir relire --------------------------------
+
+# Octets figes, tels que M-b1 les ecrit : avec `dernier_tour` et, comme avant, sans. Toute
+# version installee ensuite, un retour arriere compris, doit les injecter.
+SOUVENIR_MB = (
+    '{"affirmations_utilisateur":[{"date":"2025-06-02","texte":"les courges aiment le'
+    ' compost"}],"date":"2025-06-02","dernier_tour":"2025-06-03T13:03:00.003Z",'
+    '"positions_sophia":["Sophia a dout\u00e9 du calendrier."],"resume":"recit du'
+    ' jardin","session":"5e55a01c-0000-4000-8000-0000000000c1"}'
+).encode()
+SOUVENIR_AVANT_MB = (
+    b'{"affirmations_utilisateur":[],"date":"2025-06-01","positions_sophia":[],'
+    b'"resume":"recit ancien","session":"5e55a01c-0000-4000-8000-0000000000c2"}'
+)
+
+
+def test_mb_retour_un_souvenir_neuf_et_un_ancien_restent_relisibles(lm):
+    objets = [json.loads(o) for o in (SOUVENIR_MB, SOUVENIR_AVANT_MB)]
+    for octets, o in zip((SOUVENIR_MB, SOUVENIR_AVANT_MB), objets, strict=True):
+        fichier = lm["memoire"] / f"{o['date']}_{o['session']}.json"
+        fichier.write_bytes(octets)
+        fichier.chmod(0o400)
+    texte = texte_de(appel(lm))
+    ligne = ligne_memoire(lm, None)
+    assert ligne["comptes"] == {"injectes": 2, "doublons": 0, "ecartes": 0, "omis": 0}
+    assert "recit du jardin" in texte and "recit ancien" in texte
+    # La forme ecrite n'a pas bouge non plus.
+    relus = mod_souvenirs.relire_souvenirs(
+        lm["memoire"], aujourd_hui=JOUR, maximum=N
+    ).souvenirs
+    assert [mod_souvenirs.canonique_souvenir(s) for s in relus] == [
+        SOUVENIR_MB,
+        SOUVENIR_AVANT_MB,
+    ]

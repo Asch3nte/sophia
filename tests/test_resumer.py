@@ -42,6 +42,7 @@ import stat
 import subprocess
 import sys
 import tomllib
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -83,6 +84,9 @@ DATE = "2003-02-01"  # date du premier tour, fixee par `resumer` (D2)
 AUTRE = "5e55a01c-0000-4000-8000-0000000000c1"
 SECRET = "SECRETXYZ-contenu-tiers"
 RESUME = "Nous avons parle du jardin partage et de la recolte des courges."
+# Dernier tour de `base()` (n3, seule ligne du tour de Sophia) : ce que `dernier_tour`
+# doit porter une fois cette transcription resumee (contrat M-b §2.3).
+DERNIER_TOUR = "2026-11-16T13:03:00.003Z"
 OPTIONS = ("--config", "--execution", "--memoire", "--journal", "--resumeur")
 
 
@@ -98,6 +102,11 @@ def souvenir(date: str = DATE, session: str = SESSION):
             ],
         }
     )
+
+
+def a_jour(date: str = DATE):
+    """Le souvenir de SESSION qui couvre deja toute la transcription `base()`."""
+    return replace(souvenir(date), dernier_tour=DERNIER_TOUR)
 
 
 def libre(chemin: Path, repertoire: bool = True) -> bool | None:
@@ -192,11 +201,13 @@ class Monde:
         )
         self.verrou = Espion(self, souvenirs.verrouiller_memoire)
         self.ecriture = Espion(self, souvenirs.ecrire_souvenir)
+        self.remplacement = Espion(self, souvenirs.remplacer_souvenir)
         monkeypatch.setattr(cmd, "resumer", self.faux)
         monkeypatch.setattr(cmd, "sessions_oubliees", self.oubliees)
         monkeypatch.setattr(cmd, "relire_depuis", self.relire)
         monkeypatch.setattr(cmd, "verrouiller_memoire", self.verrou)
         monkeypatch.setattr(cmd, "ecrire_souvenir", self.ecriture)
+        monkeypatch.setattr(cmd, "remplacer_souvenir", self.remplacement)
         self.attendu = self.octets()
 
     # --- journal ---------------------------------------------------------------
@@ -273,7 +284,7 @@ def monde(tmp_path, journal_prive, monkeypatch):
 
 def test_nominal_ecrit_le_souvenir_et_annonce_son_nom_code_zero(monde, capfd):
     code, out, err = monde.lancer(capfd)
-    attendu = souvenir()
+    attendu = a_jour()  # le code pose `dernier_tour`, pas le modele
     assert (code, out, err) == (0, f"ecrit {nom_souvenir(attendu)}\n", "")
     assert monde.souvenirs() == [f"{DATE}_{SESSION}.json"]
     assert (monde.memoire / nom_souvenir(attendu)).read_bytes() == (
@@ -562,11 +573,11 @@ def test_journal_altere_en_tete_est_altere(monde, capfd):
 
 
 def test_session_deja_resumee_code_trois_sans_appel_au_modele(monde, capfd):
-    souvenirs.ecrire_souvenir(monde.memoire, souvenir(date="2001-01-01"))
-    avant = monde.souvenirs()
-    refus(monde.lancer(capfd), 3, "session deja resumee")
+    souvenirs.ecrire_souvenir(monde.memoire, a_jour("2001-01-01"))
+    avant = _etat_memoire(monde.memoire)
+    refus(monde.lancer(capfd), 3, "souvenir deja a jour")
     assert monde.faux.appels == []
-    assert monde.souvenirs() == avant
+    assert _etat_memoire(monde.memoire) == avant
     assert monde.octets() == monde.attendu
 
 
@@ -634,7 +645,7 @@ def _poser(monde, nom: str, octets: bytes, mode: int = 0o400) -> None:
 
 
 def _poser_valide(rep: Path, date: str = VEILLE) -> str:
-    s = souvenir(date)
+    s = a_jour(date)
     fd = os.open(rep / nom_souvenir(s), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, canonique_souvenir(s))
@@ -764,7 +775,7 @@ def test_un_souvenir_valide_jusqu_au_jour_meme_rend_trois_inchange(
     _poser_valide(monde.memoire, date)
     _modele_interdit(monde)
     avant = _etat_memoire(monde.memoire)
-    refus(monde.lancer(capfd), 3, "session deja resumee")
+    refus(monde.lancer(capfd), 3, "souvenir deja a jour")
     assert monde.faux.appels == []
     assert _etat_memoire(monde.memoire) == avant
     assert monde.octets() == monde.attendu
@@ -872,43 +883,65 @@ def test_f2_predicat_hors_contrat_est_refus_valeur_inattendue_sans_appel(
 
 
 class _OsRemplacant:
-    """Remplace `os` dans `sophia.souvenirs` : au premier `open` de `nom`, renomme
-    `loin/nom` par-dessus `memoire/nom` (meme contenu valide, autre inode), puis
+    """Remplace `os` dans `sophia.souvenirs` : aux `fois` premiers `open` de `nom`,
+    renomme une copie de `loin/nom` par-dessus `memoire/nom` (meme contenu valide, autre inode), puis
     delegue tout. Substitution entre stat et open, injectee sans course."""
 
-    def __init__(self, memoire: Path, loin: Path, nom: str):
+    def __init__(self, memoire: Path, loin: Path, nom: str, fois: int):
+        self.fois = fois
         self.memoire = memoire
         self.loin = loin
         self.nom = nom
         self.remplacements = 0
 
     def open(self, nom, *a, **k):
-        if nom == self.nom and self.remplacements == 0:
+        if nom == self.nom and self.remplacements < self.fois:
             self.remplacements += 1
-            os.rename(self.loin / nom, self.memoire / nom)
+            copie = self.loin / "copie"
+            shutil.copy2(self.loin / nom, copie)
+            os.rename(copie, self.memoire / nom)
         return os.open(nom, *a, **k)
 
     def __getattr__(self, nom):
         return getattr(os, nom)
 
 
-def test_souvenir_remplace_pendant_son_ouverture_est_ecarte_remplace_puis_trois(
+def test_souvenir_remplace_une_fois_pendant_son_ouverture_est_relu_et_rend_trois(
     monde, capfd, monkeypatch
 ):
-    # H1 : `remplace` est transitoire. Le premier passage refuse (code 1, sans appel
-    # ni ecriture) ; la relance, sans substitution, voit le souvenir valide -> 3.
+    # Contrat M-b §2.3, table des pannes : `REMPLACE` se relit une fois.
+    _horloge(monkeypatch)
+    nom = _poser_valide(monde.memoire)
+    loin = monde.tmp / "loin"
+    loin.mkdir(mode=0o700)
+    _poser_valide(loin)
+    faux_os = _OsRemplacant(monde.memoire, loin, nom, fois=1)
+    monkeypatch.setattr(souvenirs, "os", faux_os)
+    _modele_interdit(monde)
+    with echeance(30):
+        refus(monde.lancer(capfd), 3, "souvenir deja a jour")
+    assert faux_os.remplacements == 1
+    assert monde.faux.appels == []
+
+
+def test_souvenir_remplace_deux_fois_pendant_son_ouverture_est_ecarte_puis_trois(
+    monde, capfd, monkeypatch
+):
+    # H1 : `remplace` est transitoire. Remplace encore a la seconde lecture, le premier
+    # passage refuse (code 1, sans appel ni ecriture) ; la relance, sans substitution,
+    # voit le souvenir valide -> 3.
     _horloge(monkeypatch)
     nom = _poser_valide(monde.memoire)
     loin = monde.tmp / "loin"
     loin.mkdir(mode=0o700)
     assert _poser_valide(loin) == nom
-    faux_os = _OsRemplacant(monde.memoire, loin, nom)
+    faux_os = _OsRemplacant(monde.memoire, loin, nom, fois=2)
     monkeypatch.setattr(souvenirs, "os", faux_os)
     _modele_interdit(monde)
     with echeance(30):
         resultat = monde.lancer(capfd)
     refus(resultat, 1, "souvenir present mais ecarte remplace, rien n'est resume")
-    assert faux_os.remplacements == 1
+    assert faux_os.remplacements == 2
     assert monde.faux.appels == []
     assert monde.verrou.appels == []
     assert monde.ecriture.appels == []
@@ -916,8 +949,8 @@ def test_souvenir_remplace_pendant_son_ouverture_est_ecarte_remplace_puis_trois(
     avant = _etat_memoire(monde.memoire)
     assert list(avant) == [nom]
     with echeance(30):
-        refus(monde.lancer(capfd), 3, "session deja resumee")
-    assert faux_os.remplacements == 1
+        refus(monde.lancer(capfd), 3, "souvenir deja a jour")
+    assert faux_os.remplacements == 2
     assert monde.faux.appels == []
     assert _etat_memoire(monde.memoire) == avant
 
@@ -1658,14 +1691,14 @@ def test_les_refus_3_et_4_disent_resume_perdu_seulement_apres_l_appel_paye(
     # nu ; apres (etape 8), le meme suivi de `resume perdu` ; code inchange.
     code, message = {
         "oubliee": (4, "session oubliee"),
-        "deja": (3, "session deja resumee"),
+        "deja": (3, "souvenir deja a jour"),
     }[refus_vise]
 
     def provoquer():
         if refus_vise == "oubliee":
             monde.oublier()
         else:
-            souvenirs.ecrire_souvenir(monde.memoire, souvenir(date="2003-01-31"))
+            souvenirs.ecrire_souvenir(monde.memoire, a_jour("2003-01-31"))
 
     monde.faux.action = provoquer
     refus(monde.lancer(capfd), code, message + ", resume perdu")
@@ -1679,22 +1712,21 @@ def test_les_refus_3_et_4_disent_resume_perdu_seulement_apres_l_appel_paye(
 
 def test_un_resume_concurrent_ecrit_avant_rend_trois(monde, capfd):
     # Deux resumes de la meme session : le second paie et rend 3 (residu declare).
+    concurrent = a_jour("2003-01-31")
+
     def autre_resume():
-        souvenirs.ecrire_souvenir(monde.memoire, souvenir(date="2003-01-31"))
+        souvenirs.ecrire_souvenir(monde.memoire, concurrent)
 
     monde.faux.action = autre_resume
-    refus(monde.lancer(capfd), 3, "session deja resumee, resume perdu")
-    assert monde.souvenirs() == [f"2003-01-31_{SESSION}.json"]
+    refus(monde.lancer(capfd), 3, "souvenir deja a jour, resume perdu")
+    nom = f"2003-01-31_{SESSION}.json"
+    assert monde.souvenirs() == [nom]
+    assert (monde.memoire / nom).read_bytes() == canonique_souvenir(concurrent)
 
 
 @pytest.mark.parametrize(
     ("erreur", "code", "message"),
     [
-        (
-            EcritureRefusee(CodeEcriture.PRESENT),
-            3,
-            "session deja resumee, resume perdu",
-        ),
         (EcritureRefusee(CodeEcriture.FUTUR), 1, "ecriture futur, resume perdu"),
         (
             EcritureRefusee(CodeEcriture.MEMOIRE_ABSENTE),
@@ -1762,7 +1794,7 @@ def _casser(monde, monkeypatch, etape):
     elif etape == "config":
         monde.config.chmod(0o722)
     elif etape == "deja":
-        souvenirs.ecrire_souvenir(monde.memoire, souvenir(date="2001-01-01"))
+        souvenirs.ecrire_souvenir(monde.memoire, a_jour("2001-01-01"))
     elif etape == "oubliee":
         monde.oublier()
     elif etape == "journal":
@@ -1778,9 +1810,11 @@ ETAPES = [
     # Lot souvenir-invalide : le jour precede le predicat (il en est l'argument) et
     # suit la liste d'oubli (4 garde la priorite, DOMAINE).
     ("fuseau", 1, "fuseau"),
-    ("deja", 3, "session deja resumee"),
     ("config", 1, "config"),
     ("transcription", 1, "transcription absente"),
+    # Contrat M-b §2.3 point 3 : « deja a jour » compare le dernier tour, donc apres
+    # la lecture de la transcription, et toujours avant le modele.
+    ("deja", 3, "souvenir deja a jour"),
     ("resume", 1, "resume repertoire"),
     ("verrou", 1, "memoire occupee, resume perdu, relancer"),
 ]
@@ -2199,7 +2233,7 @@ def test_p2_memoire_reconstruite_avec_son_contenu_est_memoire_retiree_et_la_rela
     assert monde.souvenirs() == [_nom_souvenir_ecrit()]
     monde.ecriture.cible = souvenirs.ecrire_souvenir
     appels = len(monde.faux.appels)
-    refus(monde.lancer(capfd), 3, "session deja resumee")
+    refus(monde.lancer(capfd), 3, "souvenir deja a jour")
     assert len(monde.faux.appels) == appels  # pas de nouvel appel au modele
 
 
@@ -2253,7 +2287,7 @@ def test_p2_interruption_pendant_le_controle_final_publie_et_la_relance_rend_tro
     refus(monde.lancer(capfd), 1, "interrompu, relancer")
     assert monde.souvenirs() == [_nom_souvenir_ecrit()]
     monde.ecriture.cible = souvenirs.ecrire_souvenir
-    refus(monde.lancer(capfd), 3, "session deja resumee")
+    refus(monde.lancer(capfd), 3, "souvenir deja a jour")
 
 
 # --- Correctif P3 : memoire renommee AVANT le lien (apres la reouverture) ---------

@@ -345,6 +345,18 @@ def test_preuve_un_sous_agent_reste_principal_parmi_des_lignes_apres_coup(appela
     refuse(lignes, Code.PREUVE_PRINCIPAL)
 
 
+# M-b : session, principal, appelant et mode d'une ligne conforme.
+ATTRIBUTION_MB = {
+    Evenement.OUVERTURE: (ABSENT, "sophia", ABSENT, "sans_memoire"),
+    Evenement.DEMANDE_MEMOIRE: (
+        "5e55a01c-0000-4000-8000-000000000001",
+        "sophia",
+        APPELANT_PRINCIPAL,
+        "confidentiel",
+    ),
+}
+
+
 def _hors_avant_outil(evenement, **champs):
     """Ligne de la session qui n'est pas un `PreToolUse`, aux identifiants propres."""
     champs.setdefault("tool_use_id", "toolu_autre")
@@ -399,6 +411,24 @@ def _hors_avant_outil(evenement, **champs):
             empreinte_entree=ABSENT,
             **champs,
         )
+    if evenement in ATTRIBUTION_MB:
+        # M-b (registre sophia-memoire-auto, contrat §1) : constat sans objet, un `mode`
+        # de sa liste, tout le reste « - ». Sa session (aucune, ou un UUID complet) ne
+        # peut pas etre celle de ces bancs : elle y est forcee apres la grammaire, pour
+        # que la ligne soit ignoree pour son evenement, pas pour sa session.
+        session, principal, appelant, mode = ATTRIBUTION_MB[evenement]
+        champs["tool_use_id"] = ABSENT
+        champs.setdefault("principal", principal)
+        champs.setdefault("appelant", appelant)
+        conforme = apres(
+            evenement=evenement,
+            session=session,
+            outil=ABSENT,
+            mode=mode,
+            empreinte_entree=ABSENT,
+            **champs,
+        )
+        return forcer(conforme, session=SESSION)
     return ligne(
         evenement=evenement,
         classe=SansObjet.SANS_OBJET,
@@ -455,6 +485,17 @@ def test_preuve_une_ligne_hors_avant_outil_au_principal_faux_est_ignoree(
         with pytest.raises(ValueError):
             _hors_avant_outil(evenement, **champs)
         return
+    if evenement in ATTRIBUTION_MB:
+        _, principal, appelant, _ = ATTRIBUTION_MB[evenement]
+        if (
+            champs.get("principal", principal) != principal
+            or champs.get("appelant", appelant) != appelant
+        ):
+            # M-b : principal et appelant fixes par le contrat ; toute autre valeur est
+            # un refus a la construction, pas une ligne ignoree.
+            with pytest.raises(ValueError):
+                _hors_avant_outil(evenement, **champs)
+            return
     intruse = _hors_avant_outil(evenement, **champs)
     exiger([lecture(), intruse, sortie()])
     exiger([intruse, lecture(), sortie(), intruse])
