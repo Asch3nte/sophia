@@ -1136,7 +1136,8 @@ def _demande(mode: str, session: str = SESSION):
 LIGNES = {
     "oubli": ([ligne_oubli(SESSION)], 4),
     "demande_oubli": ([_demande("oubli")], 4),
-    "confidentiel": ([_demande("confidentiel")], 1),
+    # Code 5 depuis M-b2a (contrat §3.4.5) ; 1 en M-b1, faute de ce code.
+    "confidentiel": ([_demande("confidentiel")], 5),
     "redemande": (
         [_demande("oubli"), _demande("oubli_annule"), _demande("oubli")],
         4,
@@ -1144,7 +1145,7 @@ LIGNES = {
     # Chaque axe a sa derniere demande : annuler l'un n'annule pas l'autre.
     "oubli_seul_annule": (
         [_demande("confidentiel"), _demande("oubli"), _demande("oubli_annule")],
-        1,
+        5,
     ),
     "confidentiel_seul_annule": (
         [_demande("oubli"), _demande("confidentiel"), _demande("confidentiel_annule")],

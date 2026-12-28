@@ -3180,12 +3180,18 @@ def _commande_cinq(lieux, evenement, journal=None):
 def test_les_cinq_evenements_du_banc_sont_ceux_du_crochet():
     # SL5b C3 : SessionStart s'ajoute aux cinq, sous son propre argv (bancs SL5b1).
     # V0-2c2 : StopFailure aussi, journalise `arret_en_erreur` (bancs du lot c2).
+    # M-b2a : UserPromptSubmit, `demande_memoire` (tests/test_crochet_message.py).
     assert set(EVENEMENT_JOURNAL) == set(TOUS_EVENEMENTS)
-    assert set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS) | {"SessionStart", "StopFailure"}
+    assert set(cc.EVENEMENTS) == set(TOUS_EVENEMENTS) | {
+        "SessionStart",
+        "StopFailure",
+        "UserPromptSubmit",
+    }
     assert {k: v.value for k, v in cc.EVENEMENTS.items()} == {
         **EVENEMENT_JOURNAL,
         "SessionStart": "debut_session",
         "StopFailure": "arret_en_erreur",
+        "UserPromptSubmit": "demande_memoire",
     }
 
 

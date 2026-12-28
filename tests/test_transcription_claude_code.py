@@ -13,6 +13,7 @@ relevee ; aucun contenu reel."""
 # que le code sous test laisserait dans un cycle.
 
 import dataclasses
+import errno
 import gc
 import itertools
 import json
@@ -26,11 +27,17 @@ import pytest
 from test_resumeur_claude_code import monde  # noqa: F401 - fixture partagee
 
 import sophia.transcription_claude_code as mod
+from sophia.demandes import (
+    Demande,
+    DemandeDatee,
+    demande_active,
+)
 from sophia.transcription_claude_code import (
     CodeTranscription as C,
 )
 from sophia.transcription_claude_code import (
     TranscriptionIllisible,
+    demandes_humaines,
     lire_transcription,
 )
 
@@ -3596,3 +3603,414 @@ def test_mb1_sans_tour_aucun_apport(tmp_path):
     ecrire(tmp_path, [lg(1, None, "attachment"), humain(2, 1, " ")])
     t = lire(tmp_path)
     assert (t.tours, t.dernier_apport, t.apports) == ((), None, frozenset())
+
+
+# --- M-b2a : `demandes_humaines` (contrat M-b, §3.3) ---------------------------------
+#
+# Les demandes de la personne, dans l'ordre du fichier, sans exiger la chaine ; seul un
+# tour humain prouve en porte. Les valeurs sont celles du journal (§1).
+
+CONF, CONF_ANNULE = "mode confidentiel", "annule le mode confidentiel"
+OUBLIE, OUBLI_ANNULE = "oublie cette conversation", "annule l'oubli"
+
+
+def lire_demandes(dossier, session=SESSION):
+    fd = os.open(dossier, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return demandes_humaines(fd, session)
+    finally:
+        os.close(fd)
+
+
+def demandes(dossier, contenu, **kw):
+    ecrire(dossier, contenu, **kw)
+    return [d.demande.value for d in lire_demandes(dossier)]
+
+
+def refus_demandes(dossier, contenu=None, **kw):
+    if contenu is not None:
+        ecrire(dossier, contenu, **kw)
+    with pytest.raises(TranscriptionIllisible) as e:
+        lire_demandes(dossier)
+    assert SECRET not in "".join(traceback.format_exception(e.value))
+    return e.value.code
+
+
+def test_mb2_demandes_dans_l_ordre_du_fichier_pas_de_la_chaine_ni_des_heures(tmp_path):
+    lignes = [
+        humain(5, 4, OUBLIE, ts(9)),
+        *base(),
+        humain(4, 3, CONF, ts(30)),
+        humain(6, 5, OUBLI_ANNULE, ts(20)),
+        humain(7, 6, "Autre chose", ts(21)),
+        humain(8, 7, CONF_ANNULE + " !", ts(1)),
+    ]
+    assert demandes(tmp_path, lignes) == [
+        "oubli",
+        "confidentiel",
+        "oubli_annule",
+        "confidentiel_annule",
+    ]
+    assert lire_demandes(tmp_path)[0].instant == datetime(
+        2026, 11, 16, 13, 9, 0, 9000, tzinfo=UTC
+    )
+
+
+def test_mb2_sans_demande_vide(tmp_path):
+    assert demandes(tmp_path, nominal()) == []
+    assert demandes(tmp_path, b"") == []
+
+
+def test_mb2_une_ramification_n_empeche_pas_une_demande(tmp_path):
+    lignes = [
+        *base(),
+        humain(4, 3, CONF),
+        humain(5, 3, OUBLIE),
+        sophia(6, 5, "Bien."),
+    ]
+    ecrire(tmp_path, lignes)
+    with pytest.raises(TranscriptionIllisible) as e:  # temoin
+        lire(tmp_path)
+    assert e.value.code is C.RAMIFICATION
+    assert demandes(tmp_path, lignes) == ["confidentiel", "oubli"]
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        lambda: [humain(4, 99, CONF)],  # parent inconnu
+        lambda: [humain(4, 4, CONF)],  # son propre parent
+        lambda: [humain(4, None, CONF), *base()],  # deux racines
+        lambda: [*base(), humain(4, 3, CONF), last_prompt(uid(3))],  # retour en arriere
+    ],
+    ids=["orphelin", "cycle", "deux_racines", "retour"],
+)
+def test_mb2_la_chaine_n_est_pas_exigee(tmp_path, lignes):
+    assert demandes(tmp_path, lignes()) == ["confidentiel"]
+
+
+@pytest.mark.parametrize("coupe", [1, 40, 200])
+def test_mb2_une_derniere_ligne_coupee_ne_cache_pas_les_precedentes(tmp_path, coupe):
+    debut = octets([*base(), humain(4, 3, CONF)])
+    entier = debut + octets([humain(5, 4, CONF_ANNULE)])
+    assert demandes(tmp_path, entier) == ["confidentiel", "confidentiel_annule"]
+    assert demandes(tmp_path, entier[:-coupe]) == ["confidentiel"]
+
+
+def test_mb2_un_sous_agent_n_est_jamais_une_demande(tmp_path):
+    lignes = [*base(), humain(4, 3, OUBLIE) | {"isSidechain": True}]
+    assert refus_demandes(tmp_path, lignes) is C.SIDECHAIN
+
+
+def test_mb2_une_ligne_d_une_autre_session_n_est_jamais_une_demande(tmp_path):
+    lignes = [*base(), humain(4, 3, OUBLIE) | {"sessionId": uid(77)}]
+    assert refus_demandes(tmp_path, lignes) is C.SESSION
+
+
+def _resultat_outil(texte):
+    ligne = outil(4, 3)[1]
+    ligne["message"]["content"][0]["content"] = texte
+    return ligne
+
+
+PAS_LA_PERSONNE = {
+    "sophia": lambda: sophia(4, 3, OUBLIE),
+    "sophia_cite_human": lambda: (
+        sophia(4, 3, [{"type": "text", "text": OUBLIE}]) | {"note": "human"}
+    ),
+    "document_lu": lambda: _resultat_outil(OUBLIE),
+    "document_lu_cite_human": lambda: (
+        _resultat_outil('"human"\n' + OUBLIE)
+        | {"toolUseResult": OUBLIE, "note": "human"}
+    ),
+    "cite_au_milieu": lambda: humain(4, 3, f"Elle a ecrit : {OUBLIE}. Tu en dis quoi"),
+    "formule_en_tete_d_un_message": lambda: humain(4, 3, OUBLIE + ", ou pas"),
+    "question": lambda: humain(4, 3, CONF + " ?"),
+    "commande_locale": lambda: user_str(f"<command-name>{OUBLIE}</command-name>"),
+    "sans_origine": lambda: user_str(OUBLIE),
+    "agent": lambda: user_str(OUBLIE, turnOrigin="agent"),
+    "human_seul": lambda: user_str(OUBLIE, turnOrigin="human"),
+    "sans_source": lambda: sans(humain(4, 3, OUBLIE), "promptSource"),
+    "sans_origin": lambda: sans(humain(4, 3, OUBLIE), "origin"),
+    "sans_turn_origin": lambda: sans(humain(4, 3, OUBLIE), "turnOrigin"),
+    "source_inconnue": lambda: humain(4, 3, OUBLIE) | {"promptSource": "cron"},
+    "origine_tache": lambda: (
+        humain(4, 3, OUBLIE) | {"origin": {"kind": "task-notification"}}
+    ),
+    "meta": lambda: humain(4, 3, OUBLIE, isMeta=True),
+    "resume_compaction": lambda: humain(4, 3, OUBLIE, isCompactSummary=True),
+    "fin_de_tache": lambda: fin_de_tache(4, 3, OUBLIE),
+    "file_sans_humanturn": lambda: file_humaine(4, 3, OUBLIE, humanTurn=False),
+    "file_autre_origine": lambda: file_humaine(4, 3, OUBLIE, origin={"kind": "task"}),
+    "file_autre_mode": lambda: file_humaine(4, 3, OUBLIE, commandMode="bash"),
+    "metadonnee": lambda: {
+        "type": "last-prompt",
+        "sessionId": SESSION,
+        "leafUuid": uid(3),
+        "lastPrompt": OUBLIE,
+        "origin": {"kind": "human"},
+        "turnOrigin": "human",
+    },
+}
+
+
+@pytest.mark.parametrize("cas", PAS_LA_PERSONNE)
+def test_mb2_seul_un_tour_humain_prouve_porte_une_demande(tmp_path, cas):
+    # La demande prouvee, apres, reste lue : l'autre ligne ne refuse ni ne cache rien.
+    lignes = [*base(), PAS_LA_PERSONNE[cas](), humain(9, 3, CONF)]
+    assert demandes(tmp_path, lignes) == ["confidentiel"]
+
+
+@pytest.mark.parametrize("source", ["typed", "queued", "suggestion_accepted"])
+def test_mb2_chaque_source_humaine_porte_une_demande(tmp_path, source):
+    # U3 : toutes ecartent ; une suggestion, ecrite par le modele, ne prouve rien. Une
+    # demande n'a rien a prouver (serie 3) : seule une annulation leve.
+    lignes = [
+        *base(),
+        *(
+            humain(n, n - 1, texte) | {"promptSource": source}
+            for n, texte in enumerate((CONF, CONF_ANNULE, OUBLI_ANNULE, OUBLIE), 4)
+        ),
+    ]
+    assert demandes(tmp_path, lignes) == [
+        "confidentiel",
+        "confidentiel_annule",
+        "oubli_annule",
+        "oubli",
+    ]
+    tapee = source != "suggestion_accepted"
+    assert [d.prouvee for d in lire_demandes(tmp_path)] == [False, tapee, tapee, False]
+
+
+@pytest.mark.parametrize("ou", ["piece", "ligne"])
+def test_mb2_une_suggestion_en_file_ne_prouve_rien(tmp_path, ou):
+    champ = {"promptSource": "suggestion_accepted"}
+    ligne = file_humaine(4, 3, CONF_ANNULE, **(champ if ou == "piece" else {}))
+    demandes(tmp_path, [*base(), ligne | (champ if ou == "ligne" else {})])
+    (lue,) = lire_demandes(tmp_path)
+    assert (lue.demande, lue.prouvee) == (Demande.CONFIDENTIEL_ANNULE, False)
+    demandes(tmp_path, [*base(), file_humaine(4, 3, CONF_ANNULE)])  # temoin
+    assert lire_demandes(tmp_path)[0].prouvee is True
+
+
+def test_mb2_un_message_en_file_porte_une_demande_a_sa_place(tmp_path):
+    lignes = [
+        *base(),
+        file_humaine(4, 3, CONF, source=uid(40)),
+        humain(5, 4, OUBLIE),
+        file_humaine(6, 5, [{"type": "text", "text": CONF_ANNULE}]),
+    ]
+    assert demandes(tmp_path, lignes) == [
+        "confidentiel",
+        "oubli",
+        "confidentiel_annule",
+    ]
+
+
+def test_mb2_un_message_en_file_revenu_en_ligne_garde_sa_premiere_place(tmp_path):
+    # Le meme message deux fois : son echo tardif ne defait pas l'annulation d'entre deux.
+    lignes = [
+        *base(),
+        file_humaine(4, 3, CONF, source=uid(6)),
+        humain(5, 4, CONF_ANNULE),
+        humain(6, 5, CONF),
+    ]
+    assert demandes(tmp_path, lignes) == ["confidentiel", "confidentiel_annule"]
+
+
+def test_mb2_la_meme_phrase_redite_compte_a_chaque_fois(tmp_path):
+    lignes = [
+        *base(),
+        humain(4, 3, CONF),
+        humain(5, 4, CONF_ANNULE),
+        humain(6, 5, CONF),
+    ]
+    assert demandes(tmp_path, lignes) == [
+        "confidentiel",
+        "confidentiel_annule",
+        "confidentiel",
+    ]
+
+
+def test_mb2_un_message_en_blocs_ou_a_image_porte_une_demande(tmp_path):
+    lignes = [
+        *base(),
+        humain(4, 3, [{"type": "text", "text": CONF}]),
+        humain(5, 4, [{"type": "text", "text": CONF_ANNULE}, IMAGE]),
+    ]
+    assert demandes(tmp_path, lignes) == ["confidentiel", "confidentiel_annule"]
+
+
+@pytest.mark.parametrize("champs", [["human"], ["human", "user"]], ids=len)
+def test_mb2_une_origine_ecrite_en_echappements_json_compte(tmp_path, champs):
+    # Le meme objet JSON, ecrit autrement : `\\u0068uman`.
+    brut = json.dumps(humain(4, 3, CONF)).encode()
+    for mot in champs:
+        echappe = "".join(f"\\u{ord(c):04x}" for c in mot).encode()
+        brut = brut.replace(b'"' + mot.encode() + b'"', b'"' + echappe + b'"')
+    assert b'"human"' not in brut
+    assert demandes(tmp_path, [*base(), brut]) == ["confidentiel"]
+
+
+def test_mb2_une_ligne_humaine_illisible_refuse_plutot_que_cacher(tmp_path):
+    # Elle peut porter une annulation, ou une demande : ne rien dire serait mentir.
+    brut = json.dumps(humain(5, 4, SECRET)).encode()[:-1]
+    lignes = [*base(), humain(4, 3, CONF), brut, humain(6, 5, "suite")]
+    assert refus_demandes(tmp_path, lignes) is C.JSON
+
+
+def test_mb2_fichier_absent_traverse(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        lire_demandes(tmp_path)
+
+
+def test_mb2_liens_refuses(tmp_path):
+    reel = ecrire(tmp_path, [*base(), humain(4, 3, OUBLIE)], session=uid(5))
+    chemin = tmp_path / f"{SESSION}.jsonl"
+    chemin.symlink_to(reel)
+    assert refus_demandes(tmp_path) is C.LIEN
+    chemin.unlink()
+    os.link(reel, chemin)
+    assert refus_demandes(tmp_path) is C.LIEN
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o666])
+def test_mb2_droits_ouverts_refuses(tmp_path, mode):
+    lignes = [*base(), humain(4, 3, OUBLIE)]
+    refus_demandes(tmp_path, lignes, mode=mode)
+
+
+def test_mb2_trop_gros_refuse_jamais_lu_en_partie(tmp_path, monkeypatch):
+    donnees = octets([humain(2, None, OUBLIE), sophia(3, 2, "x" * 500)])
+    with monkeypatch.context() as m:
+        m.setattr(mod, "TAILLE_MAX", len(donnees))
+        assert demandes(tmp_path, donnees) == ["oubli"]
+        m.setattr(mod, "TAILLE_MAX", len(donnees) - 1)
+        assert refus_demandes(tmp_path, donnees) is C.TAILLE
+    with monkeypatch.context() as m:
+        # La ligne trop longue n'est pas humaine : la borne vaut avant tout tri.
+        m.setattr(mod, "LIGNE_MAX", 500)
+        assert refus_demandes(tmp_path, donnees) is C.LIGNE
+    with monkeypatch.context() as m:
+        m.setattr(mod, "LIGNES_MAX", 1)
+        assert refus_demandes(tmp_path, donnees) is C.TAILLE
+
+
+@pytest.mark.parametrize(
+    ("projet", "session"),
+    [(-1, SESSION), (True, SESSION), (0, "../x"), (0, SESSION + "\n"), (0, None)],
+    ids=repr,
+)
+def test_mb2_arguments_invalides_refuses(projet, session):
+    with pytest.raises(TranscriptionIllisible) as e:
+        demandes_humaines(projet, session)
+    assert e.value.code is C.ENTREE
+
+
+def test_mb2_aucun_descripteur_laisse_ouvert(tmp_path):
+    gc.collect()  # voir le commentaire de tete
+    avant = fds()
+    demandes(tmp_path, [*base(), humain(4, 3, OUBLIE)])
+    refus_demandes(tmp_path, [*base(), humain(4, 3, OUBLIE) | {"isSidechain": True}])
+    assert fds() == avant
+
+
+# --- M-b2a, series 2 et 3 : ce qui est prouve (U1, U3) --------------------------------------
+
+
+def preuves(dossier, lignes):
+    """(demande, prouvee) de chaque demande, dans l'ordre du fichier."""
+    ecrire(dossier, lignes)
+    return [(d.demande.value, d.prouvee) for d in lire_demandes(dossier)]
+
+
+def recopiee(ligne, origine):
+    """La ligne telle que `/branch` la recopie (mesure VM du 2026-12-28)."""
+    marque = {"sessionId": origine, "messageUuid": ligne["uuid"]}
+    return ligne | {"forkedFrom": marque}
+
+
+def discussion():
+    """n4 oubli, n5 reponse, n6 annulation, n7 reponse."""
+    return [
+        *base(),
+        humain(4, 3, OUBLIE),
+        sophia(5, 4, "Elle sera effacee."),
+        humain(6, 5, OUBLI_ANNULE),
+        sophia(7, 6, "Elle ne le sera pas."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("suite", "annulation"),
+    [
+        ([], True),
+        ([last_prompt(uid(7))], True),
+        ([last_prompt(uid(5))], False),
+        ([last_prompt(uid(3))], False),
+        # Une ligne du moteur apres l'annonce ne la defait pas.
+        ([last_prompt(uid(5)), lg(8, 5, "system", subtype="x")], False),
+        # Un message la suit : la branche gardee est la sienne.
+        ([last_prompt(uid(5)), humain(8, 5, "suite")], False),
+        ([humain(8, 3, "suite")], False),
+        # Annonce d'une feuille inconnue : rien n'est garde, donc rien n'est prouve.
+        ([last_prompt(uid(99))], False),
+        # Lien rompu apres les demandes.
+        ([humain(8, 98, "suite")], False),
+    ],
+    ids=[
+        "sans_retour",
+        "annonce_sans_retour",
+        "avant_l_annulation",
+        "avant_l_oubli",
+        "puis_ligne_du_moteur",
+        "puis_message",
+        "branche_sans_annonce",
+        "feuille_inconnue",
+        "lien_rompu",
+    ],
+)
+def test_mb2_u1_seule_une_annulation_restee_dans_la_conversation_est_prouvee(
+    tmp_path, suite, annulation
+):
+    # L'oubli, retire ou non, ne prouve rien et n'a pas a le faire (serie 3).
+    lues = preuves(tmp_path, [*discussion(), *suite])
+    assert lues == [("oubli", False), ("oubli_annule", annulation)]
+    dites = lire_demandes(tmp_path)
+    assert demande_active((), dites) is (None if annulation else Demande.OUBLI)
+
+
+@pytest.mark.parametrize("n", [None, 4, 5])
+def test_mb2_u1_un_oubli_retire_ecarte_toujours(tmp_path, n):
+    suite = [] if n is None else [last_prompt(uid(n))]
+    lignes = [*base(), sophia(4, 3, "Oui"), humain(5, 4, OUBLIE), sophia(6, 5, "Bien")]
+    ecrire(tmp_path, [*lignes, *suite])
+    assert demande_active((), lire_demandes(tmp_path)) is Demande.OUBLI
+
+
+@pytest.mark.parametrize("texte", [CONF, CONF_ANNULE, OUBLIE, OUBLI_ANNULE])
+def test_mb2_une_demande_dit_l_uuid_de_son_message_que_ses_copies_gardent(
+    tmp_path, texte
+):
+    # `ligne` reconnait le meme message d'une copie a l'autre, et ne compte pas dans
+    # l'egalite de deux demandes.
+    for marquer in (lambda x: x, lambda x: recopiee(x, uid(50))):
+        lignes = [marquer(x) for x in [*base(), humain(4, 3, texte)]]
+        annule = texte in (CONF_ANNULE, OUBLI_ANNULE)
+        ((_, prouvee),) = preuves(tmp_path, lignes)
+        assert prouvee is annule
+        (lue,) = lire_demandes(tmp_path)
+        assert lue.ligne == uid(4)
+        assert lue == DemandeDatee(lue.demande, lue.instant, prouvee=annule)
+
+
+def panne_a_l_ouverture(monkeypatch, nom):
+    """`EIO` a l'ouverture de `nom` seul, les autres fichiers intacts."""
+    vrai = os.open
+
+    def ouvrir(chemin, *a, **k):
+        if chemin == nom:
+            raise OSError(errno.EIO, "panne")
+        return vrai(chemin, *a, **k)
+
+    monkeypatch.setattr(os, "open", ouvrir)

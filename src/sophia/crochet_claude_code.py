@@ -57,6 +57,14 @@ derniers echanges de la derniere conversation relisible, lus dans sa transcripti
 derriere `EN_TETE_REPRISE` (`_rendre_reprise`), ou une constante de `ECHECS_REPRISE`, echeance
 comprise (`main`) ; sa ligne est `debut_reprise`.
 
+`UserPromptSubmit`, au seul profil de Sophia, passe a chaque message de la personne, qu'il
+ne retient jamais : code 0 et stderr vide en toute issue. Un message ordinaire ne donne
+rien et n'ouvre pas le journal. Une demande sur la memoire (`demandes.reconnaitre`) donne
+une ligne `demande_memoire`, une autre pour chaque copie presente de la conversation
+(`/branch`), et une constante, qui dit au modele ce que le code a fait
+(`_message_soumis`) ; un message qui y ressemble, une constante sans ligne. Le texte du message n'est ni journalise ni rendu, son empreinte non
+plus.
+
 `StopFailure` remplace `Stop` quand le tour s'arrete sur une erreur de l'API ; il ne
 bloque rien et le moteur ignore sa sortie et son code (selon le cadrage expert du
 registre V0-2c, non verifie ici : mesure M-S1). Le crochet en fait une seule ligne
@@ -99,6 +107,10 @@ from sophia.journal import (
     ABSENT,
     APPELANT_PRINCIPAL,
     COMPTE_MAX,
+    DEMANDE_CONFIDENTIEL,
+    DEMANDE_CONFIDENTIEL_ANNULE,
+    DEMANDE_OUBLI,
+    DEMANDE_OUBLI_ANNULE,
     IDENTIFIANT,
     LIGNE_MAX,
     OUTIL,
@@ -156,6 +168,7 @@ ECHEC_OUTIL = "PostToolUseFailure"
 CHANGEMENT_CONFIG = "ConfigChange"
 DEBUT_SESSION = "SessionStart"
 ARRET_EN_ERREUR = "StopFailure"
+MESSAGE_SOUMIS = "UserPromptSubmit"
 EVENEMENTS: Mapping[str, Evenement] = {
     AVANT_OUTIL: Evenement.AVANT_OUTIL,
     DEMANDE_PERMISSION: Evenement.DEMANDE_PERMISSION,
@@ -164,9 +177,12 @@ EVENEMENTS: Mapping[str, Evenement] = {
     CHANGEMENT_CONFIG: Evenement.CHANGEMENT_CONFIG,
     DEBUT_SESSION: Evenement.DEBUT_SESSION,
     ARRET_EN_ERREUR: Evenement.ARRET_EN_ERREUR,
+    MESSAGE_SOUMIS: Evenement.DEMANDE_MEMOIRE,
 }
 # Evenements qui ne bloquent rien : code 0 en toute issue de `traiter`.
-_SANS_EFFET = frozenset({APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION, ARRET_EN_ERREUR})
+_SANS_EFFET = frozenset(
+    {APRES_OUTIL, ECHEC_OUTIL, DEBUT_SESSION, ARRET_EN_ERREUR, MESSAGE_SOUMIS}
+)
 
 TAILLE_MAX_ENTREE = 2**20
 # PostToolUse et PostToolUseFailure portent le resultat de l'outil, donc le contenu
@@ -310,13 +326,21 @@ MENTION_EFFACEE = "conversation effacee par /clear, aucun extrait\n"
 # importee : ce module charge le lanceur, que le crochet ne doit pas payer.
 FUSEAU_REPRISE = "Europe/Brussels"
 # `source` d'un `SessionStart` qui ne recoit pas d'extrait : le contexte est deja la,
-# ou la personne a demande une page blanche (decision M8). Toute autre en recoit un.
-SOURCES_SANS_REPRISE = frozenset({"resume", "compact", "clear"})
-# Sessions relues au plus avant d'en trouver une avec un tour humain. Choisi, non mesure.
+# ou la personne a demande une page blanche (decision M8). `fork` (`/branch`) : la copie
+# porte deja tout le contexte (mesure VM du 2026-12-28, moteur 2.1.322, registre
+# `sophia-memoire-auto`, U4). Toute autre en recoit un.
+SOURCES_SANS_REPRISE = frozenset({"resume", "compact", "clear", "fork"})
+# Sessions sans extrait a rendre (`passees`) au plus, avant d'abandonner. Une conversation
+# ecartee (confidentielle, a oublier, ou oubliee) n'en consomme pas. Choisi, non mesure.
 ESSAIS_REPRISE = 8
-# Attente du verrou partage du journal a chacune des deux lectures : l'alarme de
-# `ECHEANCE_S` y est differee (`journal._verrouiller_partage`), les deux ensemble
-# doivent donc laisser du temps a la lecture. Choisie, non mesuree.
+# Sessions non oubliees examinees au plus, ecartees comprises : chacune coute une lecture
+# de sa transcription (`Familles.ecart`), et le parcours ne doit pas croitre avec le
+# journal. `ECHEANCE_S` le borne aussi en temps. Choisi, non mesure.
+EXAMENS_REPRISE = 64
+# Attente du verrou partage du journal a chacune des lectures, deux ou, si une autre
+# session a ecrit entre-temps, trois : l'alarme de `ECHEANCE_S` y est differee
+# (`journal._verrouiller_partage`), ensemble elles doivent donc laisser du temps a la
+# lecture. Choisie, non mesuree.
 ATTENTE_REPRISE_S = 0.5
 # Octets du journal relus juste avant l'injection : les lignes ecrites pendant la
 # lecture de la transcription. Au-dela, le journal est dit indisponible.
@@ -368,6 +392,119 @@ ECHECS_REPRISE: Mapping[Motif | MotifInterne, str] = MappingProxyType(
     }
 )
 
+# Attente du verrou du journal pour la ligne d'une demande : sous `ECHEANCE_S`, pour que
+# l'echec se dise (`DEMANDE_NON_ENREGISTREE`) au lieu de se taire. Choisie, non mesuree.
+ATTENTE_DEMANDE_S = 1.0
+# Une demande s'ecrit aussi au nom de chaque copie presente (`_marquer_copies`), sous la
+# meme `ECHEANCE_S` ; ces deux instants se comptent depuis la reception du message. Jusqu'au
+# premier, les transcriptions sont lues pour trouver les copies : une demi-seconde y reste
+# meme si le verrou du journal a pris toute `ATTENTE_DEMANDE_S`. Mesure locale du
+# 2026-12-28, cache chaud, tout le processus compris : 500 Mio de transcriptions en 0,8 s ;
+# 1 500 Mio ne tiennent pas, et l'annonce ne promet que la conversation. Jusqu'au second,
+# les lignes s'ecrivent ; le reste va a la sortie. Choisis ; VM non mesuree.
+FIN_LECTURE_COPIES_S = 1.5
+FIN_LIGNES_COPIES_S = 1.8
+# Copies marquees au plus. Au-dela, l'annonce ne promet que la conversation. Choisi.
+COPIES_MARQUEES_MAX = 16
+# Ce qu'injecte une demande que le journal a prise, par `mode` de sa ligne
+# (`demandes.Demande`) : ensemble ferme, ASCII. La seule source d'ou Sophia peut dire
+# qu'une demande est appliquee (prompt `sophia.md`). Le crochet ne sait pas si le message
+# est une suggestion acceptee, qui ne leve ni n'efface rien (`transcription_claude_code`) :
+# les trois annonces concernees le disent. Rendue seulement si chaque copie presente a sa
+# ligne (`_marquer_copies`) ; sinon `ANNONCES_DEMANDE_SEULE`.
+ANNONCES_DEMANDE: Mapping[str, str] = MappingProxyType(
+    {
+        DEMANDE_CONFIDENTIEL: (
+            "Annonce du code : mode confidentiel enregistre. Toute cette conversation, ce"
+            " qui precede compris, et toutes ses copies (/branch) ne seront ni resumees ni"
+            " reprises dans une autre ; une copie faite plus tard non plus, sauf si les"
+            " conversations dont elle vient ne sont plus sur la machine. Un retour en arriere"
+            " ne le defait pas. Pour annuler, dans n'importe laquelle, phrase a envoyer"
+            " seule : annule le mode confidentiel\n"
+        ),
+        DEMANDE_CONFIDENTIEL_ANNULE: (
+            "Annonce du code : fin du mode confidentiel enregistree, pour cette"
+            " conversation et toutes ses copies (/branch). Ce qui precede compris, elles"
+            " peuvent de nouveau etre memorisees, sauf si l'oubli de l'une d'elles est"
+            " demande ou deja execute, ou si l'une d'elles a ete ouverte sans memoire. Une"
+            " suggestion acceptee ne suffit pas : la phrase doit etre tapee. Si cette"
+            " conversation disparait de la machine, ses copies peuvent redevenir"
+            " confidentielles : renvoyer la phrase dans l'une d'elles.\n"
+        ),
+        DEMANDE_OUBLI: (
+            "Annonce du code : oubli de cette conversation enregistre. Elle et toutes ses"
+            " copies (/branch) ne seront ni resumees ni reprises dans une autre ; une copie"
+            " faite plus tard non plus, sauf si les conversations dont elle vient ne sont"
+            " plus sur la machine. Elle sera"
+            " effacee definitivement a la prochaine ouverture si cette phrase, tapee et sans"
+            " image, est le dernier message ici, si aucun outil n'est utilise ensuite et si"
+            " la conversation n'a pas de copie ; sinon elle sera seulement ecartee. Un retour"
+            " en arriere n'y renonce pas. Une seule phrase y renonce, a envoyer seule :"
+            " annule l'oubli\n"
+        ),
+        DEMANDE_OUBLI_ANNULE: (
+            "Annonce du code : annulation de l'oubli enregistree, pour cette conversation et"
+            " toutes ses copies (/branch). Cette demande n'effacera rien ; un oubli deja"
+            " execute, lui, ne se defait pas. Si le mode confidentiel est actif, il le"
+            " reste. Une suggestion acceptee ne suffit pas pour qu'elles soient de nouveau"
+            " memorisees : la phrase doit etre tapee. Si cette conversation disparait de la"
+            " machine, ses copies peuvent etre de nouveau ecartees : renvoyer la phrase dans"
+            " l'une d'elles.\n"
+        ),
+    }
+)
+# Les memes quand ses copies n'ont pas toutes pu etre cherchees et marquees : elles ne
+# promettent que la conversation.
+_COPIES_NON_VERIFIEES = (
+    " Le code n'a pas pu verifier toutes ses copies (/branch) eventuelles : ne rien"
+    " promettre pour elles, et y renvoyer la phrase s'il y en a."
+)
+ANNONCES_DEMANDE_SEULE: Mapping[str, str] = MappingProxyType(
+    {
+        DEMANDE_CONFIDENTIEL: (
+            "Annonce du code : mode confidentiel enregistre pour cette conversation. Tout ce"
+            " qu'elle contient, ce qui precede compris, ne sera ni resume ni repris dans une"
+            f" autre. Un retour en arriere ne le defait pas.{_COPIES_NON_VERIFIEES} Pour"
+            " annuler, phrase a envoyer seule : annule le mode confidentiel\n"
+        ),
+        DEMANDE_CONFIDENTIEL_ANNULE: (
+            "Annonce du code : fin du mode confidentiel enregistree pour cette conversation."
+            " Ce qui precede compris, elle peut de nouveau etre memorisee, sauf si son oubli"
+            " ou celui d'une copie est demande ou deja execute, si elle ou une copie a ete"
+            " ouverte sans memoire, ou si une copie a redemande le mode confidentiel. Une"
+            " suggestion acceptee ne suffit pas : la phrase doit etre tapee."
+            f"{_COPIES_NON_VERIFIEES}\n"
+        ),
+        DEMANDE_OUBLI: (
+            "Annonce du code : oubli de cette conversation enregistre. Elle ne sera ni"
+            " resumee ni reprise dans une autre. Elle sera effacee definitivement a la"
+            " prochaine ouverture si cette phrase, tapee et sans image, est le dernier"
+            " message ici, si aucun outil n'est utilise ensuite et si la conversation n'a"
+            " pas de copie ; sinon elle sera seulement ecartee. Un retour en arriere n'y"
+            f" renonce pas.{_COPIES_NON_VERIFIEES} Une seule phrase renonce a l'oubli, a"
+            " envoyer seule : annule l'oubli\n"
+        ),
+        DEMANDE_OUBLI_ANNULE: (
+            "Annonce du code : annulation de l'oubli enregistree pour cette conversation."
+            " Cette demande n'effacera rien ; un oubli deja execute, lui, ne se defait pas."
+            " Si le mode confidentiel est actif, il le reste. Une suggestion acceptee ne"
+            " suffit pas pour qu'elle soit de nouveau memorisee : la phrase doit etre"
+            f" tapee.{_COPIES_NON_VERIFIEES}\n"
+        ),
+    }
+)
+DEMANDE_NON_ENREGISTREE = (
+    "Annonce du code : demande sur la memoire reconnue, non enregistree ; elle sera relue"
+    " dans la conversation.\n"
+)
+DEMANDE_APPROCHANTE = (
+    "Annonce du code : ce message ressemble a une demande sur la memoire de la"
+    " conversation, mais n'en est pas une que le code reconnaisse : ce message n'a rien"
+    " change ; une demande deja enregistree reste en vigueur. Si c'en est une, le dire et"
+    " donner la phrase exacte, a envoyer seule : mode confidentiel | annule le mode confidentiel |"
+    " oublie cette conversation | annule l'oubli\n"
+)
+
 REFUS = "sophia: refus"
 # PermissionRequest n'honore pas le code 2 : le refus passe par la decision JSON.
 REFUS_PERMISSION = (
@@ -391,8 +528,9 @@ def _refus(motif: Motif | MotifInterne | None) -> Issue:
 
 
 def _issue_en_echec(evenement: str, motif: Motif | None = None) -> Issue:
-    """Ce que rend un echec interne : le refus propre a l'evenement. `SessionStart`
-    et `StopFailure` ne bloquent rien : rien n'est injecte ni ecrit."""
+    """Ce que rend un echec interne : le refus propre a l'evenement. `SessionStart`,
+    `StopFailure` et `UserPromptSubmit` ne bloquent rien : rien n'est injecte ni
+    ecrit."""
     if evenement == DEMANDE_PERMISSION:
         return Issue(0, REFUS_PERMISSION, "")
     if evenement in _SANS_EFFET:
@@ -574,7 +712,9 @@ def _journaliser_erreur(
     est souvent celle de cet `horodater` (`traiter`), et sa ligne ne doit pas
     manquer pour lui.
     """
-    if evenement not in EVENEMENTS:
+    # `MESSAGE_SOUMIS` : aucune ligne ne dit qu'une demande manque, la conversation la
+    # porte ; et le journal ne s'ouvre pas pour un message ordinaire.
+    if evenement not in EVENEMENTS or evenement == MESSAGE_SOUMIS:
         return
     if evenement in _SANS_EFFET:
         verdict, classe = Constat.CONSTATE, SansObjet.SANS_OBJET
@@ -705,6 +845,8 @@ def traiter(
     sans `sorties` ni `memoire`.
     StopFailure : voir `_arret_en_erreur` ; `PERMIS` en toute issue, `document`
     admis comme ailleurs et sans effet.
+    UserPromptSubmit : voir `_message_soumis` ; code 0 en toute issue, et aucune ligne
+    `ERREUR_INTERNE`.
     `horodater` donne le `t` de chaque ligne, appele une fois par ligne construite
     (`horodatage_courant` ; un autre ne sert qu'aux bancs). La ligne de la decision,
     du constat ou du SessionStart rendu prend sa valeur telle quelle : s'il leve
@@ -772,6 +914,10 @@ def traiter(
             raise ValueError("sorties hors de SessionStart")
         if evenement == ARRET_EN_ERREUR:
             return _arret_en_erreur(
+                entree, journal, principal, lire_attributs, horodater
+            )
+        if evenement == MESSAGE_SOUMIS:
+            return _message_soumis(
                 entree, journal, principal, lire_attributs, horodater
             )
         return _traiter(
@@ -975,6 +1121,136 @@ def _arret_en_erreur(
     return PERMIS
 
 
+def _message_soumis(
+    entree: bytes,
+    journal: Path,
+    principal: str,
+    lire_attributs: LireAttributs,
+    horodater: Horodateur,
+) -> Issue:
+    """Un message envoye a Sophia : `PERMIS` s'il ne demande rien sur la memoire.
+
+    Demande reconnue (`demandes.reconnaitre`) : une ligne `demande_memoire`, la premiere ;
+    puis une pour chaque copie presente (`_marquer_copies`), et la constante de
+    `ANNONCES_DEMANDE`, ou celle de `ANNONCES_DEMANDE_SEULE` si toutes n'ont pas pu etre
+    marquees, echeance comprise. La premiere ligne non prise, quelle qu'en soit la cause :
+    `DEMANDE_NON_ENREGISTREE`, sans rien de plus. Demande approchante : `DEMANDE_APPROCHANTE`, sans ligne.
+    Rien pour une entree hors forme (meme controle que les autres evenements) ou trop
+    grande, un appelant autre que le fil principal, un autre profil que celui de Sophia ;
+    une echeance avant la fin de la premiere ligne ne rend rien non plus (`main`).
+
+    L'entree ne dit pas d'ou vient le message (mesure V2 du 2026-12-28, registre
+    `sophia-memoire-auto-contrat-mb`, §12) : la ligne n'est donc qu'une intention, et un
+    message qui ne vient pas de la personne peut ecarter une conversation, jamais la
+    faire effacer (amendement A4). Residu : l'ecriture en echec apres son `write`
+    (`journal.ecrire`) laisse une ligne que la constante dit non enregistree.
+
+    Import ici : les autres evenements ne paient pas ce module.
+    """
+    debut = time.monotonic()
+    if principal != AGENT_PRINCIPAL:
+        return PERMIS
+    try:
+        donnees = decoder_strict(entree, borne_entree(MESSAGE_SOUMIS))
+    except SortieRejetee:
+        return PERMIS
+    if (
+        type(donnees) is not dict
+        or donnees.get("hook_event_name") != MESSAGE_SOUMIS
+        or type(donnees.get("prompt")) is not str
+        or _cle_de_controle(donnees)
+        or not _appelant(donnees, principal).principal
+    ):
+        return PERMIS
+    from sophia.demandes import approchante, reconnaitre
+
+    demande = reconnaitre(donnees["prompt"])
+    if demande is None:
+        if not approchante(donnees["prompt"]):
+            return PERMIS
+        return Issue(0, injection(DEMANDE_APPROCHANTE, MESSAGE_SOUMIS), "")
+    try:
+        ligne = Entree(
+            evenement=Evenement.DEMANDE_MEMOIRE,
+            session=donnees.get("session_id"),
+            principal=principal,
+            appelant=APPELANT_PRINCIPAL,
+            outil=ABSENT,
+            classe=SansObjet.SANS_OBJET,
+            verdict=Constat.CONSTATE,
+            motif=None,
+            mode=demande.value,
+            empreinte_entree=ABSENT,
+            tool_use_id=ABSENT,
+            t=horodater(),
+        )
+        ecrire(journal, ligne, lire_attributs=lire_attributs, attente=ATTENTE_DEMANDE_S)
+    except Exception:  # noqa: BLE001 - journal, horloge ou session hors grammaire.
+        return Issue(0, injection(DEMANDE_NON_ENREGISTREE, MESSAGE_SOUMIS), "")
+    try:
+        toutes = _marquer_copies(
+            donnees.get("transcript_path"), ligne, journal, lire_attributs, debut
+        )
+    except Exception, _Echeance:  # noqa: BLE001 - la demande est prise, le dire.
+        toutes = False
+    annonces = ANNONCES_DEMANDE if toutes else ANNONCES_DEMANDE_SEULE
+    return Issue(0, injection(annonces[demande.value], MESSAGE_SOUMIS), "")
+
+
+def _marquer_copies(
+    transcription: object,
+    ligne: Entree,
+    journal: Path,
+    lire_attributs: LireAttributs,
+    debut: float,
+) -> bool:
+    """Ecrit `ligne`, deja prise pour sa session, au nom de chaque copie presente de la
+    conversation (`transcription_claude_code.Familles.copies_presentes`) ; vrai si aucune
+    n'a pu manquer. Seuls les fichiers disent quelles conversations sont copies l'une de
+    l'autre, et le moteur les retire avec le temps : notee au nom de chacune, une demande
+    leur survit.
+
+    `transcription` : le `transcript_path` de l'entree, sous le repertoire `projects/<cwd>`
+    du moteur (registre `sophia-mesures-vm`). S'il ne nomme pas le fichier de la session,
+    rien n'est ecrit ; si ce fichier n'est pas encore la (premier message), rien n'est
+    promis. Une copie dont le fichier n'est pas dans ce repertoire n'a pas de ligne. Au plus
+    `COPIES_MARQUEES_MAX` lignes, avant `FIN_LIGNES_COPIES_S` depuis `debut` ; la premiere
+    en echec arrete tout. Meme `t` que `ligne` : c'est ce qui les en dit issues
+    (`demandes.demandes_du_journal`). Ce que levent le repertoire, le journal et l'alarme
+    traverse."""
+    if type(transcription) is not str:
+        return False
+    chemin = Path(transcription)
+    if not chemin.is_absolute() or chemin.name != f"{ligne.session}.jsonl":
+        return False
+    from sophia.demandes import EtatMemoire
+    from sophia.transcription_claude_code import Familles
+
+    repertoire = ouvrir_repertoire(chemin.parent)
+    try:
+        etat = os.fstat(repertoire)
+        if etat.st_uid != os.geteuid() or etat.st_mode & ECRITURE_TIERCE:
+            return False
+        copies, toutes = Familles(
+            repertoire,
+            EtatMemoire((), frozenset(), frozenset()),
+            echeance=debut + FIN_LECTURE_COPIES_S,
+        ).copies_presentes(ligne.session)
+    finally:
+        os.close(repertoire)
+    for copie in sorted(copies)[:COPIES_MARQUEES_MAX]:
+        reste = debut + FIN_LIGNES_COPIES_S - time.monotonic()
+        if reste <= 0:
+            return False
+        ecrire(
+            journal,
+            replace(ligne, session=copie),
+            lire_attributs=lire_attributs,
+            attente=reste,
+        )
+    return toutes and len(copies) <= COPIES_MARQUEES_MAX
+
+
 def _entree_session(
     donnees: Mapping[str, object],
     principal: str,
@@ -1007,12 +1283,12 @@ def _entree_session(
     )
 
 
-def injection(texte: str) -> str:
-    """La seule chose qu'un debut de session ecrit sur stdout : une ligne, l'objet
-    qui porte `texte` en `additionalContext`, ASCII."""
+def injection(texte: str, evenement: str = DEBUT_SESSION) -> str:
+    """La seule chose qu'un debut de session, ou un message soumis, ecrit sur stdout :
+    une ligne, l'objet qui porte `texte` en `additionalContext`, ASCII."""
     sortie = {
         "hookSpecificOutput": {
-            "hookEventName": DEBUT_SESSION,
+            "hookEventName": evenement,
             "additionalContext": texte,
         }
     }
@@ -1408,9 +1684,16 @@ def _rendre_reprise(
     Candidates : les sessions ouvertes sous `--memoire` d'apres le journal
     (`journal.sessions_sous_memoire` : jamais une session `--sans-memoire`, meme pour
     une seule de ses ouvertures, ni un moteur lance a la main), non oubliees, `courante` exclue, la plus recemment
-    ouverte d'abord. Sans transcription (session fermee avant tout message) ou sans
-    tour humain, on passe a la precedente, au plus `ESSAIS_REPRISE` lues ; aucune :
-    un extrait sans tour. Une transcription refusee ne se passe pas, elle se dit : ce
+    ouverte d'abord. Une conversation ecartee (`transcription_claude_code.Familles.ecart` :
+    confidentialite ou oubli demandes, au journal ou dans la conversation, sans etre
+    annules ; ou copie d'une session qui l'est, est oubliee ou fut ouverte sans memoire)
+    est passee comme une oubliee : ni lue plus avant, ni comptee dans `passees` ni dans
+    `ESSAIS_REPRISE`, et sans que son refus se dise. Des que le journal porte une demande,
+    un oubli ou une session sans memoire, toutes les transcriptions du repertoire sont
+    parcourues pour reunir les copies, sans autre borne que `ECHEANCE_S`. Sans transcription
+    (session fermee avant tout message) ou sans tour humain, on passe a la precedente, au
+    plus `ESSAIS_REPRISE` fois et `EXAMENS_REPRISE` sessions examinees ; aucune : un
+    extrait sans tour. Une transcription refusee ne se passe pas, elle se dit : ce
     que leve `lire_transcription` traverse. De meme, sans tour humain mais avec des
     lacunes, ou un message humain a pu se perdre. Sans tour humain ni lacune, mais
     ouverte par `/clear` (`Transcription.effacee`), la session arrete la recherche : un
@@ -1423,17 +1706,21 @@ def _rendre_reprise(
 
     L'oubli : la liste vient du journal, toute sa chaine verifiee, et les lignes
     ecrites depuis sont relues une fois le texte pret ; une session oubliee entre les
-    deux est ecartee comme les autres. Reste la fenetre entre cette relecture et
+    deux, ouverte sans memoire, ou sur la memoire de laquelle une demande est arrivee,
+    annulation comprise, est ecartee comme les autres, ses copies aussi. Le journal n'est
+    relu en entier pour cela que si une ligne ecrite entre-temps n'est pas de `courante`. Reste la fenetre entre cette relecture et
     l'ecriture. Leve `JournalIndisponible`, `JournalAltere`, `TranscriptionIllisible`,
     `OSError`.
 
     Import ici, comme `_rendre_memoire` : seul ce debut de session lit une
     transcription.
     """
+    from sophia.demandes import EtatMemoire
     from sophia.masquage import masquer
     from sophia.transcription_claude_code import (
         ROLE_UTILISATEUR,
         CodeTranscription,
+        Familles,
         TranscriptionIllisible,
         lire_transcription,
     )
@@ -1441,8 +1728,14 @@ def _rendre_reprise(
     # Sans elle, la session qui s'ouvre ne pourrait pas etre exclue.
     if type(courante) is not str or SESSION_COMPLETE.fullmatch(courante) is None:
         raise ValueError("session courante hors grammaire")
+    lignes: list[Entree] = []
+    sans_memoire: set[str] = set()
     ouvertes, oubliees, repere = sessions_sous_memoire(
-        journal, lire_attributs=lire_attributs, attente=ATTENTE_REPRISE_S
+        journal,
+        lire_attributs=lire_attributs,
+        attente=ATTENTE_REPRISE_S,
+        voir_demande=lignes.append,
+        voir_sans_memoire=sans_memoire.add,
     )
     candidates = [s for s in ouvertes if s != courante and s not in oubliees]
     if not candidates:
@@ -1453,8 +1746,15 @@ def _rendre_reprise(
         etat = os.fstat(repertoire)
         if etat.st_uid != os.geteuid() or etat.st_mode & ECRITURE_TIERCE:
             raise PermissionError("repertoire des transcriptions non prive")
-        for session in candidates[:ESSAIS_REPRISE]:
+        memoire = EtatMemoire(tuple(lignes), oubliees, frozenset(sans_memoire))
+        familles = Familles(repertoire, memoire)
+        for session in candidates[:EXAMENS_REPRISE]:
+            # Seules les sessions comptees dans `passees` consomment un essai.
+            if passees == ESSAIS_REPRISE:
+                break
             try:
+                if familles.ecart(session) is not None:
+                    continue
                 transcription = lire_transcription(repertoire, session)
             except FileNotFoundError:
                 passees += 1
@@ -1483,10 +1783,26 @@ def _rendre_reprise(
                 lire_attributs=lire_attributs,
                 attente=ATTENTE_REPRISE_S,
             )
-            if not any(
-                ligne.evenement is Evenement.OUBLI and ligne.session == session
+            touchees = {
+                ligne.session
                 for ligne in recentes
-            ):
+                if ligne.evenement in (Evenement.OUBLI, Evenement.DEMANDE_MEMOIRE)
+            }
+            if any(ligne.session != courante for ligne in recentes):
+                # Une ligne `ouverture` n'a pas de session : elle en fait partie.
+                depuis: set[str] = set()
+                sessions_sous_memoire(
+                    journal,
+                    lire_attributs=lire_attributs,
+                    attente=ATTENTE_REPRISE_S,
+                    voir_sans_memoire=depuis.add,
+                )
+                touchees |= depuis - sans_memoire
+            if not touchees:
+                return rendu
+            # Relues : une copie a pu naitre depuis.
+            familles = Familles(repertoire, memoire)
+            if touchees.isdisjoint(familles.famille(session)):
                 return rendu
     finally:
         os.close(repertoire)
@@ -1817,12 +2133,12 @@ def _journal_sans_principal(argv: Sequence[str]) -> Path | None:
 
     Seule cette forme exacte nomme un journal sans principal : une session lancee sur
     un `settings.json` d'avant le deploiement. Tout autre argv malforme n'en nomme
-    aucun, et rien ne s'ecrit. `SessionStart` et `StopFailure`, rendus apres
-    `--principal`, n'ont pas cette forme : ils n'en nomment aucun.
+    aucun, et rien ne s'ecrit. `SessionStart`, `StopFailure` et `UserPromptSubmit`, rendus
+    apres `--principal`, n'ont pas cette forme : ils n'en nomment aucun.
     """
     if (
         len(argv) != 5
-        or argv[0] in (DEBUT_SESSION, ARRET_EN_ERREUR)
+        or argv[0] in (DEBUT_SESSION, ARRET_EN_ERREUR, MESSAGE_SOUMIS)
         or argv[1] != "--execution"
         or argv[3] != "--journal"
     ):
@@ -1857,7 +2173,7 @@ def _ecrire_d_un_coup(texte: str) -> None:
 
 
 def _sortir(issue: Issue, *, bloquant: bool = False) -> int:
-    """Ecrit l'issue. `bloquant` (SessionStart) : stdout par `_ecrire_d_un_coup`."""
+    """Ecrit l'issue. `bloquant` (SessionStart, UserPromptSubmit) : stdout par `_ecrire_d_un_coup`."""
     if bloquant:
         _ecrire_d_un_coup(issue.stdout)
     else:
@@ -1979,8 +2295,8 @@ def main(
     et `KeyboardInterrupt` compris, donne le refus de l'evenement, sans trace : un
     `SystemExit(0)` venu d'un module importe ne vaut pas permis, et son texte ne sort
     pas. Si la sortie elle-meme echoue (descripteur 1 ferme au lancement ; un tube sans
-    lecteur avec une sortie vide ne fait aucun appel d'ecriture et rend 0), le code est 0 pour `SessionStart` et
-    `StopFailure`, 2 pour tout autre evenement (`PostToolUse` compris), et rien
+    lecteur avec une sortie vide ne fait aucun appel d'ecriture et rend 0), le code est 0 pour `SessionStart`,
+    `StopFailure` et `UserPromptSubmit`, 2 pour tout autre evenement (`PostToolUse` compris), et rien
     d'autre ne s'ecrit :
     sur un tube sans lecteur (stdout ou stderr), les deux descripteurs sont detournes
     vers `os.devnull`, pour que le flush final ne leve pas (ce flush a lieu sous un
@@ -1989,11 +2305,11 @@ def main(
     ferme au lancement, le flux Python vaut `None` (mesure : `python3 -c 'import sys; print(repr(sys.stdout), file=sys.stderr)' >&-` donne
     `None`, Python 3.14.7) et il n'y a rien
     a detourner. Le code rendu est donc celui de l'issue (0 : permis, constat ou refus
-    en JSON ; 2 : refus), ou, si la sortie echoue, 0 ou 2 comme ci-dessus. `SessionStart` et `StopFailure`,
-    qui ne bloquent rien, rendent 0 en toute issue, rien sur stdout sinon l'objet de `injection`, et rien
+    en JSON ; 2 : refus), ou, si la sortie echoue, 0 ou 2 comme ci-dessus. `SessionStart`, `StopFailure` et
+    `UserPromptSubmit`, qui ne bloquent rien, rendent 0 en toute issue, rien sur stdout sinon l'objet de `injection`, et rien
     sur stderr : une echeance ou une exception y donne une sortie vide
     (`_issue_en_echec`), ou sous `--reprise` une constante (`_issue_sans_calcul`). Sur
-    `SessionStart`, l'objet part en un seul `write` bloquant d'au plus `PIPE_BUF`
+    `SessionStart` et `UserPromptSubmit`, l'objet part en un seul `write` bloquant d'au plus `PIPE_BUF`
     octets (`_ecrire_d_un_coup`) : sur un tube, il arrive entier ou pas du tout,
     signal et mise a mort compris (sonde ka1_atomique) ; ecriture partielle ou
     exception : le code 0, rien de plus. `lire_attributs` (lecture reelle de l'attribut append-only du
@@ -2014,10 +2330,10 @@ def main(
     except BaseException:  # noqa: BLE001 - echec ferme : refus, sans trace.
         issue = _issue_sans_calcul(argv)
     try:
-        return _sortir(issue, bloquant=evenement == DEBUT_SESSION)
+        return _sortir(issue, bloquant=evenement in (DEBUT_SESSION, MESSAGE_SOUMIS))
     except BaseException:  # noqa: BLE001 - sortie perdue : reste le code de refus.
         _stdout_perdu()
-        return 0 if evenement in {DEBUT_SESSION, ARRET_EN_ERREUR} else 2
+        return 0 if evenement in {DEBUT_SESSION, ARRET_EN_ERREUR, MESSAGE_SOUMIS} else 2
 
 
 if __name__ == "__main__":

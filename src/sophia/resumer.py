@@ -13,8 +13,9 @@ transcription et le resumeur, deux adaptateurs du moteur, comme `reprise` compos
 le Lecteur.
 
 Sequence, une fois, sans relance (registre `sophia-v0-3`, cadrage expert V0-3d2
-§1) : la liste d'oubli est lue au journal (`journal.sessions_oubliees`, dont le
-`Repere` est garde) ; une session oubliee s'arrete la. Puis le jour a Bruxelles et
+§1) : la liste d'oubli est lue au journal (`journal.sessions_sous_memoire`, dont le
+`Repere` est garde, avec les demandes de la personne sur la memoire, `demande_memoire`, et
+les sessions ouvertes sans memoire) ; une session oubliee s'arrete la. Puis le jour a Bruxelles et
 la memoire (`souvenirs.souvenir_present`, au meme jour) : un souvenir de la session
 que la relecture rendrait se compare, la transcription lue, a ce qu'elle couvre
 (`souvenirs.refus_de_remplacement`, contrat M-b, §2.3) : a jour, tout s'arrete la (3) ;
@@ -31,8 +32,12 @@ commande (docs/EXPLOITATION.md §3.14). Hors de ce controle, `LECTURES_MAX` et
 `False` ou un `CodeIllisible` est un refus (1, `memoire valeur inattendue, rien
 n'est resume`), jamais `interrompu`. Puis le config dir, ouvert sans suivre de
 lien, au compte, ferme en ecriture au groupe et aux autres, sans `CLAUDE.md` ; la transcription
-`projects/<encodage>/<session>.jsonl`, relative a lui
-(`transcription_claude_code.lire_transcription`) ; si elle a des lacunes, leur nombre
+`projects/<encodage>/<session>.jsonl`, relative a lui : d'abord ce qui l'ecarte
+(`transcription_claude_code.Familles.ecart`), elle ou une copie d'elle (`/branch`) :
+oubliee (4, `session oubliee`), ouverte sans memoire (5, `session sans memoire`), ou dont
+la personne a demande l'oubli (4, `oubli demande`) ou la confidentialite (5, `session
+confidentielle`) sans l'annuler. Si la transcription manque ou est refusee, le journal
+decide ; s'il porte une annulation, c'est le refus de la transcription qui est dit. Puis ses tours (`lire_transcription`) ; si elle a des lacunes, leur nombre
 est dit sur stderr (`transcription lacunes <n>`) et le resume continue. Un premier
 message date apres le jour a Bruxelles s'arrete la (1, `transcription futur, rien n'est
 resume`) : le souvenir en prendrait la date, que l'ecriture refuserait (`FUTUR`) apres
@@ -44,9 +49,8 @@ separaient (contrat M-b, §2.2). Puis le resume
 jusqu'a `DELAI_RESUMEUR_S`. Puis, et seulement la, le verrou de la memoire
 (`souvenirs.verrouiller_memoire`, `ATTENTE_MEMOIRE_S` au plus), et sous lui : le
 journal relu depuis le `Repere` (`journal.relire_depuis`, au plus
-`FENETRE_OUBLI_MAX` octets), une session oubliee pendant le resume, ou dont la
-personne a demande l'oubli ou la confidentialite sans l'annuler (`demande_memoire`),
-s'arretant la,
+`FENETRE_OUBLI_MAX` octets), puis en entier s'il a une ligne de plus, une session oubliee pendant le resume, ou que quelque chose
+ecarte desormais (memes regle et codes, transcriptions relues), s'arretant la,
 la memoire exigee encore la meme que celle verrouillee, le jour a Bruxelles, et
 l'ecriture (`souvenirs.ecrire_souvenir`, ou `souvenirs.remplacer_souvenir` si un
 souvenir de la session est la, ecrit pendant le resume compris). Le verrou est rendu avant tout message.
@@ -56,7 +60,9 @@ relecture attend que l'ecriture soit faite, puis trouve le souvenir et le retire
 
 Aucune ligne n'est ecrite au journal (decision Q-E). Tout refus apres l'appel au
 modele perd le resume deja paye, et stderr le dit (`resume perdu`) : sous verrou,
-`session oubliee` (4) et `souvenir deja a jour` (3) comme les autres, pour ne pas
+`session oubliee`, `oubli demande` (4), `session confidentielle`, `session sans memoire`
+(5) et `souvenir deja a
+jour` (3) comme les autres, pour ne pas
 se confondre avec les memes refus des etapes 2 et 3, qui precedent l'appel ; de
 meme `fuseau [<ERRNO>]`, sans suite a l'etape 3, `, resume perdu` a l'etape 8. Sauf
 les issues listees plus bas, ou le souvenir a ete publie avant le refus. Sous
@@ -98,9 +104,9 @@ lecture de la transcription et avant tout appel au modele, rien ecrit ; 2,
 arguments invalides, rien lu ; 3, souvenir deja a jour (la relecture le rendrait, et il
 couvre jusqu'au dernier apport ; present mais ecarte, c'est 1) ; 4, session oubliee,
 meme si un souvenir de la session est present, ecarte ou non (la liste d'oubli est lue
-avant), ou oubli demande par la personne pendant le resume (`oubli demande, resume
-perdu`) ; une confidentialite demandee pendant le resume rend 1 (`session
-confidentielle, resume perdu`).
+avant), ou oubli demande par la personne et non annule ; 5, conversation confidentielle ou
+ouverte sans memoire ; 4 et 5 valent aussi pour toutes les copies d'une conversation,
+rien de paye si la demande precede le resume, `resume perdu` sinon.
 stderr : un message fixe `sophia-resumer : ...`, un code ferme et le nom d'un errno
 au plus ; jamais un chemin, ni l'identifiant recu, ni le texte d'une exception, ni
 un contenu de la transcription ou du modele.
@@ -112,7 +118,7 @@ import errno
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date as Date
 from datetime import datetime, tzinfo
@@ -120,6 +126,7 @@ from pathlib import Path
 from typing import NoReturn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sophia.demandes import EtatMemoire
 from sophia.depot import (
     _Analyseur,
     _annoncer,
@@ -130,17 +137,13 @@ from sophia.depot import (
 )
 from sophia.disjonction import LancementRefuse
 from sophia.journal import (
-    DEMANDE_CONFIDENTIEL,
-    DEMANDE_CONFIDENTIEL_ANNULE,
-    DEMANDE_OUBLI,
-    DEMANDE_OUBLI_ANNULE,
     Entree,
     Evenement,
     JournalAltere,
     JournalIndisponible,
     Repere,
     relire_depuis,
-    sessions_oubliees,
+    sessions_sous_memoire,
 )
 from sophia.lanceur import CONTEXTE_INTERDIT, _exiger_encodage_utf8
 from sophia.magasin import _fermer
@@ -166,6 +169,8 @@ from sophia.souvenirs import (
 )
 from sophia.transcription_claude_code import (
     UUID_MOTEUR,
+    Ecart,
+    Familles,
     Transcription,
     TranscriptionIllisible,
     lire_transcription,
@@ -195,6 +200,7 @@ class Sortie(enum.IntEnum):
     ARGUMENTS = 2
     DEJA_RESUMEE = 3
     OUBLIEE = 4
+    CONFIDENTIELLE = 5
 
 
 class _Refus(Exception):
@@ -221,6 +227,15 @@ def _avec_errno(code: str, cause: int | None) -> str:
     return f"{code} {_nom_errno(cause)}"
 
 
+# Ce que dit un refus, et son code, par motif d'ecart.
+_ECARTS = {
+    Ecart.OUBLIEE: ("session oubliee", Sortie.OUBLIEE),
+    Ecart.OUBLI_DEMANDE: ("oubli demande", Sortie.OUBLIEE),
+    Ecart.SANS_MEMOIRE: ("session sans memoire", Sortie.CONFIDENTIELLE),
+    Ecart.CONFIDENTIELLE: ("session confidentielle", Sortie.CONFIDENTIELLE),
+}
+
+
 def _oubliee_dans(entrees: Sequence[Entree], session: str) -> bool:
     """Vrai si une des `entrees` est la ligne `oubli` de `session`, a l'identique."""
     return any(
@@ -229,27 +244,35 @@ def _oubliee_dans(entrees: Sequence[Entree], session: str) -> bool:
     )
 
 
-def _demande_active(entrees: Sequence[Entree], session: str) -> str | None:
-    """`DEMANDE_OUBLI` ou `DEMANDE_CONFIDENTIEL` si les `entrees` laissent cette demande
-    de la personne active pour `session`, l'oubli d'abord ; sinon `None`. Pour chacune,
-    la derniere ligne gagne. Ne dit rien d'une demande anterieure aux `entrees`."""
-    modes = [
-        entree.mode
-        for entree in entrees
-        if entree.evenement is Evenement.DEMANDE_MEMOIRE and entree.session == session
-    ]
-    for demande, annulation in (
-        (DEMANDE_OUBLI, DEMANDE_OUBLI_ANNULE),
-        (DEMANDE_CONFIDENTIEL, DEMANDE_CONFIDENTIEL_ANNULE),
-    ):
-        suite = [mode for mode in modes if mode in (demande, annulation)]
-        if suite and suite[-1] == demande:
-            return demande
-    return None
+def _etat_au_journal(journal: Path, suite: str) -> tuple[EtatMemoire, Repere]:
+    """Ce que le journal dit de la memoire, lu en entier, et le `Repere` de cette lecture ;
+    `_Refus`, suivi de `suite`, s'il ne se lit pas."""
+    lignes: list[Entree] = []
+    sans_memoire: set[str] = set()
+    try:
+        _, oubliees, repere = sessions_sous_memoire(
+            journal,
+            voir_demande=lignes.append,
+            voir_sans_memoire=sans_memoire.add,
+        )
+    except JournalIndisponible:
+        raise _Refus(f"journal indisponible{suite}") from None
+    except JournalAltere:
+        raise _Refus(f"journal altere{suite}") from None
+    return EtatMemoire(tuple(lignes), oubliees, frozenset(sans_memoire)), repere
 
 
-def _ouvrir_config(config: Path) -> int:
-    """Descripteur du config dir, ou `_Refus` `config`.
+def _exiger_admise(familles: Familles, session: str, suite: str) -> None:
+    """`_Refus` si quelque chose ecarte la session (`Familles.ecart`, dont les exceptions
+    traversent)."""
+    ecart = familles.ecart(session)
+    if ecart is not None:
+        raison, code = _ECARTS[ecart]
+        raise _Refus(f"{raison}{suite}", code)
+
+
+def _ouvrir_config(config: Path, suite: str) -> int:
+    """Descripteur du config dir, ou `_Refus` `config` suivi de `suite`.
 
     Ceinture propre a cette commande (cadrage V0-3d2 §1, etape 4 ;
     `lanceur.verifier_config_dir` n'est pas reutilise, qui resout le chemin et
@@ -262,7 +285,7 @@ def _ouvrir_config(config: Path) -> int:
     try:
         descripteur = ouvrir_repertoire(config)
     except OSError, ValueError:
-        raise _Refus("config") from None
+        raise _Refus(f"config{suite}") from None
     refuse = True
     try:
         etat = os.fstat(descripteur)
@@ -281,35 +304,53 @@ def _ouvrir_config(config: Path) -> int:
         if refuse:
             _fermer(descripteur)
     if refuse:
-        raise _Refus("config")
+        raise _Refus(f"config{suite}")
     return descripteur
 
 
-def _lire(config: Path, encodage: str, session: str) -> Transcription:
-    """La transcription de `session`, lue dans `projects/<encodage>` du config dir ;
-    `_Refus` sinon. Chaque descripteur est ferme avant de rendre."""
-    racine = _ouvrir_config(config)
+def _ouvrir_projet(config: Path, encodage: str, suite: str) -> int:
+    """Descripteur de `projects/<encodage>` du config dir (`_ouvrir_config`), les autres
+    fermes. `OSError` si l'un des deux repertoires ne s'ouvre pas."""
+    racine = _ouvrir_config(config, suite)
     try:
+        projets = ouvrir_repertoire(_PROJETS, dir_fd=racine)
         try:
-            projets = ouvrir_repertoire(_PROJETS, dir_fd=racine)
-            try:
-                projet = ouvrir_repertoire(encodage, dir_fd=projets)
-            finally:
-                _fermer(projets)
-            try:
-                return lire_transcription(projet, session)
-            finally:
-                _fermer(projet)
-        except TranscriptionIllisible as refus:
-            code = refus.code.value
-        except FileNotFoundError:
-            code = "absente"
-        except OSError as erreur:
-            code = f"panne {_nom_errno(erreur.errno)}"
+            return ouvrir_repertoire(encodage, dir_fd=projets)
+        finally:
+            _fermer(projets)
     finally:
         _fermer(racine)
+
+
+def _si_admise[T](
+    config: Path,
+    encodage: str,
+    session: str,
+    etat: EtatMemoire,
+    lire: Callable[[int, str], T],
+    suite: str = "",
+) -> T:
+    """Ce que rend `lire(projet, session)`, `projet` etant `projects/<encodage>` du config
+    dir ouvert, si rien n'ecarte la session (`_exiger_admise`, d'abord, et meme si la
+    transcription ne se lit pas) ; `_Refus`, suivi de `suite`, sinon. Chaque descripteur est
+    ferme avant de rendre."""
+    try:
+        projet = _ouvrir_projet(config, encodage, suite)
+        try:
+            _exiger_admise(Familles(projet, etat), session, suite)
+            return lire(projet, session)
+        finally:
+            _fermer(projet)
+    except TranscriptionIllisible as refus:
+        code = refus.code.value
+    except FileNotFoundError:
+        code = "absente"
+    except OSError as erreur:
+        code = f"panne {_nom_errno(erreur.errno)}"
     # Hors de tout `except` : ni l'`OSError` (qui porte un nom) ni la cause enchainee.
-    raise _Refus(f"transcription {code}")
+    # Repertoire non lu : le journal seul decide.
+    _exiger_admise(Familles(None, etat), session, suite)
+    raise _Refus(f"transcription {code}{suite}")
 
 
 def _resume(refus: ResumeRefuse) -> str:
@@ -340,12 +381,19 @@ def _ecrire_sous_verrou(
     repere: Repere,
     souvenir: Souvenir,
     apports: frozenset[str],
+    etat: EtatMemoire,
+    config: Path,
+    encodage: str,
 ) -> str:
     """Etape 8, sous le verrou de la memoire que l'appelant tient en `verrou` : la
     fin de la liste d'oubli, puis l'ecriture ; rend le nom ecrit, ou leve `_Refus`.
-    `apports` : ceux de la transcription resumee (`_apports`).
+    `apports` : ceux de la transcription resumee (`_apports`). `etat` : la
+    memoire au journal jusqu'au `repere` ; `config` et `encodage` : ou relire ce que la
+    conversation et ses copies demandent depuis. Des qu'une ligne est arrivee, le journal est
+    relu en entier : ce qui dit une session sans memoire (`journal.sessions_sous_memoire`)
+    peut preceder le `repere`.
     Rien n'y attend le modele ; seul le verrou partage du journal y est attendu, au
-    plus `journal.ATTENTE_VERROU_S`."""
+    plus `journal.ATTENTE_VERROU_S` a chacune des deux lectures."""
     try:
         recentes = relire_depuis(journal, repere, maximum=FENETRE_OUBLI_MAX)
     except JournalIndisponible:
@@ -356,11 +404,16 @@ def _ecrire_sous_verrou(
         raise _Refus("journal altere, resume perdu") from None
     if _oubliee_dans(recentes, souvenir.session):
         raise _Refus("session oubliee, resume perdu", Sortie.OUBLIEE)
-    demande = _demande_active(recentes, souvenir.session)
-    if demande == DEMANDE_OUBLI:
-        raise _Refus("oubli demande, resume perdu", Sortie.OUBLIEE)
-    if demande == DEMANDE_CONFIDENTIEL:
-        raise _Refus("session confidentielle, resume perdu")
+    if recentes:
+        etat, _ = _etat_au_journal(journal, ", resume perdu")
+    _si_admise(
+        config,
+        encodage,
+        souvenir.session,
+        etat,
+        lambda projet, session: None,
+        ", resume perdu",
+    )
     # `verrouiller_memoire` a deja exige que `memoire` designe le repertoire
     # verrouille (souvenirs.py, `_memoire_retiree` apres `_prendre_verrou`) ; refait
     # ici, juste avant `ecrire_souvenir` qui rouvre `memoire` par son chemin, pour
@@ -497,13 +550,8 @@ def _sequence(options: argparse.Namespace) -> str:
     memoire = Path(options.memoire)
     journal = Path(options.journal)
     config = Path(options.config)
-    try:
-        oubliees, repere = sessions_oubliees(journal)
-    except JournalIndisponible:
-        raise _Refus("journal indisponible") from None
-    except JournalAltere:
-        raise _Refus("journal altere") from None
-    if session in oubliees:
+    etat, repere = _etat_au_journal(journal, "")
+    if session in etat.oubliees:
         raise _Refus("session oubliee", Sortie.OUBLIEE)
     # Le jour de la relecture : un souvenir que `relire_souvenirs` ecarterait a ce
     # jour (`FUTUR` compris) n'est pas « deja resume ».
@@ -524,7 +572,8 @@ def _sequence(options: argparse.Namespace) -> str:
         # sans cette branche, une valeur fausse ferait resumer la session sans comparer
         # a son souvenir (relecture F2-sfh).
         raise _Refus("memoire valeur inattendue, rien n'est resume")
-    transcription = _lire(config, options.execution.replace("/", "-"), session)
+    encodage = options.execution.replace("/", "-")
+    transcription = _si_admise(config, encodage, session, etat, lire_transcription)
     jour = _jour_du_souvenir(transcription, maintenant.tzinfo)
     if jour is not None:
         if present:
@@ -562,7 +611,17 @@ def _sequence(options: argparse.Namespace) -> str:
             f"memoire {_avec_errno(refus.code.value, refus.errno)}, resume perdu"
         ) from None
     try:
-        return _ecrire_sous_verrou(memoire, verrou, journal, repere, souvenir, apports)
+        return _ecrire_sous_verrou(
+            memoire,
+            verrou,
+            journal,
+            repere,
+            souvenir,
+            apports,
+            etat,
+            config,
+            encodage,
+        )
     finally:
         # Rendu avant tout message : `main` n'ecrit qu'apres ce retour.
         _fermer(verrou)

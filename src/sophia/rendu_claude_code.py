@@ -275,6 +275,13 @@ DEBUT_SESSION = "SessionStart"
 # 2.1.322 accepte un groupe sans `matcher` et y declenche le hook est a mesurer
 # (M-S1).
 ARRET_EN_ERREUR = "StopFailure"
+# Hors de la table aussi : le profil sophia seul le porte, avec ou sans memoire, une
+# conversation `--sans-memoire` pouvant aussi etre oubliee. Sans `matcher` : ce hook n'en
+# a pas (documentation, contrat M-b §3.2, non verifie ici). Sans `onFailure` : un echec du
+# crochet ne doit jamais retenir un message de la personne. Il se declenche a chaque
+# message, a la soumission, telephone compris (mesure V2 du 2026-12-28 et M4bis, moteur
+# 2.1.322, registres `sophia-memoire-auto-contrat-mb` §12 et `sophia-mesures-vm`).
+MESSAGE_SOUMIS = "UserPromptSubmit"
 
 
 def rendre_hooks(
@@ -333,6 +340,8 @@ def rendre_hooks(
 
     `ARRET_EN_ERREUR` (`StopFailure`) suit, sur les deux profils, de meme forme que
     ceux de la table (`document` compris), sans `onFailure` et sans `matcher`.
+    `MESSAGE_SOUMIS` (`UserPromptSubmit`) vient en dernier, pour sophia seul, de meme
+    forme.
     """
     commande = tuple(commande)
     if (
@@ -412,6 +421,8 @@ def rendre_hooks(
         if reprise is not None:
             debut.append(crochet(DEBUT_SESSION, "--reprise", str(reprise)))
         hooks[DEBUT_SESSION] = [{"matcher": "*", "hooks": debut}]
+    if principal == AGENT_PRINCIPAL:
+        hooks[MESSAGE_SOUMIS] = [{"hooks": [crochet(MESSAGE_SOUMIS)]}]
     return hooks
 
 

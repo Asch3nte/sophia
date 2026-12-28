@@ -584,3 +584,8 @@
 ### A faire (Sophia agit librement) — archive le 2026-12-28
 
 - ~~**L0** revision de `docs/cadrage.md`, `docs/DOMAINE.md` et des invariants du manifeste~~ ✅ **fait** (2026-12-28) — PR #102, fusionnee.
+
+### En cours, Memoire automatique, M-b — archive le 2026-12-29
+
+- ~~**M-b1** (epoques `ouverture`, une seule Sophia par journal, masquage, souvenir remplacable) : commit cd92d95 sur `lot-mb1-memoire`, deploye le 2026-12-28 (EXPLOITATION §3.1), relectures hostiles closes (3/3)~~ ✅ **fait** (2026-12-29) — PR #103, fusionnee (201720c) ; restes ouverts gardes au fichier actif
+- ~~M-b1 (reste de M-a) : limites F1/D1 du solde `debut_session` / `debut_memoire` traitees par les epoques, en service ; l'ancien compte reste sur les lignes d'avant la premiere `ouverture` (EXPLOITATION §2.2)~~ ✅ **fait** (2026-12-29) — PR #103, fusionnee (201720c)

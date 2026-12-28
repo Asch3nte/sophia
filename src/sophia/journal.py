@@ -610,10 +610,10 @@ def horodatage_de_secours(horodater: Horodateur) -> str:
     et ne doit pas manquer a son tour pour l'horloge qui vient d'echouer.
 
     Un seul appel a `horodater`. Ce qu'il leve en `Exception` est absorbe ; le reste
-    (`KeyboardInterrupt`, une alarme d'echeance) traverse. `t` ne decide rien (lu,
-    dans `src/`, par `Entree.__post_init__`, `_ligne` et `_relire` de ce module
-    seuls : validation, serialisation, relecture) : le substituer ne change que
-    l'horodatage de la ligne.
+    (`KeyboardInterrupt`, une alarme d'echeance) traverse. `t` ne decide rien pour ces
+    lignes (lu dans `src/` : hors de ce module, seul `demandes.demandes_du_journal` le
+    lit, sur les lignes `DEMANDE_MEMOIRE`, qui n'en sont pas) : le substituer ne change
+    que l'horodatage de la ligne.
     """
     try:
         valeur = horodater()
@@ -1428,6 +1428,8 @@ def sessions_sous_memoire(
     lire_attributs: LireAttributs = lire_attributs_fd,
     horloge: Callable[[], float] = time.monotonic,
     attente: float | None = None,
+    voir_demande: Callable[[Entree], None] | None = None,
+    voir_sans_memoire: Callable[[str], None] | None = None,
 ) -> tuple[tuple[str, ...], frozenset[str], Repere]:
     """Les sessions toujours ouvertes sous `--memoire`, la plus recemment ouverte
     d'abord, celles qu'une ligne `oubli` designe, et le `Repere` de cette lecture.
@@ -1457,6 +1459,11 @@ def sessions_sous_memoire(
     L'ordre est celui de la derniere ligne qui admet la session. Un seul parcours,
     memes controles et memes exceptions que `sessions_oubliees` ; `attente` : celle du
     verrou partage.
+
+    `voir_demande`, s'il est donne, recoit dans l'ordre chaque ligne `demande_memoire`,
+    intention revocable qui n'ecarte rien ici ; `voir_sans_memoire`, une fois le parcours
+    fini, chaque session ecartee pour une epoque sans memoire ou par le solde. Ce qu'ils
+    ont retenu ne vaut rien si cette fonction leve.
     """
     ouvertes: dict[str, None] = {}
     oubliees: set[str] = set()
@@ -1476,6 +1483,8 @@ def sessions_sous_memoire(
         if entree.evenement is Evenement.OUBLI:
             oubliees.add(entree.session)
             return
+        if entree.evenement is Evenement.DEMANDE_MEMOIRE and voir_demande is not None:
+            voir_demande(entree)
         if epoque is None:
             if entree.evenement is Evenement.DEBUT_SESSION:
                 sans_memoire[entree.session] = sans_memoire.get(entree.session, 0) + 1
@@ -1500,11 +1509,11 @@ def sessions_sous_memoire(
     repere = _parcourir(
         _ouvrir_relecture(repertoire, lire_attributs), horloge, voir, attente
     )
-    gardees = tuple(
-        s
-        for s in reversed(ouvertes)
-        if s not in ecartees and sans_memoire.get(s, 0) <= 0
-    )
+    ecartees |= {s for s, solde in sans_memoire.items() if solde > 0}
+    if voir_sans_memoire is not None:
+        for session in ecartees:
+            voir_sans_memoire(session)
+    gardees = tuple(s for s in reversed(ouvertes) if s not in ecartees)
     return gardees, frozenset(oubliees), repere
 
 

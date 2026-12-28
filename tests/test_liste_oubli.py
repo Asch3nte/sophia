@@ -34,6 +34,7 @@ import gc
 import json
 import os
 import time
+from dataclasses import replace
 
 import pytest
 from test_journal import JOURNAL_V1
@@ -58,10 +59,12 @@ from sophia.journal import (
     ATTENTE_VERROU_S,
     LIGNE_MAX,
     PREC_INITIAL,
+    Evenement,
     JournalAltere,
     JournalIndisponible,
     Repere,
     sessions_oubliees,
+    sessions_sous_memoire,
     verifier_chaine,
 )
 from sophia.oubli import _entree as ligne_oubli
@@ -524,3 +527,36 @@ def test_verrou_partage_d_un_autre_lecteur_ne_bloque_pas(rep):
     horloge = Horloge([0.0])
     with Tenant(rep_(rep), "LOCK_SH"):
         assert liste(rep, horloge=horloge)[0] == frozenset({A})
+
+
+# --- M-b2a : `voir_demande`, les demandes du meme parcours ------------------------------
+
+
+def _demande(mode, session=A):
+    return replace(
+        ligne_oubli(session),
+        evenement=Evenement.DEMANDE_MEMOIRE,
+        principal="sophia",
+        appelant="principal",
+        mode=mode,
+    )
+
+
+def test_mb2_voir_demande_recoit_chaque_demande_dans_l_ordre(rep):
+    ecrire(rep, _demande("confidentiel"))
+    oublier(rep, B)
+    ecrire(rep, _demande("oubli", C))
+    ecrire(rep, _entree())
+    ecrire(rep, _demande("confidentiel_annule"))
+    vues = []
+    rendu = sessions_sous_memoire(
+        rep, lire_attributs=avec_append, voir_demande=vues.append
+    )
+    assert [(e.session, e.mode) for e in vues] == [
+        (A, "confidentiel"),
+        (C, "oubli"),
+        (A, "confidentiel_annule"),
+    ]
+    # Une intention n'est pas un oubli : les listes ne changent pas.
+    assert rendu == sessions_sous_memoire(rep, lire_attributs=avec_append)
+    assert rendu[-2] == frozenset({B})
