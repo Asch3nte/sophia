@@ -80,9 +80,15 @@ RACINE_DEPOT = Path(__file__).resolve().parents[1]
 PREFIXE = "sophia-oublier : "
 ARGUMENTS = PREFIXE + "arguments invalides\n"
 # V0-3d2a (decision Q1 du 2026-11-17) : sans copie, l'oubli est anticipe et journalise.
+# M-b2b, B12 : tout oubli fait, avec ou sans copie du souvenir, finit par cette ligne.
+SUITE = (
+    PREFIXE + "si elle a des copies (/branch), originale comprise, elles sont ecartees "
+    "aussi : ni resumees ni reprises\n"
+)
 ABSENT_MSG = (
     PREFIXE
     + "aucun souvenir de cette session, oubli journalise : elle ne sera pas resumee\n"
+    + SUITE
 )
 INDISPONIBLE = (
     PREFIXE
@@ -667,7 +673,8 @@ def lignes(journal: Path) -> list[bytes]:
 def propre(err: str, tmp_path: Path, session: str = S) -> None:
     """stderr : jamais un chemin, ni la session recue."""
     assert str(tmp_path) not in err
-    assert "/" not in err
+    # Le seul `/` admis est celui de `/branch`, dans la ligne fixe.
+    assert "/" not in err.replace(SUITE, "")
     assert session not in err
 
 
@@ -683,7 +690,7 @@ def test_commande_oublie_toutes_les_copies_code_zero(
     )
     assert code == commande.Sortie.OUBLIE == 0
     assert out == "".join(f"oublie {c}\n" for c in copies)
-    assert err == ""
+    assert err == SUITE
     assert set(os.listdir(memoire)) == autour
     (ligne,) = lignes(journal)
     assert verifier_chaine(journal / FICHIER) == 1
@@ -839,7 +846,7 @@ def test_commande_sans_double_tiret_accepte_la_session(
     copie = poser_souvenir(memoire)
     arguments = argv(memoire, journal)
     arguments.remove("--")
-    assert lancer(capfd, arguments) == (0, f"oublie {copie}\n", "")
+    assert lancer(capfd, arguments) == (0, f"oublie {copie}\n", SUITE)
 
 
 MARQUEUR = "marqueur-argv-0f2"
@@ -908,7 +915,7 @@ def test_commande_lien_dur_code_un_et_message_dedie(
     assert out == f"oublie {copie}\n"
     assert err == AVERT.format(1) + (
         PREFIXE + "oubli journalise, 1 copie(s) retiree(s), mais 1 avai(en)t un "
-        "autre lien dur : le contenu survit sous un autre nom\n"
+        "autre lien dur : le contenu survit sous un autre nom\n" + SUITE
     )
     assert os.listdir(memoire) == []
     assert (tmp_path / "ailleurs").exists()
@@ -1012,7 +1019,7 @@ def test_commande_retrait_en_echec_dit_journalise_non_retire_puis_relance(
             rep, entree, lire_attributs=lambda fd: FS_APPEND_FL
         ),
     )
-    assert lancer(capfd, argv(memoire, journal)) == (0, f"oublie {copie}\n", "")
+    assert lancer(capfd, argv(memoire, journal)) == (0, f"oublie {copie}\n", SUITE)
     assert len(lignes(journal)) == 2
     assert verifier_chaine(journal / FICHIER) == 2
 
@@ -1235,6 +1242,7 @@ def test_s2_commande_stdout_rompu_et_lien_dur_disent_les_deux(
         + "noms non listes : sortie standard indisponible"
         + LIEN.format(1)
         + "\n"
+        + SUITE
     )
     assert os.listdir(memoire) == []
 
@@ -1327,6 +1335,7 @@ def test_s3_signal_pendant_stdout_apres_succes_dit_interrompue(
         PREFIXE
         + "oubli journalise, 1 copie(s) retiree(s), "
         + "noms peut-etre listes : sortie standard interrompue\n"
+        + SUITE
     )
     assert "indisponible" not in err
     assert copie not in os.listdir(memoire)
@@ -1374,6 +1383,7 @@ def test_j_interruption_apres_ecriture_complete_apres_succes_dit_peut_etre_liste
         PREFIXE
         + "oubli journalise, 1 copie(s) retiree(s), "
         + "noms peut-etre listes : sortie standard interrompue\n"
+        + SUITE
     )
 
 
@@ -1431,6 +1441,7 @@ def test_s5_stdout_en_echec_est_indisponible_code_un(
         PREFIXE
         + "oubli journalise, 1 copie(s) retiree(s), "
         + "noms non listes : sortie standard indisponible\n"
+        + SUITE
     )
     propre(err, tmp_path)
     assert "unavailable" not in err and "Bad file" not in err
@@ -1463,7 +1474,7 @@ def test_s4_commande_deux_copies_liees_code_zero_sans_alarme(
     assert lancer(capfd, argv(memoire, journal)) == (
         0,
         f"oublie {a}\noublie {b}\n",
-        "",
+        SUITE,
     )
 
 
@@ -1518,6 +1529,7 @@ def test_s4_commande_message_compte_les_fichiers_pas_les_noms(
         + "oubli journalise, 2 copie(s) retiree(s)"
         + LIEN.format(1)
         + "\n"
+        + SUITE
     )
 
 
@@ -1700,7 +1712,8 @@ def test_h1_commande_avertissement_exact_puis_message_final(
     code, _, err = lancer(capfd, argv(memoire, journal))
     assert code == 1
     lignes_err = err.splitlines(keepends=True)
-    assert len(lignes_err) == 2
+    assert len(lignes_err) == 3
+    assert lignes_err[2] == SUITE
     assert lignes_err[0] == (
         "sophia-oublier : attention, 2 fichier(s) ont un autre lien dur : "
         "si l'oubli se poursuit, le contenu survit sous un autre nom\n"
@@ -1714,7 +1727,7 @@ def test_h1_commande_sans_lien_dur_n_avertit_pas(
 ):
     poser_souvenir(memoire)
     code, _, err = lancer(capfd, argv(memoire, journal))
-    assert (code, err) == (0, "")
+    assert (code, err) == (0, SUITE)
 
 
 def test_h1_commande_avertissement_deja_sorti_si_le_journal_est_indisponible(
@@ -2448,7 +2461,7 @@ def test_commande_un_prefixe_d_uuid_avec_copie_est_oublie(
     assert lancer(capfd, argv(memoire, journal, prefixe)) == (
         0,
         f"oublie {copie}\n",
-        "",
+        SUITE,
     )
     assert oubliee(journal) == frozenset({prefixe})
 
@@ -2500,7 +2513,7 @@ def test_commande_memoire_occupee_attend_son_echeance_puis_rien_n_est_journalise
     assert total <= ATTENTE_MEMOIRE_S + 1e-9
     propre(err, tmp_path, session)
     # Relance, verrou rendu : l'oubli se fait.
-    attendu = (0, f"oublie {nom()}\n", "") if avec_copie else (3, "", ABSENT_MSG)
+    attendu = (0, f"oublie {nom()}\n", SUITE) if avec_copie else (3, "", ABSENT_MSG)
     assert lancer(capfd, argv(memoire, journal, session)) == attendu
     assert len(lignes(journal)) == 1
 
@@ -2665,7 +2678,7 @@ def test_course_un_resume_ecrit_pendant_que_l_oubli_attend_est_retire(
 
     verrou_au_temps(monkeypatch, Temps(rappel))
     code, out, err = lancer(capfd, argv(memoire, journal, U))
-    assert (code, out, err) == (0, f"oublie {publie[0]}\n", "")
+    assert (code, out, err) == (0, f"oublie {publie[0]}\n", SUITE)
     assert os.listdir(memoire) == []
     assert oubliee(journal) == frozenset({U})
 
@@ -2736,7 +2749,7 @@ def test_commande_le_verrou_est_rendu_avant_tout_message(
 
     monkeypatch.setattr(commande, "_sortir", sortir_)
     monkeypatch.setattr(commande, "_annoncer", annoncer_)
-    assert lancer(capfd, argv(memoire, journal)) == (0, f"oublie {copie}\n", "")
+    assert lancer(capfd, argv(memoire, journal)) == (0, f"oublie {copie}\n", SUITE)
     assert lancer(capfd, argv(memoire, journal, U)) == (3, "", ABSENT_MSG)
     assert vu and all(libre for _, libre in vu)
 

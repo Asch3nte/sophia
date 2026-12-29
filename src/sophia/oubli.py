@@ -24,7 +24,17 @@ l'alerte qui suit. Si une copie a un autre lien dur, stderr le dit AVANT la lign
 perd pas. Journal indisponible : rien n'est retire, mais la
 ligne peut etre ecrite (ecriture entiere, `fsync` en echec : `journal.ecrire`). Ce qui est
 promis : le souvenir n'est plus relu ni rendu depuis la memoire ; rien n'est efface
-(decision O6, `docs/EXPLOITATION.md` §3.13).
+(decision O6, `docs/EXPLOITATION.md` §3.13), sauf avec les deux options suivantes.
+
+`--config` (le config dir de Sophia) et `--execution` (son repertoire d'execution),
+facultatives, ensemble : l'oubli fait, la transcription et ce que le moteur garde de la
+session sont effaces pour de bon (`menage.effacer_commandee`), sous le verrou d'execution,
+pris sans attendre avant celui de la memoire. Tenu, une Sophia est ouverte : l'oubli se fait,
+rien d'autre n'est efface, code 1. L'ouverture suivante ne l'efface pas pour cette seule
+raison, mais seulement si la conversation finit par un oubli tape (`menage`) : rien au
+journal ne distingue cette demande d'un oubli sans ces options, il faut relancer. Une
+conversation qui a une copie (`/branch`) non oubliee n'est pas effacee : oublier chacune
+d'abord. Oublier une conversation ecarte toutes ses copies ; stderr le dit chaque fois.
 
 Codes de sortie (`Sortie`) : 0, oublie : chaque copie retiree sur stdout,
 `oublie <date>_<session>.json` ; 1, refus ou panne, ou oubli fait avec une copie qui
@@ -32,7 +42,9 @@ avait un autre lien dur (decision O5) : stdout porte ce qui a ete retire, peut-e
 rien, et stderr dit ce qui est sur (ligne ecrite, ou "peut etre ecrite") ; memoire
 occupee (verrou non obtenu) : rien n'est journalise ; 2, arguments invalides, ou
 session sans copie qui n'est pas un identifiant du moteur, rien touche ni journalise ;
-3, aucun souvenir de cette session, oubli journalise : elle ne sera pas resumee.
+3, aucun souvenir de cette session, oubli journalise : elle ne sera pas resumee. Avec
+`--config` et `--execution` : 0, transcription effacee, souvenir ou non ; 1, elle ne l'est
+pas, pas toute, ou un element a son nom reste, et stderr dit pourquoi.
 stderr : un message fixe `sophia-oublier : ...`, un code ferme et le nom d'un errno
 au plus ; jamais un chemin, ni l'identifiant recu, ni le texte d'une exception.
 """
@@ -60,6 +72,7 @@ from sophia.journal import (
     Entree,
     Evenement,
     Horodateur,
+    JournalAltere,
     JournalIndisponible,
     SansObjet,
     ecrire,
@@ -78,6 +91,15 @@ from sophia.souvenirs import (
 
 _PROG = "sophia-oublier"
 _OPTIONS = ("--memoire", "--journal")
+_OPTIONS_EFFACEMENT = ("--config", "--execution")
+_EXTRAIT_RESTE = (
+    "une autre conversation, ouverte depuis, comme celle d'ou l'on vient, peut en garder "
+    "l'extrait"
+)
+_SUITE = (
+    "si elle a des copies (/branch), originale comprise, elles sont ecartees aussi : ni "
+    "resumees ni reprises"
+)
 
 
 class Sortie(enum.IntEnum):
@@ -194,10 +216,92 @@ def _rendre(oubli: Oubli, refus: CodeOubli | None, cause: int | None) -> int:
     return _sortir(message, Sortie.REFUS)
 
 
-def _executer(arguments: Sequence[str] | None, horodater: Horodateur) -> int:
+def _verrouiller_execution(execution: Path) -> int | str:
+    """Le verrou d'execution de Sophia, pris sans attendre ; sinon pourquoi rien ne peut etre
+    efface. `execution` n'est pas cree : un repertoire sans fichier de verrou n'est pas
+    celui d'une Sophia."""
+    from sophia.disjonction import LancementRefuse
+    from sophia.lanceur import (
+        FICHIER_VERROU,
+        VerrouTenu,
+        _ancrer_execution,
+        prendre_verrou,
+    )
+
+    try:
+        os.stat(execution / FICHIER_VERROU, follow_symlinks=False)
+        verrou = prendre_verrou(execution)
+    except VerrouTenu:
+        return "une Sophia est ouverte, la fermer"
+    except LancementRefuse, OSError, ValueError:
+        return "repertoire d'execution inutilisable"
+    try:
+        # Le verrou tenu est bien celui du repertoire que `execution` designe.
+        _fermer(_ancrer_execution(verrou, execution))
+    except BaseException as erreur:
+        _fermer(verrou)
+        if isinstance(erreur, (LancementRefuse, OSError)):
+            return "repertoire d'execution inutilisable"
+        raise
+    return verrou
+
+
+def _effacer(
+    config: Path,
+    execution: Path,
+    journal: Path,
+    session: str,
+    temporaire: Path | None,
+) -> str | None:
+    """Efface la transcription de `session` et ses voisins, verrou d'execution tenu ;
+    `None` si fait, sinon pourquoi pas. `temporaire` : `main`."""
+    from sophia.demandes import IssueOubli
+    from sophia.lanceur import TEMPORAIRE_MOTEUR, repertoire_transcriptions
+    from sophia.menage import effacer_commandee
+
+    try:
+        issue, copies = effacer_commandee(
+            config=config,
+            encodage=repertoire_transcriptions(config, execution).name,
+            session=session,
+            journal=journal,
+            temporaire=TEMPORAIRE_MOTEUR if temporaire is None else temporaire,
+        )
+    except JournalIndisponible, JournalAltere, OSError:
+        return "transcription non effacee, journal ou config inutilisable"
+    return {
+        IssueOubli.EFFACEE: None,
+        IssueOubli.EFFACEE_RESTES: (
+            "transcription effacee, mais des elements a son nom n'ont pas la forme "
+            f"attendue et restent ; {_EXTRAIT_RESTE}"
+        ),
+        IssueOubli.ABSENTE: "transcription absente, rien d'autre n'est efface",
+        IssueOubli.COPIE: (
+            f"transcription non effacee, {copies} copie(s) (/branch) : "
+            "oublier chacune d'abord"
+        ),
+        IssueOubli.ILLISIBLE: (
+            "transcription non effacee : une transcription du repertoire ne se lit pas, "
+            "des copies ont pu echapper"
+        ),
+        IssueOubli.REPORTEE: (
+            "transcription non effacee : un autre programme tient l'historique du moteur "
+            "ou le journal, relancer ; si cela dure, ouvrir Sophia, y envoyer un message, "
+            "la fermer, puis relancer"
+        ),
+    }.get(issue, "effacement commence, pas fini, relancer")
+
+
+def _executer(
+    arguments: Sequence[str] | None,
+    horodater: Horodateur,
+    temporaire: Path | None,
+) -> int:
     analyseur = _Analyseur(prog=_PROG, description="Oublie le souvenir d'une session.")
     for option in _OPTIONS:
         analyseur.add_argument(option, required=True, action=_UneFois)
+    for option in _OPTIONS_EFFACEMENT:
+        analyseur.add_argument(option, action=_UneFois)
     analyseur.add_argument("session")
     options = analyseur.parse_args(arguments)
     # `Path('')` vaut `Path('.')` : une valeur vide designerait le repertoire courant.
@@ -206,11 +310,42 @@ def _executer(arguments: Sequence[str] | None, horodater: Horodateur) -> int:
         for valeur in (options.memoire, options.journal)
     ):
         analyseur.error("chemin vide ou relatif")
+    effacement = (options.config, options.execution)
+    if effacement != (None, None) and not all(
+        valeur and os.path.isabs(valeur) for valeur in effacement
+    ):
+        analyseur.error("--config et --execution : ensemble, absolus et non vides")
     session = options.session
     if SESSION.fullmatch(session) is None:
         analyseur.error("session hors grammaire")
     memoire = Path(options.memoire)
     journal = Path(options.journal)
+    if options.config is None:
+        return _oublier(memoire, journal, session, horodater)
+    if SESSION_COMPLETE.fullmatch(session) is None:
+        analyseur.error("--config : identifiant complet attendu")
+    # Resolus, comme le lanceur : l'encodage du repertoire des transcriptions en depend.
+    config = Path(options.config).resolve()
+    execution = Path(options.execution).resolve()
+    tenu = _verrouiller_execution(execution)
+    try:
+        code = _oublier(memoire, journal, session, horodater)
+        if code not in (Sortie.OUBLIE, Sortie.ABSENT):
+            return _sortir(f"{_PROG} : transcription non effacee, relancer", code)
+        if type(tenu) is str:
+            manque = f"transcription non effacee : {tenu}, puis relancer"
+        else:
+            manque = _effacer(config, execution, journal, session, temporaire)
+    finally:
+        if type(tenu) is int:
+            _fermer(tenu)
+    if manque is not None:
+        return _sortir(f"{_PROG} : {manque}", Sortie.REFUS)
+    return _sortir(f"{_PROG} : transcription effacee ; {_EXTRAIT_RESTE}", Sortie.OUBLIE)
+
+
+def _oublier(memoire: Path, journal: Path, session: str, horodater: Horodateur) -> int:
+    """L'oubli seul : la ligne, puis le souvenir retire ; un code de `Sortie`."""
     try:
         verrou = verrouiller_memoire(memoire)
     except VerrouRefuse as refus:
@@ -273,13 +408,15 @@ def _executer(arguments: Sequence[str] | None, horodater: Horodateur) -> int:
             "rien n'est journalise ni retire",
             Sortie.REFUS,
         )
-    return _rendre(issue, None, None)
+    code = _rendre(issue, None, None)
+    return _sortir(f"{_PROG} : {_SUITE}", code)
 
 
 def main(
     arguments: Sequence[str] | None = None,
     *,
     horodater: Horodateur = horodatage_courant,
+    temporaire: Path | None = None,
 ) -> int:
     """Oublie une fois le souvenir d'une session ; rend un code de `Sortie`.
 
@@ -293,10 +430,12 @@ def main(
     l'exception de `journaliser` traverse, avant tout retrait) : refus, et stderr le
     dit (`ligne d'oubli non construite`). Ce qui traverse jusqu'ici est une
     interruption ou un imprevu dont l'effet n'est pas connu : son message dit que
-    l'oubli a pu etre journalise, pas qu'il l'a ete.
+    l'oubli a pu etre journalise, pas qu'il l'a ete. `temporaire` : ou le moteur range
+    `claude-<uid>`, `lanceur.TEMPORAIRE_MOTEUR` par defaut ; de meme, un autre ne sert
+    qu'aux bancs.
     """
     try:
-        return _executer(arguments, horodater)
+        return _executer(arguments, horodater, temporaire)
     except _ArgumentsInvalides:
         return _sortir(f"{_PROG} : arguments invalides", Sortie.ARGUMENTS)
     except BaseException:  # noqa: BLE001 - interruption ou imprevu : refus, sans trace.

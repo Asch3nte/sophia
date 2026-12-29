@@ -4,12 +4,16 @@ Contrat : registre `sophia-memoire-auto.md`, « serie 3 » (F1 a F5, D2) et « C
 serie 4 » (V1 a V5). Quatre proprietes, sur de vrais fichiers, les demandes passant par le
 vrai crochet (`crochet_claude_code.traiter`) :
 
-1. une conversation n'est jamais effacable a tort ;
+1. une conversation n'est jamais effacable a tort, ni effacee a tort par le vrai menage, a
+   l'ouverture qui suit ou a la suivante, avec tout ce qui porte son nom (M-b2b, §« L'ouverture ») ;
 2. une conversation dont la confidentialite ou l'oubli est en vigueur n'est jamais admise,
    hors des residus de `RESIDUS` ; et aucune n'est ecartee sans raison ;
 3. la personne peut toujours lever : une annulation tapee dans une conversation lisible
    suffit, du premier coup, que le journal la prenne ou non ;
-4. l'annonce ne promet les copies que si chacune a sa ligne au journal.
+4. l'annonce ne promet les copies que si chacune a sa ligne au journal ;
+5. aucune annulation tapee et lisible n'est detruite sans etre au journal, par le menage ou
+   par `sophia-oublier`, et le journal ne grandit pas a chaque ouverture (serie 3, U1). Apres
+   une panne a chaque appel systeme : `test_menage_annulations.py`.
 
 L'oracle. Le banc raconte une histoire (`Histoire`) : qui a tape quoi, ou, dans quel ordre,
 quelle conversation est la copie de laquelle, ce que le journal a refuse, ce qui a disparu.
@@ -18,6 +22,9 @@ relie encore deux conversations presentes, des lignes que le banc a recopiees ; 
 retours en arriere joues. Il n'appelle ni `Familles`, ni `demandes`, ni ne lit une
 transcription ou une ligne du journal : les lignes que le crochet ecrit vont au code teste,
 jamais a l'oracle, qui sait par le contrat (V3) lesquelles doivent y etre.
+
+Puis, sans hasard, toutes les suites courtes de gestes de trois conversations au plus, le
+journal manquant ou non chaque annulation, et le vrai menage a chaque fois (M-b2b, S1, U1).
 
 Hors du tirage : la session `--sans-memoire` ou deja oubliee (`test_familles.py`, §5), le
 retour en arriere muet suivi d'aucun message (residu ecrit de V1), les outils et les images
@@ -38,10 +45,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from aide_menage import COMPTE, ENCODAGE, append_factice, arbre, deposer, historique
 from test_crochet_reprise import ligne_sophia, ligne_user
+from test_demandes import ligne
 
 from sophia import crochet_claude_code as cc
-from sophia.demandes import EtatMemoire
+from sophia.demandes import EtatMemoire, IssueOubli
+from sophia.journal import Evenement, ecrire
+from sophia.menage import effacer_commandee, faire_menage
 from sophia.transcription_claude_code import Ecart, Familles, TranscriptionIllisible
 
 DEBUT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -102,6 +113,7 @@ class Geste:
     tape: bool = True
     notes: frozenset = frozenset()
     famille: frozenset = frozenset()
+    t: datetime = DEBUT
 
 
 class Histoire:
@@ -176,6 +188,7 @@ class Histoire:
         neuf = self._ajouter(ou, ligne_user(texte, promptSource=source))
         self._ajouter(ou, ligne_sophia("ok"))
         ou.dernier = Geste(len(self.gestes), ou, neuf, demande, tape, notes, famille)
+        ou.dernier.t = self.t
         self.gestes.append(ou.dernier)
         manque = {None: "", 0: ", journal refuse"}.get(refus, ", journal coupe")
         suite = "" if tape else " (suggestion)"
@@ -361,10 +374,13 @@ class Histoire:
         )
 
     def effacement_permis(self, x):
-        """Vrai si effacer `x` ne trahit rien de ce que la personne a fait. Deux residus :
-        une annulation envoyee dans une copie disparue, quand le journal n'a pas pu la noter
-        au nom de `x` (l'annonce ne promet alors rien pour `x`) ; une parente presente que
-        plus rien ne relie a `x`."""
+        """Vrai si effacer `x` ne trahit rien de ce que la personne a fait, ni de ce que le
+        journal en sait. M-b2b, S1 : aucune annulation d'oubli de la meme seconde ou
+        d'apres, dans quelque conversation que ce soit. Une conversation que le menage a
+        effacee compte encore pour presente (serie 3, U1) : ce qu'elle annulait doit lui
+        survivre. Restent deux residus : une annulation que ni le journal ni une
+        transcription lisible, avant tout menage, ne portent ; une parente presente que plus
+        rien ne relie a `x`."""
         fin = x.dernier
         if (
             fin is None
@@ -375,9 +391,10 @@ class Histoire:
             or self.relies(x) != {x}
         ):
             return False
-        # Une annulation posterieure, ou qu'elle fut envoyee, si le journal la doit a `x`.
         return not any(
-            g.rang > fin.rang and g.demande == (OUBLI, False) and x in g.notes
+            g.demande == (OUBLI, False)
+            and g.t >= fin.t
+            and (g.notes or self.lisibles_portant(g))
             for g in self.gestes
         )
 
@@ -506,9 +523,10 @@ def verifier_levee(histoire, _, comptes):
         histoire.envoyer(ou, (axe, False), refus=refus)
     famille = histoire.relies(ou)
     for x, (ecart, effacable) in juger(histoire).items():
+        # S1 : l'annulation, tapee en dernier et lisible, vaut pour toutes.
+        assert not effacable, f"{histoire.nom(x)} : effacable apres une annulation"
         if x in famille:
             assert ecart is None or not x.lisible, f"{histoire.nom(x)} : non levee"
-            assert not effacable, f"{histoire.nom(x)} : effacable apres l'annulation"
             comptes["levees"] += 1
 
 
@@ -517,8 +535,9 @@ def jouer(tmp_path, monkeypatch, monde, graines, verifications):
         monkeypatch.setattr(cc, nom, 1e9)
     comptes = Counter()
     for graine in graines:
-        projet = tmp_path / "projet"
-        projet.mkdir(mode=0o700)
+        projet = tmp_path / "monde" / "config" / "projects" / ENCODAGE
+        for rep in (*reversed(projet.parents[:3]), projet):
+            rep.mkdir(mode=0o700)
         histoire = Histoire(random.Random(graine), projet, monkeypatch)
         try:
             raconter(histoire, monde)
@@ -528,7 +547,7 @@ def jouer(tmp_path, monkeypatch, monde, graines, verifications):
         except AssertionError as erreur:
             recit = "\n  ".join(histoire.recit)
             pytest.fail(f"graine {graine}, {erreur}\n  {recit}", pytrace=False)
-        shutil.rmtree(projet)
+        shutil.rmtree(tmp_path / "monde")
     return comptes
 
 
@@ -551,3 +570,434 @@ def test_ni_effacee_ni_admise_a_tort_et_toujours_levable(tmp_path, monkeypatch, 
         "serrees": ("effacables", "ecartees"),
     }[profil]
     assert all(comptes[t] > 0 for t in temoins), comptes
+
+
+# --- L'ouverture (lot M-b2b) -----------------------------------------------------------------
+#
+# La meme histoire, puis le vrai menage (`menage.faire_menage`) sur le config dir entier.
+# Chaque conversation, disparue comprise, y a des traces a son nom, des lignes
+# d'historique, un collage a elle, un partage, un souvenir. L'oracle ne change pas : ce qui
+# disparait est a des conversations que `effacement_permis` admet, ou est le souvenir d'une
+# conversation que le recit autorise a ecarter.
+
+PARTAGE = "0" * 16
+
+
+def lignes_du_journal(journal):
+    octets = (journal / "journal.jsonl").read_bytes()
+    return [json.loads(x) for x in octets.splitlines()]
+
+
+class Ouverture:
+    def __init__(self, histoire, racine):
+        self.histoire, self.racine = histoire, racine
+        self.config = racine / "config"
+        self.memoire, self.journal = racine / "memoire", racine / "journal"
+        for rep in (self.memoire, self.journal):
+            rep.mkdir(mode=0o700)
+        deposer(self.journal / "journal.jsonl", b"")
+        for notee in histoire.journal:
+            ecrire(self.journal, notee, lire_attributs=append_factice)
+        self.a_elle, self.lignes = {}, []
+        for x in histoire.conversations:
+            s = x.session
+            collage = f"{histoire.conversations.index(x) + 1:016x}"
+            chemins = [
+                self.config / "uploads" / s / "photo.png",
+                self.config / "paste-cache" / f"{collage}.txt",
+                racine / "tmp" / COMPTE / ENCODAGE / s / "i.png",
+                histoire.projet / s / "subagents" / "a.jsonl",
+                histoire.projet / f"{s}.orphaned-1.jsonl",
+            ]
+            for chemin in chemins:
+                deposer(chemin, s.encode())
+            self.a_elle[x] = {
+                *map(self.nom, chemins),
+                self.nom(histoire.projet / f"{s}.jsonl"),
+            }
+            self.lignes += [(x, historique(s, "a", collage, PARTAGE))]
+            if self.illisible(x):
+                self.lignes += [(None, f"illisible {s}\n".encode())]
+            deposer(self.souvenir(x), b"{}", 0o400)
+        self.lignes += [(x, historique(x.session, "b")) for x in histoire.conversations]
+        deposer(self.config / "paste-cache" / f"{PARTAGE}.txt")
+        # Deux lignes que rien n'efface : le collage partage reste cite.
+        self.lignes += [(None, historique("0" * 8, "c", PARTAGE))]
+        deposer(self.config / "history.jsonl", b"".join(x for _, x in self.lignes))
+
+    def illisible(self, x):
+        """Une conversation sur deux est nommee par une ligne que rien ne decode (S4)."""
+        return self.histoire.conversations.index(x) % 2 == 0
+
+    def nom(self, chemin):
+        return os.path.relpath(chemin, self.racine)
+
+    def souvenir(self, x):
+        return self.memoire / f"2026-01-01_{x.session}.json"
+
+    def ouvrir(self):
+        return faire_menage(
+            config=self.config,
+            encodage=ENCODAGE,
+            memoire=self.memoire,
+            journal=self.journal,
+            temporaire=self.racine / "tmp",
+            lire_attributs=append_factice,
+        )
+
+    def commander(self, x):
+        """`sophia-oublier` : l'oubli au journal, le souvenir retire, puis l'effacement."""
+        instant = "2026-12-01T00:00:00Z"
+        oubli = ligne(Evenement.OUBLI, "-", session=x.session, t=instant)
+        ecrire(self.journal, oubli, lire_attributs=append_factice)
+        self.souvenir(x).unlink()
+        issue, _ = effacer_commandee(
+            config=self.config,
+            encodage=ENCODAGE,
+            session=x.session,
+            journal=self.journal,
+            temporaire=self.racine / "tmp",
+            lire_attributs=append_factice,
+        )
+        return issue
+
+    def exiger_annulations_gardees(self):
+        """Propriete 5 : chaque annulation tapee dans une conversation qui se lisait, et dont
+        la transcription n'est plus la, est au journal, a son nom, a sa date ou apres."""
+        notees = {}
+        for lue in lignes_du_journal(self.journal):
+            if lue["mode"] == "oubli_annule":
+                notees.setdefault(lue["session"], []).append(lue["t"])
+        gardees = 0
+        for x in self.histoire.vivantes():
+            if not x.lisible or (self.histoire.projet / f"{x.session}.jsonl").exists():
+                continue
+            for g in self.histoire.gestes:
+                if g.demande == (OUBLI, False) and g.tape and x.porte(g):
+                    t = g.t.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    assert any(notee >= t for notee in notees.get(x.session, ())), (
+                        f"{self.histoire.nom(x)} : annulation detruite, geste {g.rang}"
+                    )
+                    gardees += 1
+        return gardees
+
+    def fichiers(self):
+        return {k: v for k, v in arbre(self.racine).items() if v[3] is not None}
+
+
+def verifier_ouverture(histoire, comptes, exact):
+    ouverture = Ouverture(histoire, histoire.projet.parents[2])
+    permises = {x for x in histoire.vivantes() if histoire.effacement_permis(x)}
+    avant = ouverture.fichiers()
+    bilan = ouverture.ouvrir()
+    apres = ouverture.fichiers()
+    assert set(apres) <= set(avant)
+    disparus = set(avant) - set(apres)
+    effacees = {
+        x
+        for x in permises
+        if ouverture.nom(histoire.projet / f"{x.session}.jsonl") in disparus
+    }
+    attendus = set().union(*(ouverture.a_elle[x] for x in effacees))
+    souvenirs = {ouverture.nom(ouverture.souvenir(x)): x for x in ouverture.a_elle}
+    # Tout ce qui est a une conversation effacee, et rien d'autre que des souvenirs.
+    assert disparus - set(souvenirs) == attendus
+    for nom in disparus & set(souvenirs):
+        x = souvenirs[nom]
+        assert x in effacees or any(
+            histoire.peut_ecarter(x, axe) for axe in (OUBLI, CONFIDENTIEL)
+        ), f"{histoire.nom(x)} : souvenir retire"
+        comptes["souvenirs"] += x not in effacees
+    assert all(ouverture.nom(ouverture.souvenir(x)) in disparus for x in effacees)
+    changes = {"config/history.jsonl", "journal/journal.jsonl"}
+    for nom in set(apres) - changes:
+        assert apres[nom] == avant[nom], nom
+    gardees = b"".join(ligne for x, ligne in ouverture.lignes if x not in effacees)
+    assert apres["config/history.jsonl"][3] == gardees
+    dites = Counter(issue for _, issue in bilan.issues)
+    restes = sum(map(ouverture.illisible, effacees))
+    assert dites[IssueOubli.EFFACEE_RESTES] == restes
+    assert dites[IssueOubli.EFFACEE] == len(effacees) - restes
+    comptes["avec un reste"] += restes
+    comptes["effacees"] += len(effacees)
+    comptes["refusees"] += sum(dites.values()) - len(effacees)
+    if exact:
+        # Rien n'a manque : tout ce qui est permis est fait, du premier coup.
+        assert effacees == permises, "permise, non effacee"
+    comptes["annulations"] += ouverture.exiger_annulations_gardees()
+    # Une seconde ouverture n'efface rien que la premiere aurait du laisser : une effacee
+    # compte encore pour presente, ses annulations bloquent toujours.
+    lignes = lignes_du_journal(ouverture.journal)
+    ouverture.ouvrir()
+    encore = set(apres) - set(ouverture.fichiers())
+    restantes = permises - effacees
+    assert encore <= set().union(set(), *(ouverture.a_elle[x] for x in restantes)) | {
+        ouverture.nom(ouverture.souvenir(x)) for x in restantes
+    }
+    ouverture.exiger_annulations_gardees()
+    if not encore:
+        assert lignes_du_journal(ouverture.journal) == lignes, "le journal grandit"
+
+
+def verifier_commande(histoire, comptes):
+    """`sophia-oublier` sur une conversation, puis deux ouvertures : la personne a choisi
+    celle-la, et rien d'autre ne part que ce que son recit permet."""
+    ouverture = Ouverture(histoire, histoire.projet.parents[2])
+    permises = {x for x in histoire.vivantes() if histoire.effacement_permis(x)}
+    vivantes = histoire.vivantes()
+    if not vivantes:
+        return
+    choisie = histoire.alea.choice(vivantes)
+    issue = ouverture.commander(choisie)
+    partie = not (histoire.projet / f"{choisie.session}.jsonl").exists()
+    assert partie is (issue in (IssueOubli.EFFACEE, IssueOubli.EFFACEE_RESTES))
+    comptes["commandees"] += partie
+    comptes["annulations"] += ouverture.exiger_annulations_gardees()
+    for _ in range(2):
+        ouverture.ouvrir()
+        comptes["annulations"] += ouverture.exiger_annulations_gardees()
+    for x in vivantes:
+        presente = (histoire.projet / f"{x.session}.jsonl").exists()
+        assert presente or x in permises | {choisie}, f"{histoire.nom(x)} : effacee"
+
+
+@pytest.mark.parametrize(
+    "monde, graines",
+    [(INTACT, range(300)), (ABIME, range(1000, 1500)), (SERRE, range(1000, 1200))],
+    ids=["intactes", "abimees", "serrees"],
+)
+def test_a_l_ouverture_seul_ce_que_la_personne_a_voulu_disparait(
+    tmp_path, monkeypatch, monde, graines
+):
+    def verifier(histoire, _, comptes):
+        verifier_ouverture(histoire, comptes, monde is INTACT)
+
+    comptes = jouer(tmp_path, monkeypatch, monde, graines, (verifier,))
+    assert comptes["effacees"] > 10 and comptes["refusees"] > 10, comptes
+    assert comptes["souvenirs"] > 10, comptes
+    assert 0 < comptes["avec un reste"] < comptes["effacees"], comptes
+    assert comptes["annulations"] > 0, comptes
+
+
+@pytest.mark.parametrize(
+    "monde, graines",
+    [(INTACT, range(2000, 2150)), (ABIME, range(3000, 3400))],
+    ids=["intactes", "abimees"],
+)
+def test_ni_la_commande_ni_les_ouvertures_suivantes_ne_perdent_une_annulation(
+    tmp_path, monkeypatch, monde, graines
+):
+    def verifier(histoire, _, comptes):
+        verifier_commande(histoire, comptes)
+
+    comptes = jouer(tmp_path, monkeypatch, monde, graines, (verifier,))
+    assert comptes["commandees"] > 10 and comptes["annulations"] > 10, comptes
+
+
+# --- Toutes les suites courtes (M-b2b, S1 et U1 ; relectures hostiles, P1 et R1) --------------
+#
+# Trois conversations au plus, « oublie » et « annule l'oubli », que le journal prend ou
+# manque : chacune s'ouvre par `/clear`, on passe de l'une a l'autre par `/resume`. Quatre
+# gestes suffisent aux suites fautives de P1 (B oublie, B annule, A oublie, B annule) et de
+# R1 (A oublie, B annule sans le journal, B oublie, puis DEUX ouvertures). Les conversations
+# sont numerotees dans l'ordre de leur premier geste : toutes jouent le meme role.
+
+OUBLIE_, ANNULE_, MANQUEE = "oublie", "annule", "annule, journal manque"
+
+
+def suites(longueur):
+    """[(conversation, geste), ...] ; la conversation neuve prend le numero suivant."""
+    faites = [()]
+    for _ in range(longueur):
+        faites = [
+            (*suite, (n, geste))
+            for suite in faites
+            for n in range(min(3, len({ou for ou, _ in suite}) + 1))
+            for geste in (OUBLIE_, ANNULE_, MANQUEE)
+        ]
+    return faites
+
+
+COURTES = [suite for longueur in range(1, 4) for suite in suites(longueur)]
+SUITES = COURTES + suites(4)
+
+
+class Table:
+    """Une suite jouee par le vrai crochet, puis le vrai menage, autant de fois qu'on veut.
+    `en_file` : une annulation que le journal manque a ete mise en file et retiree, sans
+    jamais etre envoyee ; le crochet ne l'a pas vue."""
+
+    def __init__(self, tmp_path, monkeypatch, suite, ecart, *, en_file=False):
+        self.racine, self.ecart, self.en_file = tmp_path / "monde", ecart, en_file
+        self.projet = self.racine / "config" / "projects" / ENCODAGE
+        for rep in (*reversed(self.projet.parents[:3]), self.projet):
+            rep.mkdir(mode=0o700)
+        for nom in ("memoire", "journal", "tmp"):
+            (self.racine / nom).mkdir(mode=0o700)
+        self.journal = deposer(self.racine / "journal" / "journal.jsonl", b"").parent
+        self.histoire = Histoire(random.Random(0), self.projet, monkeypatch)
+        self.sessions = [self.histoire.ouvrir() for _ in range(3)]
+        self.annulations, self.ecrites = [], 0
+        for n, geste in suite:
+            self.jouer(n, geste)
+
+    def jouer(self, n, geste):
+        h, ou = self.histoire, self.sessions[n]
+        h.t += timedelta(seconds=self.ecart)
+        if geste != OUBLIE_:
+            self.annulations.append((n, h.t.strftime("%Y-%m-%dT%H:%M:%SZ")))
+        if geste == MANQUEE and self.en_file:
+            file = {"type": "queue-operation", "sessionId": ou.session}
+            file["timestamp"] = h.t.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            mise = {"operation": "enqueue", "content": PHRASES[OUBLI, False]}
+            h._ecrire_fichier(ou, file | mise, file | {"operation": "remove"})
+        else:
+            refus = 0 if geste == MANQUEE else None
+            h.envoyer(ou, (OUBLI, geste == OUBLIE_), refus=refus)
+        h.recit.append(f"  ({geste})")
+        for ligne_ in h.journal[self.ecrites :]:
+            ecrire(self.journal, ligne_, lire_attributs=append_factice)
+        self.ecrites = len(h.journal)
+
+    def _lieux(self):
+        return {
+            "config": self.racine / "config",
+            "encodage": ENCODAGE,
+            "journal": self.journal,
+            "temporaire": self.racine / "tmp",
+            "lire_attributs": append_factice,
+        }
+
+    def ouvrir(self):
+        """Une ouverture ; les conversations parties depuis le debut."""
+        faire_menage(memoire=self.racine / "memoire", **self._lieux())
+        return self.parties()
+
+    def commander(self, n):
+        session = self.sessions[n].session
+        t = self.histoire.t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        oubli = ligne(Evenement.OUBLI, "-", session=session, t=t)
+        ecrire(self.journal, oubli, lire_attributs=append_factice)
+        issue = effacer_commandee(session=session, **self._lieux())
+        assert issue == (IssueOubli.EFFACEE, 0), self.histoire.recit
+        return self.parties()
+
+    def parties(self):
+        """Verifie au passage la propriete 5, lue au journal."""
+        parties = {
+            n
+            for n, x in enumerate(self.sessions)
+            if not (self.projet / f"{x.session}.jsonl").exists()
+        }
+        notees = {
+            (x["session"], x["t"])
+            for x in lignes_du_journal(self.journal)
+            if x["mode"] == "oubli_annule"
+        }
+        for n, t in self.annulations:
+            assert n not in parties or any(
+                session == self.sessions[n].session and notee >= t
+                for session, notee in notees
+            ), f"annulation de C{n} detruite : {self.histoire.recit}"
+        return parties
+
+    def fermer(self):
+        shutil.rmtree(self.racine)
+
+
+def permises_par(suite, ecart):
+    """Lu sur la suite seule, la derniere oubliee d'abord : une conversation peut partir si
+    son dernier geste est « oublie », et qu'aucune annulation, nulle part, n'est de la meme
+    seconde ou d'apres."""
+    derniers = {n: rang for rang, (n, _) in enumerate(suite)}
+    return [
+        n
+        for n, rang in sorted(derniers.items(), key=lambda x: -x[1])
+        if suite[rang][1] == OUBLIE_
+        and all(geste == OUBLIE_ for _, geste in suite[rang if ecart else 0 :])
+    ]
+
+
+def recopiee(suite, n):
+    """Vrai si effacer `n` ajoute une annulation au journal : il a manque sa derniere."""
+    siennes = [geste for ou, geste in suite if ou == n and geste != OUBLIE_]
+    return bool(siennes) and siennes[-1] == MANQUEE
+
+
+def attendues_de(suite, ecart, deja=()):
+    """`permises_par`, moins le prix accepte de U1 : une annulation recopiee suit, au journal,
+    les oublis encore en attente, et les bloque jusqu'a ce qu'ils soient redits."""
+    parties, bloque = set(), any(recopiee(suite, n) for n in deja)
+    for n in permises_par(suite, ecart):
+        if n not in deja and not bloque:
+            parties.add(n)
+            bloque = recopiee(suite, n)
+    return parties | set(deja)
+
+
+MANIERES = {
+    # (secondes entre deux gestes, une annulation manquee n'est que dans la file, suites) ;
+    # les quatre gestes partout ont ete joues une fois (registre), trois suffisent a R1.
+    "a des minutes distinctes": (60, False, SUITES),
+    "dans la meme seconde": (0, False, COURTES),
+    "manquees parce qu'en file": (60, True, COURTES),
+}
+
+
+@pytest.mark.parametrize("maniere", MANIERES)
+def test_aucune_suite_courte_n_efface_contre_une_annulation(
+    tmp_path, monkeypatch, maniere
+):
+    """A la premiere ouverture, exactement ce qui est attendu ; aux deux suivantes, sans
+    aucun geste, rien de plus, et pas une ligne de plus au journal."""
+    ecart, en_file, jouees = MANIERES[maniere]
+    vues, retenues = Counter(), 0
+    for suite in jouees:
+        if en_file and not any(geste == MANQUEE for _, geste in suite):
+            continue
+        table = Table(tmp_path, monkeypatch, suite, ecart, en_file=en_file)
+        attendues = attendues_de(suite, ecart)
+        assert table.ouvrir() == attendues, table.histoire.recit
+        lignes = lignes_du_journal(table.journal)
+        for _ in range(2):
+            assert table.ouvrir() == attendues, table.histoire.recit
+            assert lignes_du_journal(table.journal) == lignes, table.histoire.recit
+        vues[len(attendues)] += 1
+        retenues += attendues != set(permises_par(suite, ecart))
+        table.fermer()
+    assert min(vues[n] for n in range(3)) > 0, vues
+    assert (retenues > 0) is (ecart > 0), "le prix de U1 est atteint"
+
+
+def test_aucune_suite_courte_n_efface_contre_une_annulation_apres_la_commande(
+    tmp_path, monkeypatch
+):
+    """`sophia-oublier` sur chacune, puis deux ouvertures (R1 : par lui, `A` partait des la
+    premiere). La personne l'a choisie : elle part toujours, quoi qu'elle ait annule."""
+    autres = 0
+    for suite in COURTES:
+        for n in {ou for ou, _ in suite}:
+            table = Table(tmp_path, monkeypatch, suite, 60)
+            assert table.commander(n) == {n}, table.histoire.recit
+            attendues = attendues_de(suite, 60, deja=(n,))
+            for _ in range(2):
+                assert table.ouvrir() == attendues, (n, table.histoire.recit)
+            autres += len(attendues) > 1
+            table.fermer()
+    assert autres > 10
+
+
+def test_redire_l_oubli_debloque_toujours(tmp_path, monkeypatch):
+    """La sortie que l'annonce donne : rouvrir la conversation et redire « oublie ». Apres
+    une ouverture, qui a pu en effacer d'autres et recopier leurs annulations."""
+    bloquees = 0
+    for suite in COURTES:
+        if (0, OUBLIE_) not in suite or all(geste == OUBLIE_ for _, geste in suite):
+            continue
+        table = Table(tmp_path, monkeypatch, suite, 60)
+        if 0 not in table.ouvrir():
+            bloquees += 1
+            table.jouer(0, OUBLIE_)
+            assert 0 in table.ouvrir(), table.histoire.recit
+        table.fermer()
+    assert bloquees > 20

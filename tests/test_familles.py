@@ -465,9 +465,105 @@ def test_conditions_c_et_d_le_journal_ne_dement_pas(tmp_path, cas):
     poser(tmp_path, A, contenu(A, [*BASE, *map(user, textes)]))
     etat = journal(*((A, demande, m) for demande, m in notees))
     assert effacable(tmp_path, A, etat) is attendu
-    # Ce que le journal note pour une autre conversation n'y fait rien.
-    etat = journal((B, Demande.OUBLI_ANNULE, 5), *((A, d, m) for d, m in notees))
+    # Une annulation envoyee dans une autre conversation, avant l'oubli : sans effet.
+    siennes = [(A, d, m) for d, m in notees]
+    avant = [(B, Demande.OUBLI, 1), (B, Demande.OUBLI_ANNULE, 2)]
+    presente = poser(tmp_path, B, contenu(B, BASE))
+    assert effacable(tmp_path, A, journal(*avant, *siennes)) is attendu
+    # Apres lui : jamais (M-b2b, S1), que l'autre ait eu ou non son propre oubli, qu'elle
+    # l'ait encore ou non, qu'elle soit presente ou non.
+    annule, redit = (B, Demande.OUBLI_ANNULE, 9), (B, Demande.OUBLI, 10)
+    suites = [
+        [annule],
+        [(B, Demande.OUBLI, 8), annule],
+        [annule, redit],
+        [*avant, annule],
+    ]
+    for efface in (False, True):
+        if efface:
+            presente.unlink()
+        for ailleurs in suites:
+            assert effacable(tmp_path, A, journal(*siennes, *ailleurs)) is False
+
+
+# --- L'annulation d'ailleurs (M-b2b, S1) : une borne, une seconde ---
+
+# L'oubli de `A` est tape a la minute 4, seconde 0 (`contenu`).
+SECONDES = {"une avant": (-1, True), "la meme": (0, False), "une apres": (1, False)}
+
+
+def annulee_ailleurs(projet, instant, **extra):
+    """`B` dit « annule l'oubli » a `instant`, un texte brut de `timestamp`."""
+    brut = contenu(B, [*BASE, user(OUBLI_ANNULE, **extra)]).splitlines(keepends=True)
+    derniere = json.loads(brut[-1]) | {"timestamp": instant}
+    poser(projet, B, b"".join(brut[:-1]) + json.dumps(derniere).encode() + b"\n")
+
+
+@pytest.mark.parametrize("decalage", SECONDES)
+@pytest.mark.parametrize("ou", ["journal", "transcription"])
+def test_une_annulation_d_ailleurs_de_la_meme_seconde_ou_d_apres_bloque(
+    tmp_path, ou, decalage
+):
+    """Au journal, ou dans une transcription presente que le journal a manquee."""
+    secondes, attendu = SECONDES[decalage]
+    poser(tmp_path, A, contenu(A, OUBLIEE))
+    t = heure(4, secondes)
+    lignes = [ligne_journal(Evenement.DEMANDE_MEMOIRE, "oubli", session=A, t=heure(4))]
+    if ou == "journal":
+        poser(tmp_path, B, contenu(B, BASE))
+        # Avant dans le journal : seule la date peut bloquer.
+        annulee = ligne_journal(
+            Evenement.DEMANDE_MEMOIRE, "oubli_annule", session=B, t=t
+        )
+        lignes.insert(0, annulee)
+    else:
+        # Les fractions ne departagent pas une seconde.
+        annulee_ailleurs(tmp_path, t[:-1] + ".000Z")
+    etat = EtatMemoire(tuple(lignes), frozenset(), frozenset())
     assert effacable(tmp_path, A, etat) is attendu
+
+
+def test_dans_la_meme_seconde_les_fractions_ne_liberent_pas(tmp_path):
+    """L'oubli a .900, l'annulation a .100 : au doute, elle bloque."""
+    brut = contenu(A, [*BASE, user(OUBLIE)]).replace(b":04:00.000Z", b":04:00.900Z")
+    assert b":04:00.900Z" in brut, "le banc doit dater l'oubli dans la seconde"
+    poser(tmp_path, A, brut)
+    annulee_ailleurs(tmp_path, heure(4)[:-1] + ".100Z")
+    assert effacable(tmp_path, A, journal((A, Demande.OUBLI, 4))) is False
+
+
+@pytest.mark.parametrize("rang", ["apres", "avant"])
+def test_au_journal_le_rang_bloque_meme_si_l_horloge_a_recule(tmp_path, rang):
+    """Notee apres l'oubli mais datee d'une heure avant : bloque. Notee et datee avant : non."""
+    poser(tmp_path, A, contenu(A, OUBLIEE))
+    lignes = [
+        ligne_journal(Evenement.DEMANDE_MEMOIRE, "oubli", session=A, t=heure(4)),
+        ligne_journal(
+            Evenement.DEMANDE_MEMOIRE, "oubli_annule", session=B, t=heure(-60)
+        ),
+    ]
+    if rang == "avant":
+        lignes.reverse()
+    etat = EtatMemoire(tuple(lignes), frozenset(), frozenset())
+    assert effacable(tmp_path, A, etat) is (rang == "avant")
+
+
+@pytest.mark.parametrize("instant", ["hier", "", None, 12, "2026-13-45T99:00:00Z"])
+def test_une_annulation_d_ailleurs_sans_date_lisible_bloque(tmp_path, instant):
+    poser(tmp_path, A, contenu(A, OUBLIEE))
+    etat = journal((A, Demande.OUBLI, 4))
+    annulee_ailleurs(tmp_path, heure(2)[:-1] + ".000Z")
+    assert effacable(tmp_path, A, etat) is True
+    annulee_ailleurs(tmp_path, instant)
+    assert effacable(tmp_path, A, etat) is False
+
+
+@pytest.mark.parametrize("texte", [CONF_ANNULE, OUBLIE, "j'annule l'oubli demain"])
+def test_un_autre_message_d_ailleurs_ne_bloque_pas(tmp_path, texte):
+    """Seule l'annulation d'un oubli compte, pas ce qui lui ressemble."""
+    poser(tmp_path, A, contenu(A, OUBLIEE))
+    poser(tmp_path, B, contenu(B, [*BASE, sophia("Oui ?"), user(texte)]))
+    assert effacable(tmp_path, A, journal((A, Demande.OUBLI, 4))) is True
 
 
 # --- 2. Propriete : de vraies transcriptions au hasard, une verite tenue a part ----------

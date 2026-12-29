@@ -278,7 +278,15 @@ def test_les_constantes_sont_fermees_ascii_et_distinctes():
         assert "prochaine ouverture" in annonces["oubli"]
         assert "annule l'oubli" in annonces["oubli"]
     assert "reconnue, non enregistree" in cc.DEMANDE_NON_ENREGISTREE
-    assert "relue dans la conversation" in cc.DEMANDE_NON_ENREGISTREE
+    # M-b2b, S1 : une annulation que le journal a manquee ne protege pas une autre
+    # conversation. Rien n'est promis, la phrase est a renvoyer, et rien ne sera efface.
+    assert "renvoyer la phrase" in cc.DEMANDE_NON_ENREGISTREE
+    assert "relue" not in cc.DEMANDE_NON_ENREGISTREE
+    assert (
+        "Une annulation non enregistree peut ne pas proteger une autre conversation."
+        in cc.DEMANDE_NON_ENREGISTREE
+    )
+    assert "n'efface rien" in cc.DEMANDE_NON_ENREGISTREE
     # U5 : vrai aussi quand une demande est deja active, ce que le code ne lit pas.
     assert "ce message n'a rien change" in cc.DEMANDE_APPROCHANTE
     assert "une demande deja enregistree reste en vigueur" in cc.DEMANDE_APPROCHANTE
@@ -323,7 +331,7 @@ def test_f2_f4_les_annonces_disent_les_copies_et_quand_l_effacement_aura_lieu():
     for annonces in (cc.ANNONCES_DEMANDE, cc.ANNONCES_DEMANDE_SEULE):
         oubli = annonces["oubli"]
         condition = oubli.index(
-            "a la prochaine ouverture si cette phrase, tapee et sans image"
+            "a la prochaine ouverture avec memoire si cette phrase, tapee et sans image"
         )
         sinon = oubli.index("sinon elle sera seulement ecartee")
         for cas in (

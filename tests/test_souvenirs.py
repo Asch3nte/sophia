@@ -1804,6 +1804,9 @@ SURFACE = {
     # la session par la regle de la relecture (`_lire`) et rend absent / valide /
     # code d'ecart ; ne rend aucun contenu, n'agrege rien. Nom inchange.
     "souvenir_present",
+    # M-b2b (registre `sophia-memoire-auto`, B11) : les sessions qui ont un souvenir, pour
+    # retirer celui d'une ecartee ; ne lit que des noms, n'agrege rien.
+    "sessions_avec_souvenir",
     # Lot M-b1 (contrat M-b §2.3) : souvenir remplacable. `souvenir_de_session` et
     # `refus_de_remplacement` servent le code 3 avant l'appel au modele ;
     # `horodatage_de_tour` ecrit `dernier_tour`. Aucun ne fusionne deux souvenirs :

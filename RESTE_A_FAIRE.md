@@ -1,8 +1,8 @@
 # Reste a faire — sophia
 
 > Mis a jour le 2026-12-29. **Etat present** : main@201720c (PR #103, M-b1, fusionnee) ; **la VM porte cd92d95**
-> (M-b1, deploye le 2026-12-28). **M-b2a ecrit sur `lot-mb2-oubli`, NON commite, NON fusionne, NON deploye** ;
-> **M-b2b a faire** ; les deux se deploient ensemble. **Ensuite M-c.**
+> (M-b1, deploye le 2026-12-28). **M-b2a (PR #105, brouillon, f5a2dc4) et M-b2b (branche `lot-mb2b-effacement`) codes,
+> NON fusionnes, NON deployes ; a deployer ENSEMBLE**, apres les mesures V4. **Ensuite M-c.**
 > **File des lots** (cadrage `docs/scoping/free-action.md`, valide par la personne le 2026-12-27) : M-b, M-c, puis L1+L2
 > (deployes ensemble), L3, L4, U2 (gematria), E1, I-1d, W. **En parallele** : P1.
 > **Rien de ce cadrage n'est en service** : web, fichiers et scripts restent fermes a Sophia jusqu'a L1 et L2, le « oui » jusqu'a L3.
@@ -36,25 +36,47 @@
     - Residus acceptes de M-b1 : EXPLOITATION §2.2 (session sans aucune ligne sous `--sans-memoire`) et §3.14
       (masquage, message futur, meme milliseconde, 32 dates).
     - **M-b2a** (demandes reconnues, crochet `UserPromptSubmit`, mode confidentiel, familles de copies,
-      `Familles.effacable`, code 5 de `sophia-resumer`) : code ecrit, tests ecrits ; au dernier rapport (serie 4,
-      2026-12-29), 12 rouges dus aux annonces dans `test_crochet_message`, en cours d'adaptation ; ni `delta` ni suite
-      complete sur cet etat. **NON fusionne, NON deploye.** Budget hostile epuise (3/3, dernier constat C3) : pas de 4e
-      passe (a dire a la personne) ; le modele aleatoire de la passe 3 reste a porter en test du depot.
-      **A deployer AVEC M-b2b** : l'annonce « effacee a la prochaine ouverture » n'est vraie qu'avec lui.
-    - **M-b2b** : a faire (`menage.py`, effacement a l'ouverture par le lanceur, sous la seule autorisation de
-      `Familles.effacable` ; retrait des souvenirs deja ecrits d'une conversation confidentielle ou a oublier, encore
-      injectes avec b2a ; dire a l'ouverture « ecartee, pas effacee » ; `sophia-oublier` ; `.remplacement.tmp`). Ses
-      passes hostiles attaquent `effacable` au bout de sa chaine.
-    - Residus acceptes de M-b2a (EXPLOITATION §2.7) : retour en arriere apres l'oubli puis depart sans rien taper ;
-      copie disparue (annulation perdue avec son fichier, ou copie nee apres la demande sans ancetre restant) ; deux
+      `Familles.effacable`, code 5 de `sophia-resumer`) : code, commite (f5a2dc4), PR #105 en brouillon. **NON fusionne,
+      NON deploye.** Passes hostiles closes (3/3).
+    - **M-b2b** (effacement reel a l'ouverture, `menage.py` ; `sophia-oublier --config --execution` ; EXPLOITATION §2.5,
+      §2.7, §3.13), empile sur b2a : code et teste par fichiers nommes. **NON fusionne, NON deploye.** Passes hostiles
+      closes (3/3, dernier constat C3), retouche finale sans 4e passe : W2 et W3 faits, W1 non retenu. Ni `delta` ni
+      suite complete au dernier rapport de test.
+    - **A deployer ensemble** : l'annonce « effacee a la prochaine ouverture » n'est vraie qu'avec b2b.
+    - **A mesurer sur la VM avant le deploiement (V4)** :
+      - photo envoyee du telephone avec l'oubli (piece jointe, `uploads/`) ;
+      - conversation avec outils, images et collages longs : ou sont le texte et l'identifiant ; noms reels de
+        `file-history`, `uploads`, `image-cache`, `dev-mods`, `tasks`, `debug` ;
+      - emplacement reel de `claude-<uid>` (le menage ne regarde que `/tmp`) ;
+      - duree d'une ouverture avec oubli, sans oubli, cout d'une demande et du crochet memoire ;
+      - profil reel de Sophia (fin de session apres un oubli, forme de `/exit`) ;
+      - `/resume`, ouverture et telephone normaux apres un effacement ; aucun fichier recree apres effacement ;
+      - fichier d'une copie juste apres `/branch` ; premier message d'une conversation ; `derived-from` existe-t-il sur le
+        2.1.322.
+    - Residus acceptes, a connaitre (EXPLOITATION §2.7) : extrait garde par une autre conversation ; identifiant sans
+      texte ; copies, sauvegardes, Anthropic ; horloge reculee avec annulation manquee ; toute annulation posterieure
+      bloque, et une annulation recopiee peut bloquer un oubli legitime, meme a journal complet quand elle a ete tapee pendant une
+      reponse (redire debloque ; la condition W1 prevue pour l'eviter a ete jugee insuffisante et n'est pas dans le code) ; ligne illisible de
+      `history.jsonl` ; annulation que seuls `superseded-*`, `orphaned-*` ou `history.jsonl` porteraient, ou dans une
+      ligne indecodable de plus de 8 Mio que le journal a manquee ; date d'annulation illisible ou future
+      (`sophia-oublier`) ; moteur ou programme lance a la main pendant le menage ; verrou tenu plus de 10 s par nous
+      (machine suspendue) ; lecture de plus de 10 s : jamais efface ; beaucoup de collages avec un historique de plus de
+      150 Mio : peut rester inacheve (extrapole) ; au-dela d'environ 1 Gio de transcriptions, aucun souvenir injecte des
+      qu'une demande est au journal (extrapole) ; sous-repertoire en lecture seule : inacheve pour toujours (a revoir en
+      L2).
+    - Residus acceptes de M-b2a : retour en arriere apres l'oubli puis depart sans rien taper ; copie disparue ; deux
       copies de part et d'autre d'une compaction, originale disparue ; demande manquee par le journal ; un fichier de
       session illisible rend l'annonce reduite et empeche tout effacement ; messages en file avec deux copies ouvertes ;
-      deux annulations dans la meme seconde ; demande envoyee pendant une ouverture sans memoire (les copies restent
-      sans memoire) ; « annule la suppression » sans aucune annonce.
-    - **A mesurer sur la VM avant le deploiement de b2a et b2b (V4)** : photo du telephone (piece jointe de l'oubli,
-      `uploads/`) ; profil reel de Sophia (fin de session apres un oubli) ; cout a l'ouverture et d'une demande ;
-      fichier d'une copie juste apres `/branch` ; premier message d'une conversation ; `derived-from` (existe-t-il sur
-      le 2.1.322) ; apres b2b, ouverture, `/resume` et telephone normaux et aucun fichier recree.
+      deux annulations dans la meme seconde ; demande envoyee pendant une ouverture sans memoire ; « annule la
+      suppression » sans aucune annonce.
+    - Dettes de test : perte d'une ligne d'`history.jsonl` par un ecrivain sans verrou non figee ; collage garde par une
+      ligne illisible sans l'identifiant ; processus tue entre le menage et `exec` ; refus redit une fois de trop si la
+      ligne `ouverture` ne s'ecrit pas ; copies avec journal troue hors tirage aleatoire ; panne pendant la commande avec
+      annulation en file ; reprise du verrou par un vrai moteur et `sophia-oublier --config` par son vrai processus
+      jamais joues ; autre compte et autre disque (root requis) ; duree reelle sur la VM ; echeance du crochet memoire sur
+      de gros volumes.
+    - Non fait : `.remplacement.tmp` de la memoire (laisse par un arret brutal d'un remplacement) n'est pas traite par le
+      menage.
   - **M-c** resumes automatiques par un timer de la VM, seuils, plafond, alertes : a faire.
   - **M-d** « retiens ca » : a faire.
   - **M-e** conversations de plus de 100 000 caracteres : a faire.

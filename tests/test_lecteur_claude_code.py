@@ -925,6 +925,21 @@ def test_l_environnement_est_celui_de_la_preparation_sans_variable_injectee(
     assert version["env"] == appel["env"]
 
 
+def test_le_lecteur_ne_recoit_jamais_tmpdir(monde, tmp_path):
+    """M-b2b, R3 : le moteur rangerait ses fichiers hors du `/tmp` que le menage regarde."""
+    monde.base = {
+        **monde.base,
+        "TMPDIR": str(tmp_path),
+        "CLAUDE_CODE_TMPDIR": str(tmp_path),
+    }
+    nom = monde.deposer()
+    monde.lancer(monde.preparer(), nom)
+    (appel,) = monde.lances()
+    (version,) = monde.versions_lues()
+    for recu in (appel["env"], version["env"]):
+        assert not {"TMPDIR", "CLAUDE_CODE_TMPDIR"} & set(recu)
+
+
 def test_le_moteur_tourne_dans_le_lecteur_stdin_vide_fd_0_a_2_et_le_verrou(monde):
     """K1 (ecart assume a §3 de l'expert) : le chef herite du verrou rl, et de rien
     d'autre que 0-2. Le descripteur herite est le fichier de verrou de rl, et c'est

@@ -68,6 +68,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain
 from typing import NamedTuple, NoReturn
 
 from sophia.demandes import (
@@ -75,10 +76,13 @@ from sophia.demandes import (
     Demande,
     DemandeDatee,
     EtatMemoire,
+    annulation_posterieure,
+    annulation_tenace,
     demande_active,
     demandes_du_journal,
     oubli_dementi,
     reconnaitre,
+    sans_recopies,
 )
 from sophia.magasin import _fermer
 
@@ -379,6 +383,20 @@ class Ecart(enum.Enum):
     CONFIDENTIELLE = "confidentielle"
 
 
+class Empechement(enum.Enum):
+    """Pourquoi une conversation ne peut pas etre effacee : ensemble ferme."""
+
+    # Son dernier geste n'est pas un oubli tape seul (`_finit_par_oubli`).
+    SUITE = "suite"
+    COPIE = "copie"
+    # Elle, ou une autre du repertoire qui pourrait en etre une copie, ne se lit pas.
+    ILLISIBLE = "illisible"
+    # Une annulation d'oubli la vise, ou peut la viser : `demandes.annulation_posterieure`.
+    ANNULATION = "annulation"
+    # De meme, et redire l'oubli n'y changerait rien : `demandes.annulation_tenace`.
+    ANNULATION_TENACE = "annulation_tenace"
+
+
 class Familles:
     """Les conversations du repertoire ouvert `projet`, copies reunies, devant l'`etat` de
     la memoire au journal.
@@ -390,20 +408,19 @@ class Familles:
     `sophia-memoire-auto`, serie 3) : comparer les premieres lignes ne suffirait pas. Une
     famille n'a qu'un etat, celui de tous ses membres.
 
-    `ecart` et `effacable` sont les seules reponses : la premiere ne permet jamais
-    d'effacer. `copies_presentes` ne sert qu'a noter une demande au nom de chaque copie, tant
+    `ecart` et `effacable` (dont `empechement` dit la raison) sont les seules reponses : la
+    premiere ne permet jamais d'effacer. `copies_presentes` ne sert qu'a noter une demande au nom de chaque copie, tant
     que leurs fichiers les relient. Les lectures sont faites a la demande et gardees : un
     objet vaut pour un instant, a refaire apres une attente. `echeance`, un instant de
     `time.monotonic` : au-dela, plus aucune transcription n'est lue pour reunir les copies,
-    et ce qui manque compte comme un fichier refuse. Un autre fichier refuse (lien, droits),
-    enorme ou
-    en panne ne fait rien lever, et rend `effacable` faux ; seule une panne, `OSError`, sur
-    une copie de la session ou sur une session que le journal ecarte traverse. `projet` a
-    `None` (repertoire absent) : le journal seul decide.
+    et ce qui manque compte comme un fichier refuse. Un autre fichier refuse
+    (lien, droits), enorme ou en panne ne fait rien lever, et rend `effacable` faux ; seule
+    une panne, `OSError`, sur une copie de la session ou sur une session que le journal
+    ecarte traverse. `projet` a `None` (repertoire absent) : le journal seul decide.
 
     Residus : une session que le journal ecarte, au fichier refuse, n'ecarte que les copies
     qui la nomment ; deux copies de part et d'autre d'une compaction, dont l'originale a disparu,
-    si aucune ne la nomme ; une demande que le journal a manquee n'ecarte les copies que si
+    si l'une des deux au moins ne la nomme pas ; une demande que le journal a manquee n'ecarte les copies que si
     l'etat n'est pas vide, ou si la session qui la porte est examinee avant elles. Le moteur
     retire les vieux fichiers, et avec eux ce qui relie une famille : une copie nee apres une
     demande n'est plus ecartee si toutes les conversations qu'elle nomme, ou dont elle
@@ -427,6 +444,8 @@ class Familles:
         self._groupes: dict[str, set[str]] | None = None
         # Les sessions dont `_grouper` a lu la transcription, en entier ou non.
         self._presentes: set[str] = set()
+        # Quand un oubli a ete annule, dans chacune (`_Marques.annulations`).
+        self._annulations: dict[str, tuple[datetime | None, ...]] = {}
         # Vrai si tous les fichiers de session du repertoire ont ete lus en entier.
         self._groupes_surs = False
 
@@ -471,21 +490,47 @@ class Familles:
         return None if demande is None else Ecart.CONFIDENTIELLE
 
     def effacable(self, session: str) -> bool:
-        """La seule autorisation d'effacer `session` pour toujours. Faux au moindre doute :
-        la conversation est alors ecartee, et l'oubli se redemande. Vrai, `ecart` ne rend
-        jamais `None` ni `CONFIDENTIELLE`. Ne leve pas d'`OSError`."""
+        """La seule autorisation d'effacer `session` pour toujours sur la foi de ce que la
+        personne y a tape. Faux au moindre doute (`empechement`) : la conversation est
+        alors ecartee, et l'oubli se redemande. Vrai, `ecart` ne rend jamais `None` ni
+        `CONFIDENTIELLE`. Ne leve pas d'`OSError`."""
+        return self.empechement(session) is None
+
+    def empechement(self, session: str) -> Empechement | None:
+        """Pourquoi `session` n'est pas effacable, le premier trouve ; `None` : elle l'est.
+        Sa transcription seule est lue si elle ne finit pas par un oubli. Ne leve pas
+        d'`OSError`."""
         try:
-            return (
-                _proteger(_finit_par_oubli, self._projet, session) == (None, True)
-                and self.famille(session) == {session}
-                and self._groupes_surs
-                and not oubli_dementi(
-                    demandes_du_journal(self._etat.lignes, {session}),
-                    self._dites_par(session),
-                )
+            code, finie = _proteger(_finit_par_oubli, self._projet, session)
+            if code is not None:
+                return Empechement.ILLISIBLE
+            if finie is not True:
+                return Empechement.SUITE
+            if self.famille(session) != {session}:
+                return Empechement.COPIE
+            if not self._groupes_surs:
+                return Empechement.ILLISIBLE
+            dites = self._dites_par(session)
+            oublis = [d.instant for d in dites if d.demande is Demande.OUBLI]
+            lignes = self._etat.lignes
+            notees = demandes_du_journal(
+                sans_recopies(lignes, session, self.annulations(session)), {session}
             )
+            annulees = tuple(chain.from_iterable(self._annulations.values()))
+            if (
+                not oublis
+                or oubli_dementi(notees, dites)
+                or annulation_posterieure(lignes, session, oublis[-1], annulees)
+            ):
+                tenace = annulation_tenace(
+                    lignes, notees, dites, annulees, datetime.now(UTC)
+                )
+                return (
+                    Empechement.ANNULATION_TENACE if tenace else Empechement.ANNULATION
+                )
         except OSError:
-            return False
+            return Empechement.ILLISIBLE
+        return None
 
     def famille(self, session: str) -> frozenset[str]:
         """`session` et toutes ses copies, a tout degre. `OSError` : `ecart`."""
@@ -502,6 +547,12 @@ class Familles:
             (famille & self._presentes) - {session},
             self._groupes_surs and session in self._presentes,
         )
+
+    def annulations(self, session: str) -> tuple[datetime | None, ...]:
+        """L'instant de chaque annulation d'oubli que porte la transcription de `session`
+        (`_annulation_d_oubli`) ; vide si elle n'a pas ete lue. `OSError` : `ecart`."""
+        self.famille(session)
+        return self._annulations.get(session, ())
 
     def _grouper(self) -> dict[str, set[str]]:
         groupes: dict[str, set[str]] = {}
@@ -543,6 +594,7 @@ class Familles:
                 surs = False
                 continue
             self._presentes.add(session)
+            self._annulations[session] = marques.annulations
             surs = surs and marques.entieres
             for nommee in marques.nommees:
                 unir(session, nommee)
@@ -862,14 +914,18 @@ _COPIE_DE = re.compile(
 # (5 520 transcriptions, moteur 2.1.322 compris) : les 93 625 lignes a `uuid`, sans
 # exception, et chacune n'en porte qu'un.
 _DEBUT_DE_CHAINE = b'{"parentUuid":'
+# Une date de la forme relevee (`HORODATAGE`), jamais rendue.
+_DATE_SUBSTITUEE = "2026-01-01T00:00:00.000Z"
 
 
 class _Marques(NamedTuple):
-    """Interne : ce qui relie une transcription a ses copies. `entieres` : le fichier a ete
-    lu jusqu'au bout, et tout ce qui pouvait en nommer une autre compris."""
+    """Interne : ce qui relie une transcription a ses copies, et l'instant de chaque
+    annulation d'oubli qu'elle porte, `None` si sa date ne se lit pas. `entieres` : le
+    fichier a ete lu jusqu'au bout, et tout ce qui pouvait en nommer une autre compris."""
 
     uuids: frozenset[bytes]
     nommees: frozenset[str]
+    annulations: tuple[datetime | None, ...]
     entieres: bool
 
 
@@ -918,16 +974,52 @@ def _copie_de(ligne: bytes, connues: set[str]) -> tuple[set[str], bool]:
     return {source}, True
 
 
+def _annulation_d_oubli(ligne: bytes) -> tuple[datetime | None, ...]:
+    """L'instant de l'annulation d'oubli que porte `ligne`, s'il y en a une ; `None` si sa
+    date ne se lit pas. Une annulation suggeree, retiree par un retour en arriere, ou mise
+    en file sans avoir ete envoyee, en est une : ici elle ne fait que proteger. Residu :
+    celle d'une ligne qui ne se decode pas, ou au-dela de `LIGNE_MAX`, n'est pas vue."""
+    en_file = b'"queue-operation"' in ligne
+    if not (en_file or _peut_etre_humaine(ligne)) or len(ligne) > LIGNE_MAX:
+        return ()
+    try:
+        donnees = _decoder(ligne)
+    except _Refus:
+        return ()
+    if type(donnees) is not dict:
+        return ()
+    if donnees.get("type") == "queue-operation":
+        texte = donnees.get("content")
+        if type(texte) is not str or reconnaitre(texte) is not Demande.OUBLI_ANNULE:
+            return ()
+        try:
+            return (_horodatage(donnees),)
+        except _Lacune:
+            return (None,)
+    # Seconde lecture, date substituee : la date seule manquait-elle ?
+    for lue in (donnees, donnees | {"timestamp": _DATE_SUBSTITUEE}):
+        try:
+            apport, _ = _tour_de_la_personne(lue, lue.get("type"))
+        except _Lacune:
+            continue
+        if apport is None or reconnaitre(apport[1]) is not Demande.OUBLI_ANNULE:
+            return ()
+        return (apport[2] if lue is donnees else None,)
+    return ()
+
+
 def _lire_marques(projet: int, session: str, *, echeance: float = math.inf) -> _Marques:
     """Les `uuid` de la transcription et les sessions dont elle se dit la copie :
     `forkedFrom.sessionId` (moteur 2.1.322) et une ligne `derived-from` de `via` `fork`
-    (2.1.341, registre `sophia-memoire-auto`, J1). Un fichier trop grand ou qui change donne
-    ce qui en est lu, au plus `TAILLE_MAX` octets, et avant `echeance` (`Familles`).
+    (2.1.341, registre `sophia-memoire-auto`, J1) ; ses annulations d'oubli.
+    Un fichier trop grand ou qui change donne ce qui en est lu, au plus `TAILLE_MAX` octets,
+    et avant `echeance` (`Familles`).
 
     Une ligne se lit d'une piece, meme au-dela de `LIGNE_MAX` : coupee, un `uuid` a cheval
     sur la coupure serait perdu."""
     uuids: set[bytes] = set()
     nommees: set[str] = set()
+    annulations: list[datetime | None] = []
     entieres = True
     lus = 0
     descripteur, _ = _ouvrir(projet, session + SUFFIXE_TRANSCRIPTION, toute_taille=True)
@@ -942,6 +1034,7 @@ def _lire_marques(projet: int, session: str, *, echeance: float = math.inf) -> _
                 propres, lisible = _uuid_de_ligne(ligne)
                 uuids.update(propres)
                 entieres = entieres and lisible
+                annulations += _annulation_d_oubli(ligne)
                 if b'"forkedFrom"' in ligne:
                     sources, lisible = _copie_de(ligne, nommees)
                     nommees |= sources
@@ -954,7 +1047,7 @@ def _lire_marques(projet: int, session: str, *, echeance: float = math.inf) -> _
             entieres = entieres and lus == os.fstat(descripteur).st_size
     finally:
         _fermer(descripteur)
-    return _Marques(frozenset(uuids), frozenset(nommees), entieres)
+    return _Marques(frozenset(uuids), frozenset(nommees), tuple(annulations), entieres)
 
 
 def _derivee_de(donnees: object) -> set[str]:

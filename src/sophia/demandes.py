@@ -28,7 +28,7 @@ import re
 import unicodedata
 from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -81,6 +81,84 @@ class EtatMemoire(NamedTuple):
     lignes: tuple[Entree, ...]
     oubliees: frozenset[str]
     sans_memoire: frozenset[str]
+
+
+class IssueOubli(StrEnum):
+    """Ce qu'est devenue, a une ouverture, une conversation dont l'oubli est demande
+    (`menage`). Les deux premieres seules disent qu'elle est effacee."""
+
+    EFFACEE = "effacee"
+    # Effacee, mais un element a son nom n'a pas la forme attendue : laisse.
+    EFFACEE_RESTES = "effacee_restes"
+    # Non effacable, `transcription_claude_code.Familles.empechement`.
+    SUITE = "suite"
+    COPIE = "copie"
+    ILLISIBLE = "illisible"
+    ANNULATION = "annulation"
+    ANNULATION_TENACE = "annulation_tenace"
+    # L'un des refus ci-dessus, apres un effacement qui a pu commencer.
+    PARTIELLE = "partielle"
+    # Sa transcription n'est pas sur la machine : rien n'autorise a effacer le reste.
+    ABSENTE = "absente"
+    # Rien n'a ete efface : l'ouverture suivante reessaie. Temps, nombre, verrou de la
+    # memoire ou du moteur : rien n'est ecrit au journal non plus, une annulation rend donc
+    # la conversation. Journal en panne : sa derniere ligne a pu etre prise
+    # (`journal.ecrire`), l'oubli execute compris.
+    REPORTEE = "reportee"
+    # Commence, pas fini : l'ouverture suivante reprend.
+    INACHEVEE = "inachevee"
+
+
+EFFACEES = frozenset({IssueOubli.EFFACEE, IssueOubli.EFFACEE_RESTES})
+# Demandes detaillees au plus dans le texte de `coder_issues`, pour que l'extrait
+# d'ouverture garde de la place. Choisi.
+ISSUES_MAX = 6
+_ISSUE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)=([a-z_]{1,20})", re.ASCII
+)
+_AUTRES = re.compile(r"\+([1-9][0-9]{0,3})", re.ASCII)
+# Dernier element du texte de `coder_issues` : le menage n'a pas abouti.
+MENAGE_NON_FAIT = "non_fait"
+
+
+def coder_issues(
+    issues: Sequence[tuple[datetime, IssueOubli]], *, non_fait: bool = False
+) -> str:
+    """`issues` (l'instant de la demande, son issue) en un texte ASCII sans blanc, pour une
+    variable d'environnement ; au-dela de `ISSUES_MAX`, un compte ; puis `MENAGE_NON_FAIT`
+    si `non_fait`. Ni session, ni texte."""
+    dites = [
+        f"{instant.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}={issue.value}"
+        for instant, issue in issues[:ISSUES_MAX]
+    ]
+    if len(issues) > ISSUES_MAX:
+        dites.append(f"+{min(len(issues) - ISSUES_MAX, 9999)}")
+    if non_fait:
+        dites.append(MENAGE_NON_FAIT)
+    return ",".join(dites)
+
+
+def decoder_issues(
+    texte: str,
+) -> tuple[tuple[tuple[datetime, IssueOubli], ...], int, bool]:
+    """L'inverse de `coder_issues` : les issues, combien d'autres, et si le menage n'a pas
+    abouti. `ValueError`, sans rien citer, si `texte` n'a pas exactement sa forme."""
+    elements = texte.split(",", ISSUES_MAX + 2)
+    non_fait = elements[-1] == MENAGE_NON_FAIT
+    if non_fait:
+        elements.pop()
+    autres = 0
+    if elements and (compte := _AUTRES.fullmatch(elements[-1])) is not None:
+        autres = int(compte[1])
+        elements.pop()
+    lus = [_ISSUE.fullmatch(element) for element in elements]
+    if None in lus or len(lus) > ISSUES_MAX or (autres and len(lus) < ISSUES_MAX):
+        raise ValueError("issues hors forme")
+    try:
+        issues = tuple((datetime.fromisoformat(lu[1]), IssueOubli(lu[2])) for lu in lus)
+    except ValueError:
+        raise ValueError("issues hors forme") from None
+    return issues, autres, non_fait
 
 
 # Caracteres d'un message, blancs des bords exclus, au-dela desquels il n'est plus une
@@ -438,3 +516,87 @@ def oubli_dementi(
     return axe[-1:] == [Demande.OUBLI_ANNULE] or len(vues) < axe.count(
         Demande.OUBLI_ANNULE
     )
+
+
+def sans_recopies(
+    lignes: Sequence[Entree], session: str, portees: Iterable[datetime | None]
+) -> list[Entree]:
+    """`lignes` sans les annulations d'oubli que `menage` a recopiees au nom de `session`
+    avant de l'effacer : la conversation les montre, a la seconde pres, parmi `portees`
+    (les instants de toutes celles qu'elle porte), et le journal les range apres un oubli
+    de date plus recente. Pour `oubli_dementi`, a qui elles n'apprennent rien ;
+    `annulation_posterieure`, elle, les compte."""
+    montrees = {seconde(portee) for portee in portees if portee is not None}
+    gardees: list[Entree] = []
+    oubliee = ""
+    for ligne in lignes:
+        if ligne.session == session:
+            if ligne.mode == Demande.OUBLI:
+                oubliee = max(oubliee, ligne.t)
+            elif (
+                ligne.mode == Demande.OUBLI_ANNULE
+                and ligne.t in montrees
+                and ligne.t < oubliee
+            ):
+                continue
+        gardees.append(ligne)
+    return gardees
+
+
+def seconde(instant: datetime) -> str:
+    """`instant` dans la forme du `t` d'une ligne du journal, ou l'ordre des textes est
+    celui des dates."""
+    return f"{instant.astimezone(UTC).replace(microsecond=0, tzinfo=None).isoformat()}Z"
+
+
+def annulation_tenace(
+    lignes: Sequence[Entree],
+    journal: Sequence[DemandeDatee],
+    conversation: Sequence[DemandeDatee],
+    dites: Iterable[datetime | None],
+    maintenant: datetime,
+) -> bool:
+    """Vrai si un oubli redit a `maintenant` dans la conversation n'en leverait pas
+    l'empechement : une annulation datee d'apres, une date illisible, ou une annulation que
+    le journal lui prete sans qu'elle la montre (`oubli_dementi`). `journal` et
+    `conversation` : ceux d'`oubli_dementi` ; `lignes` et `dites` : ceux
+    d'`annulation_posterieure`."""
+    notees = sum(d.demande is Demande.OUBLI_ANNULE for d in journal)
+    return (
+        len(_apparier(journal, conversation, Demande.OUBLI_ANNULE)) < notees
+        or any(dite is None or dite > maintenant for dite in dites)
+        or any(
+            ligne.mode == Demande.OUBLI_ANNULE and ligne.t > seconde(maintenant)
+            for ligne in lignes
+        )
+    )
+
+
+def annulation_posterieure(
+    lignes: Sequence[Entree],
+    session: str,
+    demandee: datetime,
+    dites: Iterable[datetime | None],
+) -> bool:
+    """Vrai si une annulation d'oubli suit l'oubli que `session` porte, tape a l'instant
+    `demandee`, ou date de la meme seconde. Peu importe la conversation ou elle a ete
+    envoyee, et ce que celle-ci est devenue : la personne pensait peut-etre a `session`.
+
+    `dites` : les instants des annulations que portent les transcriptions, `None` pour une
+    date illisible, qui compte. Au journal (`lignes`), une annulation suit l'oubli par son
+    rang ou par sa date, au doute : l'horloge a pu reculer."""
+    seuil = demandee.replace(microsecond=0)
+    if any(dite is None or dite >= seuil for dite in dites):
+        return True
+    notee = apres = False
+    for ligne in lignes:
+        if ligne.evenement is not Evenement.DEMANDE_MEMOIRE:
+            continue
+        if ligne.mode == Demande.OUBLI_ANNULE:
+            # `t` est a la seconde ; sa forme est controlee a la lecture du journal.
+            if datetime.fromisoformat(ligne.t) >= seuil:
+                return True
+            apres = True
+        elif ligne.mode == Demande.OUBLI and ligne.session == session:
+            notee, apres = True, False
+    return notee and apres
