@@ -156,6 +156,8 @@ NOMBRE_ECARTES = 10
 TAILLE_MAX_ECARTE = 2**20
 SORTIE_VERSION_MAX = 256
 
+# Sans `TMPDIR` : le moteur y rangerait `claude-<uid>` (documentation, non mesure), hors de
+# `TEMPORAIRE_MOTEUR`, ou le menage efface.
 ENVIRONNEMENT_CONSERVE = frozenset(
     {
         "PATH",
@@ -164,7 +166,6 @@ ENVIRONNEMENT_CONSERVE = frozenset(
         "LOGNAME",
         "LANG",
         "TERM",
-        "TMPDIR",
         "XDG_RUNTIME_DIR",
     }
 )
@@ -204,6 +205,9 @@ class Lancement:
     # l'ouverture consignee (`executer`, `_exiger_settings`).
     config: Path
     settings: str
+    # Repertoire de memoire, resolu : `executer` y retire et efface ce que la personne a
+    # demande d'oublier (`_faire_menage`). `None` : `--sans-memoire`, aucun menage.
+    memoire: Path | None = None
 
 
 def _exiger_parent_sur(argument: str, resolu: Path) -> None:
@@ -2533,9 +2537,9 @@ def preparer_lancement(
 ) -> Lancement:
     """Verifie tout, verrouille, ecrit les profils et rend de quoi executer le moteur.
 
-    Rien n'est ecrit au journal : appele seul, comme controle a blanc
-    (`docs/EXPLOITATION.md` §2.5), il n'ouvre aucune session. La ligne `ouverture` est a
-    `executer`.
+    Rien n'est ecrit au journal, aucune conversation n'est effacee : appele seul, comme
+    controle a blanc (`docs/EXPLOITATION.md` §2.5), il n'ouvre aucune session. La ligne
+    `ouverture` et le menage sont a `executer`.
 
     Trois verrous : celui de l'execution de Sophia, celui du repertoire du journal
     (`verrouiller_journal`), puis celui du Lecteur, pris sans attendre ; un echec a l'un
@@ -2714,6 +2718,7 @@ def preparer_lancement(
             verrou_journal=verrou_journal,
             config=chemins.config,
             settings=profil.settings_utilisateur,
+            memoire=memoire,
         )
     except BaseException as erreur:
         if verrou_journal is not None:
@@ -2791,11 +2796,119 @@ def _consigner_ouverture(lancement: Lancement) -> None:
         )
 
 
+# Ce que le menage a fait des oublis demandes (`demandes.coder_issues`), pour le crochet
+# de reprise, qui herite de l'environnement du moteur (documente ; non mesure sur la VM) et
+# le dit dans l'extrait. Le journal n'a pas de forme pour le porter, et stderr est
+# recouvert par le moteur. Jamais repris de l'environnement recu
+# (`construire_environnement`).
+VARIABLE_MENAGE = "SOPHIA_MENAGE"
+# Le moteur y range `claude-<uid>` (documentation), faute de `TMPDIR`
+# (`ENVIRONNEMENT_CONSERVE`) ; le menage y efface.
+TEMPORAIRE_MOTEUR = Path("/tmp")
+
+
+def _avertir_menage(texte: str) -> None:
+    """Sur stderr, `sophia : menage : <texte>` ; au mieux, comme
+    `_avertir_config_dir`."""
+    if sys.stderr is None:
+        return
+    try:
+        print(f"sophia : menage : {texte}", file=sys.stderr, flush=True)
+    except OSError, ValueError:
+        pass
+
+
+def _faire_menage(lancement: Lancement) -> tuple[Mapping[str, str], frozenset[int]]:
+    """Efface ce que la personne a demande d'oublier (`menage.faire_menage`) et rend
+    l'environnement du moteur, `VARIABLE_MENAGE` en plus s'il y a quelque chose a dire, un
+    menage qui n'a pas abouti compris ; et `Bilan.a_redire`, pour `_redire_menage`.
+
+    Rien sous `--sans-memoire` : le repertoire des souvenirs n'est pas connu, et la session
+    ne recevrait pas l'annonce ; l'ouverture suivante avec memoire s'en charge. Aucune
+    `Exception` n'en sort, import compris : le lancement continue. Sur stderr, des comptes
+    seuls."""
+    if lancement.memoire is None:
+        return lancement.environnement, frozenset()
+    non_fait = {
+        **lancement.environnement,
+        VARIABLE_MENAGE: "non_fait",  # `demandes.MENAGE_NON_FAIT` : l'import peut echouer.
+    }
+    try:
+        from sophia.demandes import EFFACEES, coder_issues
+        from sophia.menage import faire_menage
+
+        bilan = faire_menage(
+            config=lancement.config,
+            encodage=repertoire_transcriptions(
+                lancement.config, lancement.repertoire
+            ).name,
+            memoire=lancement.memoire,
+            journal=lancement.journal,
+            temporaire=TEMPORAIRE_MOTEUR,
+            lire_attributs=lire_attributs_fd,
+        )
+        if bilan.souvenirs or bilan.incomplet:
+            _avertir_menage(
+                f"{bilan.souvenirs} souvenir(s) de conversations ecartees retire(s)"
+                + (", d'autres restent, non rendus" if bilan.incomplet else "")
+            )
+        if bilan.echec is not None:
+            _avertir_menage_echoue(bilan.echec)
+        if not bilan.issues:
+            return lancement.environnement, bilan.a_redire
+        effacees = sum(issue in EFFACEES for _, issue in bilan.issues)
+        _avertir_menage(
+            f"{effacees} conversation(s) effacee(s), "
+            f"{len(bilan.issues) - effacees} ecartee(s) sans etre effacee(s)"
+        )
+        annonce = coder_issues(bilan.issues, non_fait=bilan.echec is not None)
+        return {
+            **lancement.environnement,
+            VARIABLE_MENAGE: annonce,
+        }, bilan.a_redire
+    except JournalIndisponible:
+        # Rien sur stderr : `_consigner_ouverture` ecrit juste apres dans le meme journal,
+        # et le dit.
+        return non_fait, frozenset()
+    except Exception as erreur:  # noqa: BLE001 - rien n'empeche de lancer Sophia.
+        _avertir_menage_echoue(type(erreur).__name__)
+        return non_fait, frozenset()
+
+
+def _avertir_menage_echoue(cause: str) -> None:
+    _avertir_menage(
+        f"non fait ou interrompu ({cause}) ; les conversations a oublier restent ecartees"
+    )
+
+
+def _redire_menage(lancement: Lancement, a_redire: frozenset[int]) -> None:
+    """Le moteur ne demarre pas : ce que `_faire_menage` lui donnait a dire est note pour
+    l'ouverture suivante (`menage.redire_plus_tard`). Au mieux."""
+    if not a_redire:
+        return
+    with contextlib.suppress(Exception):  # Ne masque pas le refus de lancer.
+        from sophia.menage import redire_plus_tard
+
+        redire_plus_tard(
+            lancement.config,
+            repertoire_transcriptions(lancement.config, lancement.repertoire).name,
+            a_redire,
+        )
+
+
 def executer(lancement: Lancement) -> NoReturn:
     """Remplace le processus courant par le moteur, qui herite des deux verrous, celui
     de l'execution et celui du journal.
 
-    Consigne d'abord l'ouverture (`_consigner_ouverture`), ici et non dans
+    Fait d'abord le menage (`_faire_menage`), le seul effacement definitif du lanceur :
+    sous le verrou d'execution, donc sans Sophia ouverte dans ce repertoire ; apres un
+    premier passage des controles qui refusent, pour ne rien effacer d'un lancement deja
+    refuse ; avant la ligne `ouverture`, qui dit quelles demandes sont nouvelles. Il peut
+    durer (`menage.LECTURE_MAX_S`) : les controles sont refaits apres lui. S'ils refusent,
+    ou si `exec` echoue, ce qu'il avait a dire se redit a l'ouverture suivante
+    (`_redire_menage`).
+
+    Consigne ensuite l'ouverture (`_consigner_ouverture`), ici et non dans
     `preparer_lancement`, qui sert aussi de controle a blanc. Apres
     `_exiger_ancre_designee` : le verrou tenu est encore celui du repertoire, la ligne ne
     tombe pas au milieu de la session d'une autre Sophia. Avant `fchdir` et
@@ -2826,11 +2939,19 @@ def executer(lancement: Lancement) -> NoReturn:
     l'exception qui remonte (`_fermer_sans_masquer`) ; sur un succes de `fchdir`,
     un `os.close` de l'ancre qui leve reste une erreur.
     """
+    a_redire: frozenset[int] = frozenset()
     try:
         try:
             _exiger_ancre_designee(
                 lancement.ancre, lancement.verrou, lancement.repertoire
             )
+            environnement = lancement.environnement
+            if lancement.memoire is not None:
+                _exiger_settings(lancement.config, lancement.settings)
+                environnement, a_redire = _faire_menage(lancement)
+                _exiger_ancre_designee(
+                    lancement.ancre, lancement.verrou, lancement.repertoire
+                )
             _consigner_ouverture(lancement)
             _exiger_settings(lancement.config, lancement.settings)
             os.fchdir(lancement.ancre)
@@ -2844,9 +2965,11 @@ def executer(lancement: Lancement) -> NoReturn:
         os.execvpe(
             lancement.commande[0],
             list(lancement.commande),
-            dict(lancement.environnement),
+            dict(environnement),
         )
     except BaseException as erreur:
+        if isinstance(erreur, (LancementRefuse, OSError, KeyboardInterrupt)):
+            _redire_menage(lancement, a_redire)
         _fermer_sans_masquer(lancement.verrou_journal, erreur)
         _fermer_sans_masquer(lancement.verrou, erreur)
         raise

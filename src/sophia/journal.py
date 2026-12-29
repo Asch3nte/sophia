@@ -1430,6 +1430,7 @@ def sessions_sous_memoire(
     attente: float | None = None,
     voir_demande: Callable[[Entree], None] | None = None,
     voir_sans_memoire: Callable[[str], None] | None = None,
+    voir_ouverture: Callable[[str], None] | None = None,
 ) -> tuple[tuple[str, ...], frozenset[str], Repere]:
     """Les sessions toujours ouvertes sous `--memoire`, la plus recemment ouverte
     d'abord, celles qu'une ligne `oubli` designe, et le `Repere` de cette lecture.
@@ -1462,8 +1463,9 @@ def sessions_sous_memoire(
 
     `voir_demande`, s'il est donne, recoit dans l'ordre chaque ligne `demande_memoire`,
     intention revocable qui n'ecarte rien ici ; `voir_sans_memoire`, une fois le parcours
-    fini, chaque session ecartee pour une epoque sans memoire ou par le solde. Ce qu'ils
-    ont retenu ne vaut rien si cette fonction leve.
+    fini, chaque session ecartee pour une epoque sans memoire ou par le solde ;
+    `voir_ouverture`, a sa place parmi les demandes, le `mode` de chaque ligne `ouverture`.
+    Ce qu'ils ont retenu ne vaut rien si cette fonction leve.
     """
     ouvertes: dict[str, None] = {}
     oubliees: set[str] = set()
@@ -1479,6 +1481,8 @@ def sessions_sous_memoire(
         nonlocal epoque
         if entree.evenement is Evenement.OUVERTURE:
             epoque = entree.mode
+            if voir_ouverture is not None:
+                voir_ouverture(entree.mode)
             return
         if entree.evenement is Evenement.OUBLI:
             oubliees.add(entree.session)

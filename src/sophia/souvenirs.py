@@ -1183,6 +1183,26 @@ def _copies(repertoire: int, session: str) -> list[str] | None:
     )
 
 
+def sessions_avec_souvenir(memoire: Path) -> frozenset[str]:
+    """Les sessions dont un nom de souvenir est dans `memoire`, a toute date, sans ouvrir
+    aucun fichier ni prendre de verrou.
+
+    Leve `SouvenirIllisible` : les codes du repertoire (`_ouvrir_memoire`) et
+    `TROP_ENTREES`. Une `OSError` du listage traverse."""
+    repertoire = _ouvrir_memoire(memoire)
+    if type(repertoire) is _RefusMemoire:
+        raise SouvenirIllisible(CodeIllisible(repertoire.code), repertoire.cause)
+    try:
+        noms = _noms(repertoire)
+    finally:
+        _fermer(repertoire)
+    if noms is None:
+        raise SouvenirIllisible(CodeIllisible.TROP_ENTREES)
+    return frozenset(
+        analyse[1] for nom in noms if (analyse := _analyser_nom(nom)) is not None
+    )
+
+
 def souvenir_present(
     memoire: Path, session: str, *, aujourd_hui: Date | None = None
 ) -> bool | CodeIllisible:

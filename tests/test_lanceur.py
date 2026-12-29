@@ -1228,6 +1228,11 @@ def test_main_utilise_le_vrai_depot_et_le_vrai_home_pour_refuser(
         "LCX",
         "lc_all",
         "XLC_ALL",
+        # M-b2b, R3 : le moteur rangerait `claude-<uid>` hors du `/tmp` du menage.
+        "TMPDIR",
+        "CLAUDE_CODE_TMPDIR",
+        "TMP",
+        "TEMP",
     ],
 )
 def test_une_variable_hors_liste_blanche_ne_passe_pas(monde, variable):
@@ -1251,7 +1256,6 @@ def test_un_lancement_ne_transmet_pas_une_cle_recue(monde):
         "LOGNAME",
         "LANG",
         "TERM",
-        "TMPDIR",
         "XDG_RUNTIME_DIR",
         "LC_ALL",
         "LC_CTYPE",
@@ -9838,7 +9842,7 @@ def test_v0_3e2f_h2_1_config_dir_non_utf8_est_refuse_avant_tout_verrou(
     assert not monde.execution.exists() and not monde.lecteur.exists()
 
 
-@pytest.mark.parametrize("nom", ["HOME", "TMPDIR", "LC_ALL", "LC_MESSAGES", "PATH"])
+@pytest.mark.parametrize("nom", ["HOME", "TERM", "LC_ALL", "LC_MESSAGES", "PATH"])
 def test_v0_3e2f_h2_variable_conservee_non_utf8_est_refusee_en_la_nommant(
     monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch, nom
 ):
@@ -10022,15 +10026,16 @@ def test_un_path_absent_de_l_environnement_est_refuse(
 def test_v0_3e2f_h2_temoin_des_valeurs_accentuees_valides_sont_acceptees(
     monde, faux_moteur, depot_et_home_factices, capsys, monkeypatch
 ):
-    """Le refus vise l'octet invalide, pas le non-ASCII : config dir, HOME, TMPDIR,
-    LC_*, PATH et moteur accentues, tous de l'UTF-8 valide, arrivent a l'exec."""
+    """Le refus vise l'octet invalide, pas le non-ASCII : config dir, HOME,
+    LC_*, PATH et moteur accentues, tous de l'UTF-8 valide, arrivent a l'exec. TMPDIR,
+    elle, n'est jamais transmise (M-b2b, R3) : meme invalide, elle ne refuse rien."""
     config = monde.srv / "confé"
     monde.poser_confiance(config)
     outils = monde.racine / "outilsé"
     _moteur_dans(outils)
     monkeypatch.setenv("PATH", str(outils))
     monkeypatch.setenv("HOME", "/home/usagé")
-    monkeypatch.setenv("TMPDIR", "/tmp/tmpé")
+    monkeypatch.setenv("TMPDIR", "/tmp/tmp\udcff")
     # Locale accentuee VALIDE (jeu UTF-8) sur une variable que la frontiere ne juge
     # pas comme categorie de locale : seul son encodage compte ici.
     monkeypatch.setenv("LC_TERMINAL", "fr_BE.é")
@@ -10040,6 +10045,7 @@ def test_v0_3e2f_h2_temoin_des_valeurs_accentuees_valides_sont_acceptees(
     ((_, _, env),) = faux_moteur["exec"]
     assert env["CLAUDE_CONFIG_DIR"] == str(config)
     assert (env["HOME"], env["LC_TERMINAL"]) == ("/home/usagé", "fr_BE.é")
+    assert "TMPDIR" not in env
 
 
 # Filets, par appel direct de `_exiger_transmis_utf8` (inatteignables par `main` tant

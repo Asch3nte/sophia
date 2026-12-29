@@ -570,6 +570,14 @@ def test_l_environnement_est_la_liste_blanche_sans_jeton(monde):
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in appel["env"]
 
 
+def test_le_resumeur_ne_recoit_jamais_tmpdir(monde, tmp_path):
+    """M-b2b, R3 : le moteur rangerait ses fichiers hors du `/tmp` que le menage regarde."""
+    monde.base |= {"TMPDIR": str(tmp_path), "CLAUDE_CODE_TMPDIR": str(tmp_path)}
+    monde.resumer(conversation())
+    (appel,) = monde.lances()
+    assert not {"TMPDIR", "CLAUDE_CODE_TMPDIR"} & set(appel["env"])
+
+
 def test_le_jeton_va_dans_l_environnement_jamais_dans_argv(monde):
     recus = []
 
